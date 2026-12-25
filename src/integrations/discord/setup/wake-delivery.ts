@@ -1,11 +1,8 @@
 import type { Logger } from '@hughescr/logger';
-import type { Client } from 'discord.js';
 import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
-import type { DiscordRateLimiter } from '../rate-limiter';
-import { sendEnvelopeResponse, type SendEnvelopeResponseResult } from '../response-sender';
-import type { Conductor, DeliverableEnvelope, TurnResult } from '@/agent';
-import { ResponseUnavailableError } from '@/errors';
+import { sendEnvelopeResponse } from '../response-sender';
+import type { Conductor, DeliverableEnvelope, SendOutcome, TurnResult } from '@/agent';
 
 /** A settled turn's delivery callback — see `Conductor.setWakeTurnDelivery`/`NotificationBridge.attachReplyDelivery`. Takes a {@link DeliverableEnvelope} because the perch conductor hands it a wake relabelled as `perch`. */
 export type WakeTurnDelivery = (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>;
@@ -26,15 +23,13 @@ function defaultFallbackPrefix(envelope: DeliverableEnvelope): string {
 
 /** Dependencies for {@link createWakeTurnDelivery}. */
 export interface CreateWakeTurnDeliveryParams {
-    conductor:          Pick<Conductor, 'deliver'>
-    responseRouter:     ResponseRouter
-    client:             Client
-    rateLimiter:        DiscordRateLimiter
-    /** Optional Discord capability facade for outbox fallback — forwarded to every `sendEnvelopeResponse` call unchanged. */
-    discordCapability?: DiscordCapability
-    logger:             Pick<Logger, 'warn' | 'error'>
+    conductor:         Pick<Conductor, 'deliver'>
+    responseRouter:    ResponseRouter
+    /** Forwarded to every `sendEnvelopeResponse` call unchanged. */
+    discordCapability: DiscordCapability
+    logger:            Pick<Logger, 'warn' | 'error'>
     /** Overrides the route-3 fallback text prefix; defaults to {@link defaultFallbackPrefix}. */
-    fallbackPrefix?:    (envelope: DeliverableEnvelope) => string
+    fallbackPrefix?:   (envelope: DeliverableEnvelope) => string
 }
 
 /**
@@ -44,27 +39,12 @@ export interface CreateWakeTurnDeliveryParams {
  * @returns A {@link WakeTurnDelivery}.
  */
 export function createWakeTurnDelivery(params: CreateWakeTurnDeliveryParams): WakeTurnDelivery {
-    const { conductor, responseRouter, client, rateLimiter, discordCapability, logger, fallbackPrefix } = params;
+    const { conductor, responseRouter, discordCapability, logger, fallbackPrefix } = params;
 
-    /** Maps every sender result to a durable or intentionally skipped conductor outcome. */
-    async function deliverViaConductor(
-        envelope: DeliverableEnvelope,
-        sendAndDescribe: () => Promise<SendEnvelopeResponseResult>
-    ): Promise<void> {
+    /** Delivers once through the conductor; a failure is logged and never thrown to the caller. */
+    async function deliverViaConductor(envelope: DeliverableEnvelope, send: () => Promise<SendOutcome>): Promise<void> {
         try {
-            await conductor.deliver(envelope.id, async () => {
-                const sendResult = await sendAndDescribe();
-                switch(sendResult.status) {
-                    case 'sent': { return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': { return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': { return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': { throw new ResponseUnavailableError();
-                    }
-                }
-            });
+            await conductor.deliver(envelope.id, send);
         } catch (err) {
             logger.error({ err, envelopeId: envelope.id, kind: envelope.kind }, 'Wake turn response delivery failed');
         }
@@ -78,8 +58,6 @@ export function createWakeTurnDelivery(params: CreateWakeTurnDeliveryParams): Wa
                 channelId:  envelope.channelId,
                 text,
                 responseRouter,
-                client,
-                rateLimiter,
                 discordCapability,
             });
         });
@@ -95,8 +73,6 @@ export function createWakeTurnDelivery(params: CreateWakeTurnDeliveryParams): Wa
                 channelId:  routing.targetChannelId,
                 text:       prefixedText,
                 responseRouter,
-                client,
-                rateLimiter,
                 discordCapability,
             });
         });

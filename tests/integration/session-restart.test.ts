@@ -9,12 +9,15 @@ import { FakeClock } from '../helpers/fake-clock';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import * as frames from '../helpers/sdk-frames';
 import { createTestDatabase } from '../helpers/sqlite-test-db';
-import { createResumeStore, createSessionJournal, type SessionRole } from '@/agent';
+import { createResumeStore, createSessionJournal, type DeliverableEnvelope, type SessionRole, type TurnResult } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import { createChannelId, createUserId } from '@/agent/types';
 import * as mcpServersModule from '@/app/mcp-servers';
 import { createConversationConductor, createPerchConductor, type CreateConversationConductorParams } from '@/app/sessions';
 import { sessionConfigSchema } from '@/config/schemas';
+import type { DiscordCapability, TextSendResult } from '@/integrations/discord/capability';
+import { ResponseRouter } from '@/integrations/discord/channel-registry';
+import { createWakeTurnDelivery } from '@/integrations/discord/setup/wake-delivery';
 import { SessionJournalBackend, SessionResumeBackend } from '@/storage';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -218,5 +221,42 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         const send = jest.fn();
         expect(await next.conductor.deliver('env-1', send)).toEqual({ outcome: 'already-committed' });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    describe('a reply that goes out through the response sender', () => {
+        const reply: TurnResult = { envelopeId: 'env-1', status: 'completed', response: 'On it', sessionId: SESSION, contextUsagePercent: 0 };
+        const envelope: DeliverableEnvelope = { id: 'env-1', kind: 'discord', text: 'index my photos', channelId: CHANNEL };
+
+        function replyWith(session: Process, sendText: DiscordCapability['sendText']) {
+            return createWakeTurnDelivery({
+                conductor:         session.conductor,
+                responseRouter:    new ResponseRouter({ manager: { getWellKnownChannel: async () => null } as never }),
+                discordCapability: { sendText } as DiscordCapability,
+                logger:            { warn: jest.fn(), error: jest.fn() },
+            });
+        }
+
+        test.each([
+            { status: 'sent', messageIds: ['m1'], chunkCount: 1 },
+            { status: 'queued', outboxId: 'outbox-1', mayBePosted: false, sentMessageIds: [], chunkCount: 1 },
+        ] satisfies TextSendResult[])('is not sent again once it is recorded as $status, also after a restart', async (result) => {
+            const sendText = jest.fn<DiscordCapability['sendText']>(async () => result);
+            const session = await start();
+            await replyWith(session, sendText)(envelope, reply);
+            await replyWith(session, sendText)(envelope, reply);
+            await replyWith(await start(), sendText)(envelope, reply);
+
+            expect(sendText).toHaveBeenCalledTimes(1);
+            expect(sendText.mock.calls[0].slice(0, 2)).toEqual([CHANNEL, 'On it']);
+        });
+
+        test('is not recorded while it is unavailable, so that the next process sends it', async () => {
+            const sendText = jest.fn<DiscordCapability['sendText']>(async () => ({ status: 'sent', messageIds: ['m1'], chunkCount: 1 }));
+            sendText.mockResolvedValueOnce({ status: 'unavailable', sentMessageIds: [], chunkCount: 1 });
+            await replyWith(await start(), sendText)(envelope, reply);
+            await replyWith(await start(), sendText)(envelope, reply);
+
+            expect(sendText).toHaveBeenCalledTimes(2);
+        });
     });
 });

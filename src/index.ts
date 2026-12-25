@@ -461,7 +461,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             try {
                 emailSetup = await setupEmail({
                     emailConfig:           config.email,
-                    client:                discordInfra.discordClient,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     wildDuckClient:        stableWildDuckClient,
@@ -572,7 +571,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 bskySetup = await setupBsky({
                     bskyClient,
                     db:                    storage.db,
-                    client:                discordInfra.discordClient,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     discordCapability,
@@ -843,7 +841,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let conversationJournal: SessionJournal | undefined;
     let conversationBootLostTasks: string[] | undefined;
     // R2: threaded into createDiscordBot below so clientReady can late-bind the Discord-backed
-    // wake-turn delivery function it builds once responseRouter/rateLimiter exist — see
+    // wake-turn delivery function it builds once its responseRouter exists — see
     // ConversationConductorResult.setWakeTurnDelivery's own doc.
     let conversationSetWakeTurnDelivery: ConversationConductorResult['setWakeTurnDelivery'] | undefined;
     {
@@ -1111,7 +1109,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         stopApp:   appStop.begin,
         // The outbox keeps the notice when Discord is not available; the next start then posts it.
         tellOwner: (text) => {
-            discordCapability.sendToChannel(config.adminDiscordChannelId, `<@${config.adminDiscordUserId}> ${text}`, { priority: 'high' }).then(({ status }) => {
+            discordCapability.sendToChannel(config.adminDiscordChannelId, `<@${config.adminDiscordUserId}> ${text}`).then(({ status }) => {
                 if(status === 'unavailable') {
                     throw new ChannelNotAccessibleError(config.adminDiscordChannelId);
                 }

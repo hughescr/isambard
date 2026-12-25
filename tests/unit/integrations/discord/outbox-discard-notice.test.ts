@@ -19,10 +19,8 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     { text: 'The undelivered words' },
-        priority:    'high',
         dedupeKey:   'dedupe',
         progress:    { attemptCount: 10, deliveryToken: 'budgettoken' },
-        epoch:       0,
         ...overrides,
     };
 }
@@ -51,8 +49,8 @@ describe('describeDiscardedMessage', () => {
         expect(describeDiscardedMessage(item, 'classified_abandon').text).toBe(`${HEAD}Discord rejected it with an error judged permanent (last error: Missing Permissions). Undelivered text:\n\nThe undelivered words`);
     });
 
-    test('names a stale epoch and omits the error when there was none', () => {
-        expect(describeDiscardedMessage(makeItem({ progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\nThe undelivered words`);
+    test('omits the error when there was none', () => {
+        expect(describeDiscardedMessage(makeItem({ progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\nThe undelivered words`);
     });
 
     test('says an unconfirmed message may already have been posted instead of claiming it was not delivered', () => {
@@ -62,7 +60,7 @@ describe('describeDiscardedMessage', () => {
     });
 
     test('leaves the text empty for an item without text', () => {
-        expect(describeDiscardedMessage(makeItem({ payload: {}, progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\n`);
+        expect(describeDiscardedMessage(makeItem({ payload: {}, progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\n`);
     });
 
     test('shows the original text, not rejoined parts, when no part was posted', () => {
@@ -83,7 +81,7 @@ describe('describeDiscardedMessage', () => {
     test('bounds the undelivered text', () => {
         const text = 'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT + 1);
 
-        expect(describeDiscardedMessage(makeItem({ payload: { text }, progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\n${'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [1 more characters not shown]`);
+        expect(describeDiscardedMessage(makeItem({ payload: { text }, progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\n${'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [1 more characters not shown]`);
     });
 
     test('does not wake Izzy for a reply to a notification turn', () => {
@@ -162,8 +160,8 @@ describe('createOutboxDiscardReporter', () => {
         expect(report(item, 'permanent_error')).toBe(false);
         expect(notify).toHaveBeenCalledWith(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error');
         notify.mockImplementation(() => 'discarded');
-        expect(report(item, 'stale_epoch')).toBe('discarded');
-        expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch');
+        expect(report(item, 'classified_abandon')).toBe('discarded');
+        expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'classified_abandon'), 'classified_abandon');
     });
 
     test.each(['agent_response', 'perch_output', 'catch_up_output', 'email_notification'] as const)('records the original waking dropped-reply notice with its target for %s', (type) => {
@@ -183,7 +181,7 @@ describe('createOutboxDiscardReporter', () => {
         const report = createOutboxDiscardReporter(discard);
         const item = makeItem({ type });
 
-        for(const reason of ['permanent_error', 'classified_abandon', 'stale_epoch', 'expired'] as const) {
+        for(const reason of ['permanent_error', 'classified_abandon', 'expired'] as const) {
             expect(report(item, reason)).toBe('discarded');
             expect(discard).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, reason), reason);
         }
@@ -194,7 +192,7 @@ describe('createOutboxDiscardReporter', () => {
         const report = createOutboxDiscardReporter(discard);
         const item = makeItem({ type });
 
-        for(const reason of ['permanent_error', 'classified_abandon', 'stale_epoch', 'expired'] as const) {
+        for(const reason of ['permanent_error', 'classified_abandon', 'expired'] as const) {
             expect(report(item, reason)).toBe('discarded');
             expect(discard).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, reason), reason);
         }

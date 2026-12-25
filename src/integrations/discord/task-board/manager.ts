@@ -29,6 +29,8 @@
  *   the message it already posted. A board abandoned after such a try may still be on screen, and
  *   its embed holds nothing that would identify it, so only the warning says so;
  * - an edit failure on a running board → warn only; the next change is edited normally;
+ * - two edits of one board → the later one waits until the earlier one has ended, retries included,
+ *   so a delayed edit of a running board cannot land after the final one;
  * - a key that vanishes from `applyViews` (a ledger reset at boot, or the board ageing out) →
  *   forgotten, with its pending timer cancelled and no final edit, so a genuinely new board with
  *   the same key posts fresh.
@@ -43,7 +45,6 @@
  */
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { isIndeterminateDiscordError } from '../outbox-replay';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { withDiscordRetry } from '../retry';
 import { renderTaskBoardEmbed } from './render.js';
 import type { RenderedEmbed, TaskBoardView } from './types.js';
@@ -60,8 +61,6 @@ export interface TaskBoardLogger {
 export interface TaskBoardManagerDeps {
     /** Discord client, used only to resolve a board's channel on first sight. */
     client:         Client
-    /** Rate limiter; every send and edit is queued on the board's channel. */
-    rateLimiter:    DiscordRateLimiter
     logger:         TaskBoardLogger
     /** Injectable clock; drives both the throttle and the footer stamp. */
     now:            () => Date
@@ -127,6 +126,8 @@ interface BoardEntry {
     latest:            TaskBoardView
     /** The prior terminal view, retained only to discard late repeats after running resumes. */
     previousFinished?: TaskBoardView
+    /** Settles when the last edit of this board has ended, and never rejects. */
+    lastEdit:          Promise<unknown>
     phase:             BoardPhase
 }
 
@@ -229,7 +230,7 @@ export class TaskBoardManager {
         const entry = this.boards.get(view.key);
         if(entry === undefined) {
             const sending: SendingPhase = { kind: 'sending', attempt: 1 };
-            const created: BoardEntry = { key: view.key, nonce: singlePostNonce(), latest: view, phase: sending };
+            const created: BoardEntry = { key: view.key, nonce: singlePostNonce(), latest: view, lastEdit: Promise.resolve(), phase: sending };
             this.boards.set(view.key, created);
             void this.send(created, sending);
             return;
@@ -298,7 +299,7 @@ export class TaskBoardManager {
         const rendered = entry.unclearPost?.rendered ?? renderTaskBoardEmbed(view, this.deps.now(), { timeZone: this.deps.timeZone });
         const message = await withDiscordRetry(async () => {
             try {
-                return await this.deps.rateLimiter.sendPayloadToChannel(channel as TextChannel, { embeds: [toEmbed(rendered)], ...entry.nonce });
+                return await (channel as TextChannel).send({ embeds: [toEmbed(rendered)], ...entry.nonce });
             } catch (error: unknown) {
                 if(isIndeterminateDiscordError(error)) {
                     entry.unclearPost = { view, rendered };
@@ -415,7 +416,7 @@ export class TaskBoardManager {
         const posted = { message, rendered, editedAt: at.getTime() };
         if(entry.latest.state === 'running') {
             entry.phase = { kind: 'live', posted };
-            void this.edit(entry.key, message, rendered);
+            void this.edit(entry, message, rendered);
             return;
         }
         entry.previousFinished = entry.latest;
@@ -438,13 +439,20 @@ export class TaskBoardManager {
         this.editNow(entry, phase.posted.message, renderTaskBoardEmbed(entry.latest, at, { timeZone: this.deps.timeZone }), at, attempt);
     }
 
+    /** Edits the message once every earlier edit of this board has ended, retries included. The caller handles a failure. */
+    private editInOrder(entry: BoardEntry, message: Message, rendered: RenderedEmbed): Promise<unknown> {
+        const edit = entry.lastEdit.then(() => withDiscordRetry(() => message.edit({ embeds: [toEmbed(rendered)] })));
+        entry.lastEdit = Promise.allSettled([edit]);
+        return edit;
+    }
+
     /** Edits one board's message; a failure is logged and the key kept. */
-    private async edit(key: string, message: Message, rendered: RenderedEmbed): Promise<void> {
+    private async edit(entry: BoardEntry, message: Message, rendered: RenderedEmbed): Promise<void> {
         try {
-            await withDiscordRetry(() => this.deps.rateLimiter.editMessage(message, { embeds: [toEmbed(rendered)] }));
+            await this.editInOrder(entry, message, rendered);
         } catch (error) {
             this.deps.logger.warn({
-                boardKey:  key,
+                boardKey:  entry.key,
                 messageId: message.id,
                 error,
                 msg:       'Task board edit failed',
@@ -458,7 +466,7 @@ export class TaskBoardManager {
      */
     private async editFinal(entry: BoardEntry, message: Message, rendered: RenderedEmbed, attempt: Extract<BoardPhase, { kind: 'finalizing', status: 'in-flight' }>): Promise<void> {
         try {
-            await withDiscordRetry(() => this.deps.rateLimiter.editMessage(message, { embeds: [toEmbed(rendered)] }));
+            await this.editInOrder(entry, message, rendered);
         } catch (error) {
             this.onFinalEditFailed(entry, message, error, attempt);
             return;

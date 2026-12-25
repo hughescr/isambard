@@ -1,9 +1,8 @@
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
-import type { Client, Message } from 'discord.js';
 import { createEmailMCPServer, generateTextWithSystemPrompt, type ActivityLogger, type NotifyFn } from '@/agent';
 import type { EmailConfig } from '@/config';
-import { ChannelNotAccessibleError, WildDuckError } from '@/errors';
+import { ChannelNotAccessibleError, DiscordError, ResponseUnavailableError, WildDuckError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { EmailApprovalInteractionAdapter } from '@/integrations/discord/approvals/email-adapter';
@@ -32,19 +31,12 @@ import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type Approv
 import type { PersonAllowlist } from '@/storage';
 import { retryAsync } from '@/utils';
 
-/** Type guard: check if a Discord channel supports sending messages (has send method). */
-function isSendableChannel(channel: unknown): channel is { send: (options: unknown) => Promise<unknown> } {
-    return typeof channel === 'object' && channel !== null && 'send' in channel;
-}
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 export interface EmailSetupOptions {
     emailConfig:                 EmailConfig
-    /** Discord client instance */
-    client:                      Client
     /**
      * The admin review channel (top-level `config.adminDiscordChannelId`), used for inbound review
      * notices, outbound approval embeds and restricted-mailbox notices.
@@ -69,16 +61,8 @@ export interface EmailSetupOptions {
      * trigger an immediate reconnection attempt on health-guard failures.
      */
     reconnectionLoop?:           ReconnectionLoop
-    /**
-     * Optional Discord capability facade.
-     * When provided, admin channel notifications use the facade (with outbox fallback
-     * when Discord is offline) instead of calling channel.send() directly.
-     * Production (src/index.ts) always passes it, so the direct channel.send() fallback only
-     * runs for callers that omit it (tests and embedders). Those fallbacks are admin approval
-     * cards and email notifications, not sends Izzy starts through a tool, so they are not
-     * routed through the outbox (#138).
-     */
-    discordCapability?:          DiscordCapability
+    /** Sends the admin channel notifications and approval cards, or queues them in the outbox when Discord is offline */
+    discordCapability:           EmailApprovalCardTransportDeps['discordCapability']
     /** Records admin-approved outbound actions for the services executor (and wakes it) */
     approvedActions:             ApprovedOutboundActionWriter
     /** Reads an approved action, to tell a complete approval from one whose row was never written */
@@ -133,16 +117,10 @@ export interface EmailSetupResult {
 
 /** Dependencies for {@link buildEmailProcessorCallbacks}. */
 export interface BuildEmailProcessorCallbacksDeps {
-    /** Discord client instance, used when `discordCapability` is not provided */
-    client:                Client
     /** Admin Discord channel ID to post notifications to */
     adminDiscordChannelId: ChannelId
-    /**
-     * Optional Discord capability facade. When provided, admin channel notifications use the
-     * facade (with outbox fallback when Discord is offline) instead of calling channel.send()
-     * directly.
-     */
-    discordCapability?:    DiscordCapability
+    /** Sends the admin channel notifications, or queues them in the outbox when Discord is offline */
+    discordCapability:     Pick<DiscordCapability, 'sendToChannel'>
     /** Shared notification bridge submission function (Q5/Q7, plan amendment B1-B2) */
     notify:                NotifyFn
     /** The WildDuck client the review and unsafe cards read the message and store its preview token through */
@@ -233,20 +211,19 @@ export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: E
  * or moved is noted once there and once more, with its new reference, when a retry moves it. Extracted from `setupEmail` (and
  * exported directly) so mutation coverage on `wake`/`key` is real rather than absorbed by
  * `setupEmail`'s integration-wiring Stryker-disable block below.
- * @param deps - client, admin channel id, optional Discord capability facade, and the shared notify function
+ * @param deps - admin channel id, Discord capability facade, and the shared notify function
  * @returns The `ProcessEmailCallbacks` passed to `EmailProcessor`
  */
 export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksDeps): ProcessEmailCallbacks {
-    const { client, adminDiscordChannelId, discordCapability, notify } = deps;
+    const { adminDiscordChannelId, discordCapability, notify } = deps;
 
     return {
         onSafe: async (email, _verdict) => {
             await sendToAdminChannel(
-                client,
+                discordCapability,
                 adminDiscordChannelId,
                 { content: `Safe email from **${email.from.address}** — not on allowlist.\nSubject: ${email.subject}\n\nTo allowlist: first \`/contact add\` (if needed), then \`/allowlist add <personId>\`.` },
-                'Failed to send safe-but-not-allowlisted notification to admin channel',
-                discordCapability
+                'Failed to send safe-but-not-allowlisted notification to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
             // retried or logged here — deliberate per Q7 plan amendment B2.
@@ -261,11 +238,10 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             const extras = await prepareInboundCard(deps, EmailFolder.Review, email.uid);
             const { embed, actionRow } = buildReviewEmbed(email, EmailFolder.Review, extras);
             await sendToAdminChannel(
-                client,
+                discordCapability,
                 adminDiscordChannelId,
                 { embeds: [embed], components: [actionRow] },
-                'Failed to send email review embed to admin channel',
-                discordCapability
+                'Failed to send email review embed to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
             // retried or logged here — deliberate per Q7 plan amendment B2.
@@ -280,11 +256,10 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             const extras = await prepareInboundCard(deps, EmailFolder.Quarantine, email.uid);
             const { embed, actionRow } = buildUnsafeAlert(email, verdict, EmailFolder.Quarantine, extras);
             await sendToAdminChannel(
-                client,
+                discordCapability,
                 adminDiscordChannelId,
                 { embeds: [embed], components: [actionRow] },
-                'Failed to send unsafe alert to admin channel',
-                discordCapability
+                'Failed to send unsafe alert to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
             // retried or logged here — deliberate per Q7 plan amendment B2.
@@ -297,11 +272,10 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
         },
         onAuthFailed: async (email, folder) => {
             await sendToAdminChannel(
-                client,
+                discordCapability,
                 adminDiscordChannelId,
                 { content: `Allowlisted sender **${email.from.address}** failed SPF/DKIM auth check.\nSubject: ${email.subject}\nEmail was sent to classifier instead of auto-approved.` },
-                'Failed to send auth-failure notification to admin channel',
-                discordCapability
+                'Failed to send auth-failure notification to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
             // retried or logged here — deliberate per Q7 plan amendment B2.
@@ -334,7 +308,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
  * @returns Email components for lifecycle management
  */
 export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetupResult> {
-    const { emailConfig, client, adminDiscordChannelId } = options;
+    const { emailConfig, adminDiscordChannelId, discordCapability } = options;
     const retryDeps = options._deps?.sleep ? { deps: { sleep: options._deps.sleep } } : {};
 
     // Create classifier; use the PersonAllowlist passed in by the caller
@@ -368,9 +342,8 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     const processor = new EmailProcessor(
         { allowlist, classifier, wildDuckClient },
         buildEmailProcessorCallbacks({
-            client,
             adminDiscordChannelId,
-            discordCapability:    options.discordCapability,
+            discordCapability,
             notify:               options.notify,
             wildDuckClient,
             inboundPreviewUrlFor: options.inboundPreviewUrlFor,
@@ -408,7 +381,7 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         wildDuckClient,
         draftMeta:     outboundApprovals,
         previewUrlFor: options.previewUrlFor,
-        ...buildEmailApprovalCardTransport({ client, adminDiscordChannelId, discordCapability: options.discordCapability, retryDeps }),
+        ...buildEmailApprovalCardTransport({ adminDiscordChannelId, discordCapability }),
     });
 
     // Create email MCP server for Claude agent. Wrapped in a factory (rather than a bare
@@ -419,11 +392,10 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         sendAdminNotification: async (reference) => {
             const { embed, actionRow } = buildRestrictedAccessEmbed(reference.folder, reference.uid, formatMailboxMessageRef(reference));
             await sendToAdminChannel(
-                client,
+                discordCapability,
                 adminDiscordChannelId,
                 { embeds: [embed], components: [actionRow] },
-                'Failed to send restricted mailbox notification to admin channel',
-                options.discordCapability
+                'Failed to send restricted mailbox notification to admin channel'
             );
         },
         wildDuckClient,
@@ -453,46 +425,31 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
 
 /** Dependencies for {@link buildEmailApprovalCardTransport}. */
 export interface EmailApprovalCardTransportDeps {
-    client:                Client
     adminDiscordChannelId: ChannelId
-    /** Production always passes it; without it cards go straight to the channel, retried. */
-    discordCapability?:    DiscordCapability
-    retryDeps:             { deps?: { sleep: (ms: number) => Promise<void> } }
+    discordCapability:     Pick<DiscordCapability, 'sendToChannel' | 'sendText' | 'fetchChannel'>
 }
 
 /**
- * How the approval card presenter reaches Discord: post a card to the admin channel (through
- * the capability, whose outbox queues it while Discord is offline; otherwise straight to the
- * channel, retried up to 3 times, rejecting with ChannelNotAccessibleError when it cannot take
- * messages), read a card's channel (null when unreachable or not a text channel, rejecting when deleted), and reply
- * under a card. Exported so the transport is unit-tested directly.
+ * How the approval card presenter reaches Discord: post a card to the admin channel (the outbox
+ * queues it while Discord is offline), read a card's channel (null when unreachable or not a text
+ * channel, rejects when deleted), and reply under a card (rejects when the reply was neither sent
+ * nor queued). Exported so the transport is unit-tested directly.
  */
 export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransportDeps): Pick<EmailApprovalCardPresenterDeps, 'postCard' | 'fetchChannel' | 'reply'> {
-    const { client, adminDiscordChannelId, discordCapability, retryDeps } = deps;
+    const { adminDiscordChannelId, discordCapability } = deps;
     return {
-        postCard: async (card: EmailApprovalCard, completion): Promise<SendResult> => (discordCapability
-            ? discordCapability.sendToChannel(adminDiscordChannelId, card, { priority: 'high', type: 'email_approval', completion })
-            : retryAsync(async (): Promise<SendResult> => {
-                const channel = await client.channels.fetch(adminDiscordChannelId);
-                if(!isSendableChannel(channel)) {
-                    throw new ChannelNotAccessibleError(adminDiscordChannelId);
-                }
-                return { status: 'sent', message: await channel.send(card) as Message };
-            }, retryDeps)),
+        postCard:     (card: EmailApprovalCard, completion): Promise<SendResult> => discordCapability.sendToChannel(adminDiscordChannelId, card, { type: 'email_approval', completion }),
         fetchChannel: async (channelId: string): Promise<ApprovalCardChannel | null> => {
-            const channel = discordCapability
-                ? await discordCapability.fetchChannel(createChannelId(channelId))
-                : await client.channels.fetch(channelId);
+            const channel = await discordCapability.fetchChannel(createChannelId(channelId));
             return channel?.isTextBased() === true ? channel : null;
         },
         reply: async (card, text): Promise<void> => {
-            if(discordCapability) {
-                await discordCapability.sendText(createChannelId(card.channelId), text, { replyToMessageId: card.messageId, priority: 'high', type: 'email_notification' });
-                return;
+            const result = await discordCapability.sendText(createChannelId(card.channelId), text, { replyToMessageId: card.messageId, type: 'email_notification' });
+            if(result.status === 'failed') {
+                throw new DiscordError(result.error);
             }
-            const channel = await client.channels.fetch(card.channelId);
-            if(isSendableChannel(channel)) {
-                await channel.send({ content: text, reply: { messageReference: card.messageId } });
+            if(result.status === 'unavailable') {
+                throw new ResponseUnavailableError();
             }
         },
     };
@@ -503,26 +460,20 @@ export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransport
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch the admin Discord channel and send a message payload to it.
- * When a capability facade is provided, uses it for outbox fallback support. Production always
- * provides it; the direct channel.send() branch serves callers that omit it (tests and embedders).
- * Errors are non-fatal — logs the provided error message and returns.
+ * Send a message payload to the admin Discord channel, or queue it in the outbox.
+ * Errors are non-fatal — logs the provided error message and returns, also when the payload was
+ * neither sent nor queued.
  */
 async function sendToAdminChannel(
-    client:             Client,
-    channelId:          ChannelId,
-    payload:            ChannelContent,
-    errorMsg:           string,
-    discordCapability?: DiscordCapability
+    discordCapability: Pick<DiscordCapability, 'sendToChannel'>,
+    channelId:         ChannelId,
+    payload:           ChannelContent,
+    errorMsg:          string
 ): Promise<void> {
     try {
-        if(discordCapability) {
-            await discordCapability.sendToChannel(channelId, payload, { priority: 'high', type: 'email_notification' });
-        } else {
-            const channel = await client.channels.fetch(channelId);
-            if(isSendableChannel(channel)) {
-                await channel.send(payload);
-            }
+        const { status } = await discordCapability.sendToChannel(channelId, payload, { type: 'email_notification' });
+        if(status === 'unavailable') {
+            throw new ChannelNotAccessibleError(channelId);
         }
     } catch (err) {
         logger.error({

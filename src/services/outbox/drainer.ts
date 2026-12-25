@@ -158,15 +158,12 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     }
 
     /**
-     * A discard already decided on (a stale epoch, spent attempts, or one recorded earlier). Spent
+     * A discard already decided on (spent attempts, or one recorded earlier). Spent
      * attempts with an unknown outcome decide nothing yet: such a row gets its final look first.
      */
-    function terminalReason(item: OutboxItem, currentEpoch: number): DrainerDiscardReason | undefined {
+    function terminalReason(item: OutboxItem): DrainerDiscardReason | undefined {
         if(item.progress.pendingDiscard !== undefined) {
             return item.progress.pendingDiscard;
-        }
-        if(item.epoch > currentEpoch) {
-            return 'stale_epoch';
         }
         if(attemptsSpent(item) && item.progress.outcome !== 'unknown') {
             return 'permanent_error';
@@ -182,7 +179,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
 
     /**
      * After a failed delete the loss has already been reported, so the row must not stay eligible
-     * to resend: a stale-epoch row would otherwise be delivered once the epoch caught up (a failed
+     * to resend: a message reported as abandoned would otherwise still be sent (a failed
      * terminal markFailed delete keeps an exhausted marker for the same reason).
      */
     async function keepDecidedDiscard(service: OutboxService, item: OutboxItem, reason: DrainerDiscardReason): Promise<void> {
@@ -302,14 +299,13 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         if(!registry.isAvailable(service)) {
             return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         }
-        const currentEpoch = registry.getEntry(service).epoch;
         // schedule() keeps only its earliest timer, so a shorter continuation can displace a
         // retry deadline; every scan re-arms the deadlines of the rows it skipped as not yet due.
         const items = await outboxBackend.dequeue(service, batchSize, (nextAttemptAt) => {
             scheduleAt(service, nextAttemptAt);
         });
         try {
-            return await deliverBatch(service, items, currentEpoch);
+            return await deliverBatch(service, items);
         } finally {
             // Whatever happened, a row that is still queued may expire again.
             outboxBackend.endBatch(items);
@@ -317,7 +313,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     }
 
     // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
-    async function deliverBatch(service: OutboxService, items: OutboxItem[], currentEpoch: number): Promise<DrainResult> {
+    async function deliverBatch(service: OutboxService, items: OutboxItem[]): Promise<DrainResult> {
         const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         for(const item of items) {
             // stop() waits for this drain: finish the item in hand, start no other.
@@ -328,7 +324,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 logger.info({ service }, 'Service went offline mid-drain, stopping');
                 break;
             }
-            const reason = terminalReason(item, currentEpoch);
+            const reason = terminalReason(item);
             if(reason !== undefined) {
                 try {
                     // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order

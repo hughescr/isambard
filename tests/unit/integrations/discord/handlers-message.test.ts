@@ -6,18 +6,14 @@ import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
 import type { QuestionRegistry } from '@/agent/question-registry/registry';
 import type { PendingQuestion } from '@/agent/question-registry/types';
+import type { DiscordCapability } from '@/integrations/discord/capability';
 import type { ChannelRegistryManager, DMTracker, ResponseRouter } from '@/integrations/discord/channel-registry';
 import { createMessageHandler, dispatchAdmittedMessage } from '@/integrations/discord/handlers';
 import type { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import type { IngressGate, IngressGateAdmitResult } from '@/integrations/discord/ingress-gate';
 import type { MessageCoordinator } from '@/integrations/discord/message-coordinator';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
 import { createChannelId, type UserId, type ChannelId  } from '@/integrations/discord/types';
-// Note: We don't need to mock the rate limiter module because:
-// 1. The rate limiter internally calls message.reply() which we mock in tests
-// 2. sendEnvelopeResponse uses the rate limiter transparently
-// 3. Tests verify the end result (message.reply was called) rather than internal implementation
 
 // Helper to create a mock coordinator for tests
 function createMockCoordinator() {
@@ -1935,11 +1931,10 @@ describe('Discord Event Handlers', () => {
                     inboxManager:    mockInboxManager,
                     ingressGate:     createMockIngressGate(() => 'pass'),
                     perch:           {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
-                        contextBuilder: { loadUserTimezone },
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
+                        contextBuilder:    { loadUserTimezone },
                     },
                 })(mockMessage);
 
@@ -1955,7 +1950,7 @@ describe('Discord Event Handlers', () => {
                 const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
                 const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
                 const ingressGate = createMockIngressGate(() => 'pass');
-                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
 
                 const handler = createMessageHandler({
                     channelRegistry,
@@ -1964,10 +1959,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -1995,20 +1989,18 @@ describe('Discord Event Handlers', () => {
                 expect(mockInboxManager.recordHandled).toHaveBeenCalledWith(PERCH_CHANNEL_ID, mockMessage.id, mockMessage.createdAt.toISOString());
             });
 
-            it('delivers the perch response under the submitted envelope\'s id, through the injected router, client, rate limiter and Discord capability', async () => {
+            it('delivers the perch response under the submitted envelope\'s id, through the injected router and Discord capability', async () => {
                 const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
                 const responseRouter = {} as unknown as ResponseRouter;
-                const client = {} as unknown as Client;
-                const rateLimiter = {} as unknown as DiscordRateLimiter;
-                const discordCapability = { sendToChannel: mock() } as unknown as NonNullable<Parameters<typeof responseSenderModule.sendEnvelopeResponse>[0]['discordCapability']>;
+                const discordCapability = {} as DiscordCapability;
 
                 const handler = createMessageHandler({
                     channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     createMockCoordinator(),
                     ingressGate:     createMockIngressGate(() => 'pass'),
-                    perch:           { conductor: perchConductor, responseRouter, client, rateLimiter, discordCapability },
+                    perch:           { conductor: perchConductor, responseRouter, discordCapability },
                 });
 
                 await handler(mockMessage);
@@ -2020,8 +2012,6 @@ describe('Discord Event Handlers', () => {
                 expect(args.envelopeId).toBe(rawEnvelope.id);
                 expect(args.discordCapability).toBe(discordCapability);
                 expect(args.responseRouter).toBe(responseRouter);
-                expect(args.client).toBe(client);
-                expect(args.rateLimiter).toBe(rateLimiter);
             });
 
             it('renders the perch-channel envelope\'s time header through an injected provider, called with the resolved zone (session-peers block 4)', async () => {
@@ -2039,11 +2029,10 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
-                        contextBuilder: { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
+                        contextBuilder:    { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
                         timeHeader,
                     },
                 });
@@ -2069,11 +2058,10 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
-                        contextBuilder: { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
+                        contextBuilder:    { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
                     },
                 });
 
@@ -2100,10 +2088,9 @@ describe('Discord Event Handlers', () => {
                     addRecentMessage,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2136,10 +2123,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2179,10 +2165,9 @@ describe('Discord Event Handlers', () => {
                     addRecentMessage,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2208,10 +2193,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2237,10 +2221,9 @@ describe('Discord Event Handlers', () => {
                     coordinator: mockCoordinator,
                     ingressGate,
                     perch:       {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2267,10 +2250,9 @@ describe('Discord Event Handlers', () => {
                     coordinator: mockCoordinator,
                     ingressGate,
                     perch:       {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2300,10 +2282,9 @@ describe('Discord Event Handlers', () => {
                     addRecentMessage,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2328,10 +2309,9 @@ describe('Discord Event Handlers', () => {
                 await dispatchAdmittedMessage(mockMessage, '999999999999999999' as UserId, mockCoordinator, {
                     channelRegistry,
                     perch: {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2352,11 +2332,10 @@ describe('Discord Event Handlers', () => {
                     coordinator: mockCoordinator,
                     ingressGate,
                     perch:       {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
-                        contextBuilder: { loadUserTimezone },
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
+                        contextBuilder:    { loadUserTimezone },
                     },
                 });
 
@@ -2382,10 +2361,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2405,7 +2383,7 @@ describe('Discord Event Handlers', () => {
                 const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
                 const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
                 const ingressGate = createMockIngressGate(() => 'pass');
-                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'skipped', reason: 'no-response' });
+                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' });
 
                 const handler = createMessageHandler({
                     channelRegistry,
@@ -2414,10 +2392,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2431,7 +2408,7 @@ describe('Discord Event Handlers', () => {
             it('accepts a queued perch response as delivered without raising the not-sent sentinel', async () => {
                 const mockInboxManager = createMockInboxManager();
                 const perchConductor = createFakePerchConductor({ response: 'Queued response' });
-                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
+                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
                 const handler = createMessageHandler({
                     channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
                     botUserId:       '999999999999999999' as UserId,
@@ -2439,8 +2416,8 @@ describe('Discord Event Handlers', () => {
                     inboxManager:    mockInboxManager,
                     ingressGate:     createMockIngressGate(() => 'pass'),
                     perch:           {
-                        conductor:      perchConductor, responseRouter: {} as ResponseRouter,
-                        client:         {} as Client, rateLimiter:    {} as DiscordRateLimiter,
+                        conductor:         perchConductor, responseRouter:    {} as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 
@@ -2465,10 +2442,9 @@ describe('Discord Event Handlers', () => {
                     inboxManager: mockInboxManager,
                     ingressGate,
                     perch:        {
-                        conductor:      perchConductor,
-                        responseRouter: {} as unknown as ResponseRouter,
-                        client:         {} as unknown as Client,
-                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        conductor:         perchConductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
                     },
                 });
 

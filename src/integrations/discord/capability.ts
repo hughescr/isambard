@@ -3,14 +3,14 @@ import type { ChannelId } from '@/config';
 import { ChannelNotAccessibleError } from '@/errors';
 import { deliveryTokenFor, isIndeterminateDiscordError, isUnknownChannelError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
-import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
+import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxItemType } from '@/services';
 import { appendDeliveryCode } from '@/utils';
 
 /**
  * Result of a Discord send operation.
  * - sent: message was delivered to Discord successfully
  * - queued: Discord was offline; item was written to the outbox
- * - unavailable: Discord was offline and no outbox is configured (or skipOutbox was set)
+ * - unavailable: the channel cannot receive messages, or sends have stopped for shutdown
  */
 export type SendResult
     = | { status: 'sent', message?: Message }
@@ -18,17 +18,11 @@ export type SendResult
       | { status: 'unavailable' };
 
 /**
- * Options controlling how a send is handled when Discord is offline.
+ * What a send records on its outbox item when it has to be queued.
  */
 export interface SendOptions {
-    /** Outbox priority when queuing. Defaults to 'medium'. */
-    priority?:   OutboxPriority
     /** Outbox item type. Defaults to 'agent_response'. */
     type?:       OutboxItemType
-    /** Current service epoch — stored on the outbox item. Defaults to 0. */
-    epoch?:      number
-    /** When true, never queue to outbox on failure — return 'unavailable' instead. */
-    skipOutbox?: boolean
     /** Persisted on the queued outbox item (see `OutboxItem.completion`); ignored when the send is immediate. */
     completion?: OutboxCompletion
 }
@@ -55,7 +49,7 @@ export interface TextSendOptions extends SendOptions {
  *   be in the channel; false when nothing beyond `sentMessageIds` can have been posted
  * - failed: Discord definitively rejected a part (unless queueOnDefinitiveFailure was set), or
  *   the channel cannot receive messages; nothing was queued
- * - unavailable: Discord was unavailable and no outbox is configured (or skipOutbox was set)
+ * - unavailable: sends have stopped for shutdown; nothing was sent or queued
  */
 export type TextSendResult
     = | { status: 'sent', messageIds: string[], chunkCount: number }
@@ -88,7 +82,7 @@ export interface DiscordCapability {
     isReady(): boolean
     /**
      * Send content to a channel by ID.
-     * Falls back to outbox when Discord is not ready (unless skipOutbox is set).
+     * Falls back to the outbox when Discord is not ready.
      */
     sendToChannel(channelId: ChannelId, content: ChannelContent, options?: SendOptions): Promise<SendResult>
     /**
@@ -112,7 +106,7 @@ export interface DiscordCapability {
  * rejects when it was neither, so that a request nobody will see is never reported as sent.
  */
 export async function sendApprovalCard(capability: Pick<DiscordCapability, 'sendToChannel'>, channelId: ChannelId, card: ChannelContent, type: 'bsky_approval' | 'contact_approval'): Promise<void> {
-    const { status } = await capability.sendToChannel(channelId, card, { priority: 'high', type });
+    const { status } = await capability.sendToChannel(channelId, card, { type });
     if(status === 'unavailable') {
         throw new ChannelNotAccessibleError(channelId);
     }
@@ -125,16 +119,15 @@ export interface DiscordCapabilityLogger {
 }
 
 export interface DiscordCapabilityDeps {
-    registry:       ServiceHealthRegistry
-    /** Optional — if not provided, outbox fallback is disabled. */
-    outboxBackend?: OutboxBackend
-    logger:         DiscordCapabilityLogger
+    registry:      ServiceHealthRegistry
+    outboxBackend: Pick<OutboxBackend, 'enqueue'>
+    logger:        DiscordCapabilityLogger
     /**
      * Called once a send has been written to the outbox, to wake the drainer. A send can be
      * queued while Discord stays online (an indeterminate REST failure), and then no health
      * transition would ever start a drain to deliver it.
      */
-    onQueued?:      () => void
+    onQueued?:     () => void
 }
 
 /**
@@ -165,12 +158,10 @@ function buildOutboxItem(channelId: ChannelId, content: ChannelContent, options:
                 embeds:     content.embeds?.map(embed => embed.toJSON()),
                 components: content.components?.map(component => component.toJSON()),
             }),
-        priority:  options?.priority ?? 'medium',
         // Always unique: the outbox writes and deletes rows by this key, so a second item under the
         // same key could be lost while the first is being sent.
         dedupeKey: crypto.randomUUID(),
         progress:  { attemptCount: 0, deliveryToken: crypto.randomUUID().replaceAll('-', '').slice(0, 16) },
-        epoch:     options?.epoch ?? 0,
         ...originOf(options),
         ...completionOf(options),
     };
@@ -202,10 +193,6 @@ function sendPayloadWithDeliveryToken(content: ChannelContent, item: OutboxItem)
 function exceedsOutboxDeliveryBudget(content: ChannelContent, item: OutboxItem): boolean {
     const text = typeof content === 'string' ? content : content.content;
     return text !== undefined && text.length > maxPartTextLengthFor(item);
-}
-
-function canAttemptImmediateSend(content: ChannelContent, item: OutboxItem | undefined, ready: boolean): boolean {
-    return (item === undefined || !exceedsOutboxDeliveryBudget(content, item)) && ready;
 }
 
 /** A part that may be posted arrives as `OutboxVerificationPendingError`; an unclear channel fetch as its own error. */
@@ -251,38 +238,28 @@ export class DiscordCapabilityImpl implements DiscordCapability {
     }
 
     private async sendContent(channelId: ChannelId, content: ChannelContent, options?: SendOptions): Promise<SendResult> {
-        const outboxItem = this.deps.outboxBackend !== undefined && options?.skipOutbox !== true
-            ? buildOutboxItem(channelId, content, options)
-            : undefined;
+        const outboxItem = buildOutboxItem(channelId, content, options);
         const client = this.client;
-        if(canAttemptImmediateSend(content, outboxItem, this.isReady())) {
+        if(this.isReady() && !exceedsOutboxDeliveryBudget(content, outboxItem)) {
             try {
                 const channel = await client!.channels.fetch(channelId);
                 if(!isTextSendable(channel)) {
                     return { status: 'unavailable' };
                 }
-                const payload = outboxItem === undefined ? content as Parameters<TextChannel['send']>[0] : sendPayloadWithDeliveryToken(content, outboxItem);
+                const payload = sendPayloadWithDeliveryToken(content, outboxItem);
                 const message = await withDiscordRetry(() => channel.send(payload));
                 return { status: 'sent', message };
             } catch (err) {
-                this.deps.logger.warn(
-                    { error: err instanceof Error ? err.message : String(err), channelId },
-                    'Discord send failed, attempting outbox queue'
-                );
-                if(outboxItem !== undefined) {
-                    outboxItem.progress.outcome = 'unknown';
-                    outboxItem.progress.lastError = err instanceof Error ? err.message : String(err);
-                    outboxItem.progress.lastAttemptAt = new Date().toISOString();
-                }
+                const error = err instanceof Error ? err.message : String(err);
+                this.deps.logger.warn({ error, channelId }, 'Discord send failed, attempting outbox queue');
+                outboxItem.progress.outcome = 'unknown';
+                outboxItem.progress.lastError = error;
+                outboxItem.progress.lastAttemptAt = new Date().toISOString();
             }
         }
 
-        if(outboxItem !== undefined && this.deps.outboxBackend !== undefined) {
-            await this.enqueue(this.deps.outboxBackend, outboxItem);
-            return { status: 'queued', outboxId: outboxItem.id };
-        }
-
-        return { status: 'unavailable' };
+        await this.enqueue(outboxItem);
+        return { status: 'queued', outboxId: outboxItem.id };
     }
 
     async sendText(channelId: ChannelId, text: string, options?: TextSendOptions): Promise<TextSendResult> {
@@ -325,16 +302,13 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 item.progress = { ...item.progress, outcome: 'unknown', lastError: error, lastAttemptAt: new Date().toISOString(), deliveredParts: sentMessageIds.length };
             }
         }
-        if(this.deps.outboxBackend !== undefined && options?.skipOutbox !== true) {
-            await this.enqueue(this.deps.outboxBackend, item);
-            return { status: 'queued', outboxId: item.id, mayBePosted, sentMessageIds, chunkCount };
-        }
-        return { status: 'unavailable', sentMessageIds, chunkCount };
+        await this.enqueue(item);
+        return { status: 'queued', outboxId: item.id, mayBePosted, sentMessageIds, chunkCount };
     }
 
     /** Writes a queued send and only then wakes the drainer, so its scan can find the row. */
-    private async enqueue(outboxBackend: OutboxBackend, item: OutboxItem): Promise<void> {
-        await outboxBackend.enqueue(item);
+    private async enqueue(item: OutboxItem): Promise<void> {
+        await this.deps.outboxBackend.enqueue(item);
         this.deps.onQueued?.();
     }
 

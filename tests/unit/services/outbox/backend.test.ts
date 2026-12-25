@@ -1,5 +1,6 @@
 import { SQLiteError, type Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { z } from 'zod';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { channelIdSchema } from '@/config';
 import { InvariantViolationError } from '@/errors';
@@ -13,7 +14,8 @@ const NOW_SECONDS = createEpochSeconds(NOW / 1000);
 const DAY_SECONDS = 86_400;
 const FUTURE = '2026-03-30T12:00:01.000Z';
 const LATER = '2026-03-30T12:00:02.000Z';
-const EXPLICIT_TTL = createEpochSeconds(NOW_SECONDS + 13);
+/** When a row queued at `NOW` expires. */
+const EXPIRY = createEpochSeconds(NOW_SECONDS + DAY_SECONDS);
 const ITEM_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const OTHER_ITEM_ID = 'bbbbbbbb-1111-4222-8333-444444444444';
 const DESTINATION = channelIdSchema.parse('channel-123');
@@ -35,10 +37,8 @@ function item(overrides: Partial<OutboxItem> = {}): OutboxItem {
         service:     'discord',
         destination: DESTINATION,
         payload:     { text: 'Hello world' },
-        priority:    'medium',
         dedupeKey:   'dedupe-key',
         progress:    { attemptCount: 0 },
-        epoch:       1,
         ...overrides,
     };
 }
@@ -53,16 +53,31 @@ interface Row {
     expires_at:      number
 }
 
-function expectedRow(value: OutboxItem, expiresAt: number, seq = 1, priority = 1): Row {
+const PRIORITY_NAMES = ['high', 'medium', 'low'] as const;
+
+/** The item format of the builds before #299, which required these fields and deleted rows without them. */
+const previousItemSchema = outboxItemSchema.extend({
+    priority: z.enum(PRIORITY_NAMES),
+    epoch:    z.number().int().min(0),
+    ttl:      z.number().optional(),
+});
+
+function expectedRow(value: OutboxItem, expiresAt: number, seq = 1, priority: 0 | 1 | 2 = 0): Row {
     return {
         seq,
         service:         value.service,
         priority,
         dedupe_key:      value.dedupeKey,
         next_attempt_at: value.progress.nextAttemptAt ?? null,
-        item:            JSON.stringify(outboxItemSchema.parse(value)),
+        item:            JSON.stringify({ ...outboxItemSchema.parse(value), priority: PRIORITY_NAMES[priority], epoch: 0 }),
         expires_at:      expiresAt,
     };
+}
+
+/** An item as the backend hands it out: with the priority that is part of its row's key. */
+function read(value: OutboxItem, priority: typeof PRIORITY_NAMES[number] = 'high'): OutboxItem {
+    const stored = { ...value, priority };
+    return stored;
 }
 
 function sqliteFailure(message: string): { name: string, message: string } {
@@ -115,10 +130,11 @@ describe('OutboxBackend', () => {
         return db.query<Row, []>('SELECT * FROM outbox ORDER BY seq').all();
     }
 
-    function seedRaw(dedupeKey: string, json: string, options: { service?: string, nextAttemptAt?: string, expiresAt?: number } = {}): void {
+    function seedRaw(dedupeKey: string, json: string, options: { service?: string, priority?: number, nextAttemptAt?: string, expiresAt?: number } = {}): void {
         db.query(`INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at)
-                  VALUES ($service, 1, $dedupeKey, $nextAttemptAt, $item, $expiresAt)`).run({
+                  VALUES ($service, $priority, $dedupeKey, $nextAttemptAt, $item, $expiresAt)`).run({
             service:       options.service ?? 'discord',
+            priority:      options.priority ?? 0,
             dedupeKey,
             nextAttemptAt: options.nextAttemptAt ?? null,
             item:          json,
@@ -136,26 +152,27 @@ describe('OutboxBackend', () => {
         expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
     });
 
-    test('enqueue overwrites the same key in place, independent of other priorities and services', async () => {
-        const previous = item({ ttl: EXPLICIT_TTL, progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
-        const high = item({ priority: 'high' });
+    test('enqueue overwrites the same key in place, independent of other keys and services', async () => {
+        const previous = item({ progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        const other = item({ dedupeKey: 'other-key' });
         await backend.enqueue(previous);
         seedRaw(previous.dedupeKey, '{}', { service: 'other-service' });
-        await backend.enqueue(high);
+        await backend.enqueue(other);
         const replacement = item({ id: OTHER_ITEM_ID, payload: { text: 'replaced' } });
         await backend.enqueue(replacement);
         expect(rows()).toEqual([
             expectedRow(replacement, NOW_SECONDS + DAY_SECONDS),
             { ...expectedRow(previous, NOW_SECONDS + DAY_SECONDS, 2), service: 'other-service', item: '{}', next_attempt_at: null },
-            expectedRow(high, NOW_SECONDS + DAY_SECONDS, 3, 0),
+            expectedRow(other, NOW_SECONDS + DAY_SECONDS, 3),
         ]);
     });
 
-    test('enqueue updates the deadline and explicit TTL on a duplicate', async () => {
+    test('enqueue updates the deadline and the expiry on a duplicate', async () => {
         await backend.enqueue(item());
-        const replacement = item({ ttl: EXPLICIT_TTL, progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        const replacement = item({ progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        now += 13_000;
         await backend.enqueue(replacement);
-        expect(rows()).toEqual([expectedRow(replacement, EXPLICIT_TTL)]);
+        expect(rows()).toEqual([expectedRow(replacement, NOW_SECONDS + DAY_SECONDS + 13)]);
     });
 
     test('enqueue rejects an invalid item without storing it', async () => {
@@ -169,17 +186,86 @@ describe('OutboxBackend', () => {
         expect(rows()).toEqual([]);
     });
 
-    test('dequeue reads priority then FIFO, even for expired rows and reverse-sorted dedupe keys', async () => {
-        const low = item({ priority: 'low', ttl: NOW_SECONDS });
-        const firstHigh = item({ priority: 'high', dedupeKey: 'z-first' });
-        const secondHigh = item({ priority: 'high', dedupeKey: 'a-second' });
-        const medium = item({ priority: 'medium' });
-        await backend.enqueue(low);
-        await backend.enqueue(firstHigh);
-        await backend.enqueue(secondHigh);
-        await backend.enqueue(medium);
-        expect(await backend.dequeue('discord')).toStrictEqual([firstHigh, secondHigh, medium, low]);
-        expect(rows()).toHaveLength(4);
+    test('dequeue reads first in, first out, even for expired rows and reverse-sorted dedupe keys', async () => {
+        const first = item({ dedupeKey: 'z-first' });
+        const second = item({ dedupeKey: 'a-second' });
+        await backend.enqueue(first);
+        await backend.enqueue(second);
+        now += DAY_SECONDS * 1000;
+        expect(await backend.dequeue('discord')).toStrictEqual([read(first), read(second)]);
+        expect(rows()).toHaveLength(2);
+    });
+
+    describe('rows written by the previous build, with a priority, an epoch and a TTL', () => {
+        const older = item({ dedupeKey: 'older' });
+
+        /** Seeds a row as the previous build wrote it. */
+        function seedOlder(value: OutboxItem, priority: 0 | 1 | 2): void {
+            seedRaw(value.dedupeKey, JSON.stringify({ ...value, priority: PRIORITY_NAMES[priority], epoch: 7, ttl: NOW_SECONDS + 13 }), { priority });
+        }
+
+        test('are read in the order of their priority, new rows among the high ones', async () => {
+            const low = item({ dedupeKey: 'low' });
+            const high = item({ dedupeKey: 'high' });
+            const newer = item({ dedupeKey: 'newer' });
+            seedOlder(low, 2);
+            seedOlder(older, 1);
+            seedOlder(high, 0);
+            await backend.enqueue(newer);
+
+            expect(await backend.dequeue('discord')).toStrictEqual([read(high), read(newer), read(older, 'medium'), read(low, 'low')]);
+            expect(logger.warn).not.toHaveBeenCalled();
+        });
+
+        test.each([1, 2] as const)('stay one row in their place, with priority %i, when their progress is recorded', async (priority) => {
+            seedOlder(older, priority);
+
+            const [queued] = await backend.dequeue('discord');
+            await backend.markSending(queued);
+
+            expect(rows()).toEqual([expectedRow({ ...older, progress: { attemptCount: 0, lastAttemptAt: NOW_ISO, outcome: 'unknown' } }, NOW_SECONDS + DAY_SECONDS, 1, priority)]);
+        });
+
+        test('with one dedupe key and two priorities stay two items: each is deleted alone', async () => {
+            const medium = item({ id: OTHER_ITEM_ID, dedupeKey: 'older' });
+            seedOlder(older, 0);
+            seedOlder(medium, 1);
+
+            const [first, second] = await backend.dequeue('discord');
+            await backend.acknowledgeDelivered(first);
+            expect(rows().map(row => [row.seq, row.priority])).toEqual([[2, 1]]);
+
+            seedOlder(older, 0);
+            await backend.markFailed(second, 'permanent', { retryable: false });
+            expect(rows().map(row => [row.seq, row.priority])).toEqual([[3, 0]]);
+        });
+
+        test('keep the exhausted marker on their own row when the final delete is rolled back', async () => {
+            seedOlder(item({ id: OTHER_ITEM_ID, dedupeKey: 'older' }), 0);
+            seedOlder(older, 1);
+            const [untouched] = rows();
+            const [, queued] = await backend.dequeue('discord');
+            db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ROLLBACK, 'delete rolled back'); END");
+
+            await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete rolled back'));
+
+            const progress = { attemptCount: 1, lastError: 'permanent', lastAttemptAt: NOW_ISO, outcome: 'retryable' } as const;
+            expect(rows()).toEqual([untouched, expectedRow({ ...older, progress }, NOW_SECONDS + DAY_SECONDS, 2, 1)]);
+        });
+
+        test('and new rows can still be read by the previous build after a rollback', async () => {
+            const newer = item({ dedupeKey: 'newer' });
+            seedOlder(older, 1);
+            await backend.enqueue(newer);
+            const [, queued] = await backend.dequeue('discord');
+            await backend.markSending(queued);
+
+            // Its key came from the item, so the name must also match the column.
+            expect(rows().map(row => [row.priority, previousItemSchema.parse(JSON.parse(row.item))])).toStrictEqual([
+                [1, { ...older, progress: { attemptCount: 0, lastAttemptAt: NOW_ISO, outcome: 'unknown' }, priority: 'medium', epoch: 0 }],
+                [0, { ...newer, priority: 'high', epoch: 0 }],
+            ]);
+        });
     });
 
     test('dequeue walks past future rows, counts equality as due, and stops at the requested limit', async () => {
@@ -191,11 +277,11 @@ describe('OutboxBackend', () => {
         await backend.enqueue(due);
         seedRaw('deferred-after-limit', JSON.stringify(item()), { nextAttemptAt: LATER });
         seedRaw('malformed-after-limit', '{}');
-        expect(await backend.dequeue('discord', 1, onDeferred)).toStrictEqual([due]);
+        expect(await backend.dequeue('discord', 1, onDeferred)).toStrictEqual([read(due)]);
         expect(onDeferred.mock.calls).toEqual([[FUTURE], [LATER]]);
         expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second', 'due', 'deferred-after-limit', 'malformed-after-limit']);
         expect(logger.warn.mock.calls).toEqual([[{
-            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(Error),
+            service: 'discord', dedupeKey: 'malformed', error: expect.any(Error),
         }, 'Deleted malformed outbox item']]);
     });
 
@@ -221,10 +307,10 @@ describe('OutboxBackend', () => {
             expect(db.inTransaction).toBe(false);
             expect(rows().map(row => row.dedupe_key)).toEqual(['deferred', 'due']);
         });
-        expect(await backend.dequeue('discord', 5, onDeferred)).toStrictEqual([due]);
+        expect(await backend.dequeue('discord', 5, onDeferred)).toStrictEqual([read(due)]);
         expect(onDeferred).toHaveBeenCalledTimes(1);
         expect(logger.warn.mock.calls).toEqual([[{
-            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(Error),
+            service: 'discord', dedupeKey: 'malformed', error: expect.any(Error),
         }, 'Deleted malformed outbox item']]);
     });
 
@@ -242,7 +328,7 @@ describe('OutboxBackend', () => {
         for(let index = 0; index < 11; index++) {
             seedRaw(`key-${index}`, serialized);
         }
-        expect(await backend.dequeue('discord')).toStrictEqual(Array.from({ length: 10 }, () => due));
+        expect(await backend.dequeue('discord')).toStrictEqual(Array.from({ length: 10 }, () => read(due)));
         expect(await backend.dequeue('discord', 0)).toStrictEqual([]);
     });
 
@@ -253,7 +339,7 @@ describe('OutboxBackend', () => {
             completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 },
         });
         seedRaw(queued.dedupeKey, JSON.stringify({ ...queued, progress: {} }));
-        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+        expect(await backend.dequeue('discord')).toStrictEqual([read(queued)]);
     });
 
     test('dequeue logs a failed malformed-row delete and keeps other valid items when SQLite only aborts the statement', async () => {
@@ -261,10 +347,10 @@ describe('OutboxBackend', () => {
         const due = item();
         await backend.enqueue(due);
         db.run("CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'cleanup refused'); END");
-        expect(await backend.dequeue('discord')).toStrictEqual([due]);
+        expect(await backend.dequeue('discord')).toStrictEqual([read(due)]);
         expect(rows().map(row => row.dedupe_key)).toEqual(['malformed', due.dedupeKey]);
         expect(logger.error.mock.calls).toEqual([[{
-            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(SQLiteError),
+            service: 'discord', dedupeKey: 'malformed', error: expect.any(SQLiteError),
         }, 'Failed to delete malformed outbox item']]);
         expect(logger.warn.mock.calls).toEqual([]);
     });
@@ -286,13 +372,13 @@ describe('OutboxBackend', () => {
         const queued = item({ dedupeKey: 'Mixed-CASE-Key' });
         await backend.enqueue(queued);
         expect(rows().map(row => row.dedupe_key)).toEqual(['Mixed-CASE-Key']);
-        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+        expect(await backend.dequeue('discord')).toStrictEqual([read(queued)]);
     });
 
     test('dequeue reads a stored item whose JSON spans several lines', async () => {
         const queued = item({ dedupeKey: 'pretty' });
         seedRaw('pretty', JSON.stringify(outboxItemSchema.parse(queued), null, 2));
-        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+        expect(await backend.dequeue('discord')).toStrictEqual([read(queued)]);
         expect(logger.warn.mock.calls).toEqual([]);
     });
 
@@ -302,15 +388,8 @@ describe('OutboxBackend', () => {
         expect(await backend.dequeue('discord')).toStrictEqual([]);
         expect(rows()).toEqual([]);
         expect(logger.warn.mock.calls).toEqual([[{
-            service: 'discord', priority: 1, dedupeKey: 'empty', error: expect.any(SyntaxError),
+            service: 'discord', dedupeKey: 'empty', error: expect.any(SyntaxError),
         }, 'Deleted malformed outbox item']]);
-    });
-
-    test('acknowledgeDelivered of an item with an unknown priority deletes nothing, not the high-priority row', async () => {
-        const high = item({ priority: 'high' });
-        await backend.enqueue(high);
-        await backend.acknowledgeDelivered({ ...high, priority: 'bogus' as unknown as OutboxItem['priority'] });
-        expect(rows()).toHaveLength(1);
     });
 
     test('acknowledgeDelivered of an item with no dedupe key deletes nothing, not the row with the empty key', async () => {
@@ -326,7 +405,7 @@ describe('OutboxBackend', () => {
         expect(await backend.dequeue('discord')).toStrictEqual([]);
         expect(rows()).toEqual([]);
         expect(logger.warn.mock.calls).toEqual([[{
-            service: 'discord', priority: 1, dedupeKey: 'invalid-json', error: expect.any(SyntaxError),
+            service: 'discord', dedupeKey: 'invalid-json', error: expect.any(SyntaxError),
         }, 'Deleted malformed outbox item']]);
     });
 
@@ -337,8 +416,8 @@ describe('OutboxBackend', () => {
     }[] = [
         {
             name:     'markPendingDiscard',
-            run:      async (store, value) => store.markPendingDiscard(value, 'stale_epoch', LATER),
-            progress: { ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', nextAttemptAt: LATER },
+            run:      async (store, value) => store.markPendingDiscard(value, 'permanent_error', LATER),
+            progress: { ...REPLAY_PROGRESS, pendingDiscard: 'permanent_error', nextAttemptAt: LATER },
         },
         {
             name:     'markSending',
@@ -358,12 +437,12 @@ describe('OutboxBackend', () => {
     ];
 
     describe.each(rewrites)('$name', ({ run, progress }) => {
-        test.each([undefined, EXPLICIT_TTL])('updates progress in place with item TTL %s', async (ttl) => {
-            const queued = item({ ttl, progress: REPLAY_PROGRESS, completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 } });
+        test('updates progress in place and renews the expiry', async () => {
+            const queued = item({ progress: REPLAY_PROGRESS, completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 } });
             await backend.enqueue(queued);
             now += 1000;
             await run(backend, queued);
-            expect(rows()).toEqual([expectedRow({ ...queued, progress }, ttl ?? NOW_SECONDS + DAY_SECONDS + 1)]);
+            expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS + 1)]);
         });
 
         test('recreates a row missing after acknowledgement and returns normally', async () => {
@@ -391,7 +470,7 @@ describe('OutboxBackend', () => {
         await backend.markFailed(queued, 'try again', { retryable: true });
         const progress = { attemptCount: 2, lastError: 'try again', lastAttemptAt: NOW_ISO, outcome: 'retryable' } as const;
         expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
-        expect(await backend.dequeue('discord')).toStrictEqual([{ ...queued, progress }]);
+        expect(await backend.dequeue('discord')).toStrictEqual([read({ ...queued, progress })]);
     });
 
     test.each([undefined, 'retryable'] as const)('markSending marks a row with outcome %s as uncertain and leaves the item in memory as it was', async (outcome) => {
@@ -404,11 +483,11 @@ describe('OutboxBackend', () => {
     });
 
     test('markUnknown replaces a retryable outcome and preserves a decided discard', async () => {
-        const queued = item({ progress: { ...REPLAY_PROGRESS, outcome: 'retryable', pendingDiscard: 'stale_epoch' } });
+        const queued = item({ progress: { ...REPLAY_PROGRESS, outcome: 'retryable', pendingDiscard: 'permanent_error' } });
         await backend.enqueue(queued);
         await backend.markUnknown(queued, 'unknown result', LATER);
         const progress = {
-            ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', attemptCount: 3, lastError: 'unknown result', lastAttemptAt: NOW_ISO, nextAttemptAt: LATER,
+            ...REPLAY_PROGRESS, pendingDiscard: 'permanent_error', attemptCount: 3, lastError: 'unknown result', lastAttemptAt: NOW_ISO, nextAttemptAt: LATER,
         } as const;
         expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
     });
@@ -425,7 +504,7 @@ describe('OutboxBackend', () => {
     });
 
     test('terminal markFailed persists an exhausted row before rethrowing a failed delete', async () => {
-        const queued = item({ ttl: EXPLICIT_TTL, progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
+        const queued = item({ progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
         await backend.enqueue(queued);
         db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'delete refused'); END");
         await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete refused'));
@@ -433,7 +512,7 @@ describe('OutboxBackend', () => {
         expect(rows()).toEqual([expectedRow({
             ...queued,
             progress: { ...progress, attemptCount: 10, lastError: 'permanent', lastAttemptAt: NOW_ISO },
-        }, EXPLICIT_TTL)]);
+        }, NOW_SECONDS + DAY_SECONDS)]);
         expect(logger.warn.mock.calls).toEqual([]);
     });
 
@@ -449,7 +528,7 @@ describe('OutboxBackend', () => {
     });
 
     test('terminal markFailed does not run a fallback write inside a transaction SQLite rolled back itself, and commits the marker afterwards', async () => {
-        const queued = item({ ttl: EXPLICIT_TTL, progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
+        const queued = item({ progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
         await backend.enqueue(queued);
         db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ROLLBACK, 'delete rolled back'); END");
         await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete rolled back'));
@@ -457,7 +536,7 @@ describe('OutboxBackend', () => {
         expect(rows()).toEqual([expectedRow({
             ...queued,
             progress: { ...progress, attemptCount: 10, lastError: 'permanent', lastAttemptAt: NOW_ISO },
-        }, EXPLICIT_TTL)]);
+        }, NOW_SECONDS + DAY_SECONDS)]);
         expect(logger.warn.mock.calls).toEqual([]);
         expect(logger.error.mock.calls).toEqual([]);
         expect(db.inTransaction).toBe(false);
@@ -481,9 +560,7 @@ describe('OutboxBackend', () => {
         await backend.enqueue(queued);
         rollBackTerminalDeleteThen(() => {
             db.run('DELETE FROM outbox');
-            db.run('INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at) VALUES (?, ?, ?, NULL, ?, ?)', [
-                replacement.service, 1, replacement.dedupeKey, JSON.stringify(outboxItemSchema.parse(replacement)), NOW_SECONDS + DAY_SECONDS,
-            ]);
+            seedRaw(replacement.dedupeKey, expectedRow(replacement, NOW_SECONDS + DAY_SECONDS).item);
         });
         await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toThrow('delete rolled back');
         expect(rows()).toEqual([expectedRow(replacement, NOW_SECONDS + DAY_SECONDS, 2)]);
@@ -519,15 +596,15 @@ describe('OutboxBackend', () => {
 
     test('acknowledgeDelivered deletes only the matching key and missing rows are a no-op', async () => {
         const queued = item();
-        const otherPriority = item({ priority: 'low' });
+        const otherKey = item({ dedupeKey: 'other-key' });
         seedRaw(queued.dedupeKey, '{}', { service: 'other-service' });
         await backend.enqueue(queued);
-        await backend.enqueue(otherPriority);
+        await backend.enqueue(otherKey);
         await backend.acknowledgeDelivered(queued);
         await backend.acknowledgeDelivered(queued);
         expect(rows()).toEqual([
             { ...expectedRow(queued, NOW_SECONDS + DAY_SECONDS), service: 'other-service', item: '{}' },
-            expectedRow(otherPriority, NOW_SECONDS + DAY_SECONDS, 3, 2),
+            expectedRow(otherKey, NOW_SECONDS + DAY_SECONDS, 3),
         ]);
         expect(logger.warn.mock.calls).toEqual([]);
     });
@@ -554,27 +631,28 @@ describe('OutboxBackend', () => {
     });
 
     test('deleteExpired synchronously deletes through equality and logs each committed deletion', async () => {
-        const equal = item({ ttl: NOW_SECONDS });
-        const unexpired = item({ dedupeKey: 'unexpired', ttl: createEpochSeconds(NOW_SECONDS + 1) });
+        const equal = item();
+        const unexpired = item({ dedupeKey: 'unexpired' });
         await backend.enqueue(equal);
+        now += 1000;
         await backend.enqueue(unexpired);
         seedRaw('another-service', JSON.stringify({ id: OTHER_ITEM_ID, type: 'perch_output' }), {
             service: 'other-service', expiresAt: NOW_SECONDS - 1,
         });
         logger.warn.mockImplementation(() => {
             expect(db.inTransaction).toBe(false);
-            expect(rows()).toEqual([expectedRow(unexpired, NOW_SECONDS + 1, 2)]);
+            expect(rows()).toEqual([expectedRow(unexpired, EXPIRY + 1, 2)]);
         });
         const hook: DeleteExpiredOutbox = nowSeconds => backend.deleteExpired(nowSeconds);
-        expect(hook(NOW_SECONDS)).toBe(2);
-        expect(hook(NOW_SECONDS)).toBe(0);
-        expect(rows()).toEqual([expectedRow(unexpired, NOW_SECONDS + 1, 2)]);
+        expect(hook(EXPIRY)).toBe(2);
+        expect(hook(EXPIRY)).toBe(0);
+        expect(rows()).toEqual([expectedRow(unexpired, EXPIRY + 1, 2)]);
         expect(logger.warn.mock.calls).toHaveLength(2);
         expect(logger.warn.mock.calls).toContainEqual([{
-            service: 'discord', priority: 1, dedupeKey: equal.dedupeKey, itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired',
+            service: 'discord', dedupeKey: equal.dedupeKey, itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired',
         }, 'Expired outbox item']);
         expect(logger.warn.mock.calls).toContainEqual([{
-            service: 'other-service', priority: 1, dedupeKey: 'another-service', itemId: OTHER_ITEM_ID, itemType: 'perch_output', reason: 'expired',
+            service: 'other-service', dedupeKey: 'another-service', itemId: OTHER_ITEM_ID, itemType: 'perch_output', reason: 'expired',
         }, 'Expired outbox item']);
     });
 
@@ -583,20 +661,21 @@ describe('OutboxBackend', () => {
         seedRaw('second', '[]', { expiresAt: NOW_SECONDS });
         db.run(`CREATE TEMP TRIGGER fail_expiry BEFORE DELETE ON outbox WHEN OLD.dedupe_key = 'second'
                 BEGIN SELECT RAISE(ABORT, 'expiry refused'); END`);
-        expect(() => backend.deleteExpired(NOW_SECONDS)).toThrow('expiry refused');
+        expect(() => backend.deleteExpired(EXPIRY)).toThrow('expiry refused');
         expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second']);
         expect(logger.warn.mock.calls).toEqual([]);
     });
 
     test('deleteExpired offers each expired item to the reporter, whose answer decides the row', async () => {
-        const own = item({ dedupeKey: 'own', ttl: NOW_SECONDS });
-        const refused = item({ dedupeKey: 'refused', id: OTHER_ITEM_ID, ttl: NOW_SECONDS });
-        const silent = item({ dedupeKey: 'silent', type: 'email_approval', ttl: NOW_SECONDS });
-        const unexpired = item({ dedupeKey: 'unexpired', ttl: createEpochSeconds(NOW_SECONDS + 1) });
+        const own = item({ dedupeKey: 'own' });
+        const refused = item({ dedupeKey: 'refused', id: OTHER_ITEM_ID });
+        const silent = item({ dedupeKey: 'silent', type: 'email_approval' });
+        const unexpired = item({ dedupeKey: 'unexpired' });
         await backend.enqueue(refused);
         seedRaw('malformed', JSON.stringify({ id: ITEM_ID, type: 'agent_response' }), { expiresAt: NOW_SECONDS });
         await backend.enqueue(own);
         await backend.enqueue(silent);
+        now += 1000;
         await backend.enqueue(unexpired);
         const report = mock<OutboxDiscardReporter>((offered) => {
             expect(db.inTransaction).toBe(false);
@@ -608,30 +687,30 @@ describe('OutboxBackend', () => {
         });
         backend.reportExpiredTo(report);
 
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(3);
+        expect(backend.deleteExpired(EXPIRY)).toBe(3);
 
-        expect(report.mock.calls).toEqual([[refused, 'expired'], [own, 'expired'], [silent, 'expired']]);
+        expect(report.mock.calls).toEqual([[read(refused), 'expired'], [read(own), 'expired'], [read(silent), 'expired']]);
         expect(rows().map(row => row.dedupe_key)).toEqual(['refused', 'unexpired']);
         expect(logger.warn.mock.calls).toEqual([
-            [{ service: 'discord', priority: 1, dedupeKey: 'malformed', itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired' }, 'Expired outbox item'],
-            [{ service: 'discord', priority: 1, dedupeKey: 'silent', itemId: ITEM_ID, itemType: 'email_approval', reason: 'expired' }, 'Expired outbox item'],
+            [{ service: 'discord', dedupeKey: 'malformed', itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired' }, 'Expired outbox item'],
+            [{ service: 'discord', dedupeKey: 'silent', itemId: ITEM_ID, itemType: 'email_approval', reason: 'expired' }, 'Expired outbox item'],
         ]);
     });
 
     test('deleteExpired reports a discard already decided on with its own reason', async () => {
-        const pending = item({ type: 'email_approval', ttl: NOW_SECONDS, progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' } });
+        const pending = item({ type: 'email_approval',  progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' } });
         await backend.enqueue(pending);
         const report = mock<OutboxDiscardReporter>(() => false);
         backend.reportExpiredTo(report);
 
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(0);
+        expect(backend.deleteExpired(EXPIRY)).toBe(0);
 
-        expect(report.mock.calls).toEqual([[pending, 'reply_target_deleted']]);
+        expect(report.mock.calls).toEqual([[read(pending), 'reply_target_deleted']]);
     });
 
     test('a reporter that throws keeps its row and does not stop the pass', async () => {
-        await backend.enqueue(item({ dedupeKey: 'throws', ttl: NOW_SECONDS }));
-        await backend.enqueue(item({ dedupeKey: 'next', id: OTHER_ITEM_ID, ttl: NOW_SECONDS }));
+        await backend.enqueue(item({ dedupeKey: 'throws' }));
+        await backend.enqueue(item({ dedupeKey: 'next', id: OTHER_ITEM_ID }));
         const error = new Error('cannot describe');
         backend.reportExpiredTo(({ dedupeKey }) => {
             if(dedupeKey === 'throws') {
@@ -640,7 +719,7 @@ describe('OutboxBackend', () => {
             return true;
         });
 
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(backend.deleteExpired(EXPIRY)).toBe(1);
 
         expect(rows().map(row => row.dedupe_key)).toEqual(['throws']);
         expect(logger.error.mock.calls).toEqual([[{ service: 'discord', itemId: ITEM_ID, error }, 'Failed to report expired outbox item; keeping it for the next pass']]);
@@ -648,46 +727,46 @@ describe('OutboxBackend', () => {
     });
 
     test('deleteExpired leaves a dequeued batch alone until it ends, whatever its type', async () => {
-        const batch = [item({ dedupeKey: 'own', ttl: NOW_SECONDS }), item({ dedupeKey: 'card', id: OTHER_ITEM_ID, type: 'email_approval', ttl: NOW_SECONDS })];
+        const batch = [item({ dedupeKey: 'own' }), item({ dedupeKey: 'card', id: OTHER_ITEM_ID, type: 'email_approval' })];
         await backend.enqueue(batch[0]);
         await backend.enqueue(batch[1]);
         const report = mock<OutboxDiscardReporter>(() => true);
         backend.reportExpiredTo(report);
-        expect(await backend.dequeue('discord')).toEqual(batch);
+        expect(await backend.dequeue('discord')).toEqual(batch.map(queued => read(queued)));
 
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(0);
+        expect(backend.deleteExpired(EXPIRY)).toBe(0);
         expect(report).not.toHaveBeenCalled();
         backend.endBatch([batch[0]]);
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(backend.deleteExpired(EXPIRY)).toBe(1);
         expect(rows().map(row => row.dedupe_key)).toEqual(['card']);
         backend.endBatch(batch);
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(backend.deleteExpired(EXPIRY)).toBe(1);
         expect(rows()).toEqual([]);
     });
 
     test('a dequeue that fails holds nothing back from expiry', async () => {
         await backend.enqueue(item({ dedupeKey: 'deferred', progress: { attemptCount: 1, nextAttemptAt: FUTURE } }));
-        await backend.enqueue(item({ ttl: NOW_SECONDS }));
+        await backend.enqueue(item());
         const refusal = new Error('cannot arm');
         await expect(backend.dequeue('discord', 10, () => {
             throw refusal;
         })).rejects.toBe(refusal);
 
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(backend.deleteExpired(EXPIRY)).toBe(2);
     });
 
     test('deleteExpired still logs row identity if item fields are unavailable', () => {
         seedRaw('malformed', JSON.stringify({ id: ITEM_ID, type: 'not-a-kind' }), { expiresAt: NOW_SECONDS });
         db.run('PRAGMA ignore_check_constraints = ON');
         seedRaw('invalid-json', '{', { expiresAt: NOW_SECONDS });
-        expect(backend.deleteExpired(NOW_SECONDS)).toBe(2);
+        expect(backend.deleteExpired(EXPIRY)).toBe(2);
         expect(rows()).toEqual([]);
         expect(logger.warn.mock.calls).toHaveLength(2);
         expect(logger.warn.mock.calls).toContainEqual([{
-            service: 'discord', priority: 1, dedupeKey: 'malformed', itemId: ITEM_ID, itemType: undefined, reason: 'expired',
+            service: 'discord', dedupeKey: 'malformed', itemId: ITEM_ID, itemType: undefined, reason: 'expired',
         }, 'Expired outbox item']);
         expect(logger.warn.mock.calls).toContainEqual([{
-            service: 'discord', priority: 1, dedupeKey: 'invalid-json', itemId: undefined, itemType: undefined, reason: 'expired',
+            service: 'discord', dedupeKey: 'invalid-json', itemId: undefined, itemType: undefined, reason: 'expired',
         }, 'Expired outbox item']);
     });
 });

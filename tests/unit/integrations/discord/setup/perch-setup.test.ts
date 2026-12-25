@@ -40,13 +40,12 @@ function makeInterruptedTurnResult(envelopeId: string): TurnResult {
     };
 }
 
-function deliveryDeps(overrides: Record<string, unknown> = {}): Pick<SetupParams, 'responseRouter' | 'client' | 'rateLimiter'> {
+function deliveryDeps(overrides: Record<string, unknown> = {}): Pick<SetupParams, 'responseRouter' | 'discordCapability'> {
     return {
-        responseRouter: { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget },
-        client:         {},
-        rateLimiter:    {},
+        responseRouter:    { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget },
+        discordCapability: {},
         ...overrides,
-    } as unknown as Pick<SetupParams, 'responseRouter' | 'client' | 'rateLimiter'>;
+    } as unknown as Pick<SetupParams, 'responseRouter' | 'discordCapability'>;
 }
 
 describe('setupPerchDriverAndScheduler', () => {
@@ -247,18 +246,19 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('delivers a settled \'perch\'-kind turn\'s response to the well-known perch-time channel via conductor.deliver', async () => {
             const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
             const innerSubmit = mock(async () => makeTurnResult({ envelopeId: 'env-perch-1', response: 'Perch summary text' }));
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();
                 return { outcome: 'committed' as const, disposition: 'sent' as const };
             });
+            const deps = deliveryDeps();
             setupPerchDriverAndScheduler({
                 conductor:   { submit: innerSubmit, deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
-                ...deliveryDeps(),
+                ...deps,
             });
 
             const wrapped = getConductor();
@@ -269,11 +269,13 @@ describe('setupPerchDriverAndScheduler', () => {
             expect(sendEnvelopeResponseSpy).toHaveBeenCalledWith(expect.objectContaining({
                 envelopeId: 'env-perch-1', kind: 'perch', text: 'Perch summary text',
             }));
+            expect(sendEnvelopeResponseSpy.mock.calls[0][0].responseRouter).toBe(deps.responseRouter);
+            expect(sendEnvelopeResponseSpy.mock.calls[0][0].discordCapability).toBe(deps.discordCapability);
         });
 
         it('forces a perch reply to perch-time even if its envelope carries an origin channel', async () => {
             const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: createChannelId('perch-time'), messageIds: ['msg-1'] });
+            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: createChannelId('perch-time'), messageIds: ['msg-1'] });
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();
@@ -297,7 +299,7 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('an unavailable send fails the conductor delivery with a ResponseUnavailableError, which is logged and not rethrown', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'unavailable' });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockRejectedValue(new ResponseUnavailableError());
             // Like the real conductor.deliver, let a failure of the send callback propagate to the caller.
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 await send();
@@ -362,7 +364,7 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('the not-sent sentinel (sent:false, queued:false) is suppressed — no error log, no rejection of the wrapped submit() call', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'skipped', reason: 'no-response' });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' });
             let sendCompleted = false;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 await send();
@@ -385,7 +387,7 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('a queued perch response completes delivery and returns the empty-channel receipt', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();

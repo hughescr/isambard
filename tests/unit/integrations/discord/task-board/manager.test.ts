@@ -1,13 +1,12 @@
 /**
  * Tests for the task board's Discord manager: the one stateful piece of the package.
  *
- * Everything here runs against a mocked client / rate limiter and fake timers — the manager's
+ * Everything here runs against a mocked client and fake timers — the manager's
  * only real dependency is the pure renderer, which is exercised on its own in render.test.ts.
  */
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { TaskBoardManager } from '@/integrations/discord/task-board/manager';
 import type { TaskBoardTask, TaskBoardView } from '@/integrations/discord/task-board/types';
 
@@ -58,7 +57,7 @@ async function settle(): Promise<void> {
     await chain;
 }
 
-/** The embeds payload passed to the Nth call of a mocked rate-limiter method. */
+/** The embeds payload passed to the Nth call of `sendPayloadToChannel` or `editMessage`. */
 function embedOf(calls: unknown[][], index: number): EmbedBuilder {
     const payload = calls[index][1] as { embeds: EmbedBuilder[] };
     return payload.embeds[0];
@@ -69,7 +68,9 @@ describe('TaskBoardManager', () => {
     let sentMessage: Message;
     let channel: TextChannel;
     let fetchChannel: ReturnType<typeof mock>;
+    /** Every `channel.send`, called with the channel and the payload. */
     let sendPayloadToChannel: ReturnType<typeof mock>;
+    /** Every `message.edit`, called with the message and the payload. */
     let editMessage: ReturnType<typeof mock>;
     let logger: { debug: ReturnType<typeof mock>, warn: ReturnType<typeof mock> };
 
@@ -81,10 +82,9 @@ describe('TaskBoardManager', () => {
 
     function makeManager(editIntervalMs = 3000, timeZone = 'UTC'): TaskBoardManager {
         return new TaskBoardManager({
-            client:      { channels: { fetch: fetchChannel } } as unknown as Client,
-            rateLimiter: { sendPayloadToChannel, editMessage } as unknown as DiscordRateLimiter,
+            client: { channels: { fetch: fetchChannel } } as unknown as Client,
             logger,
-            now:         () => new Date(clockMs),
+            now:    () => new Date(clockMs),
             editIntervalMs,
             timeZone,
         });
@@ -93,8 +93,8 @@ describe('TaskBoardManager', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         clockMs = T0.getTime();
-        sentMessage = { id: 'msg-1', channelId: 'chan-1' } as unknown as Message;
-        channel = { id: 'chan-1', isTextBased: () => true } as unknown as TextChannel;
+        sentMessage = { id: 'msg-1', channelId: 'chan-1', edit: (payload: unknown) => editMessage(sentMessage, payload) } as unknown as Message;
+        channel = { id: 'chan-1', isTextBased: () => true, send: (payload: unknown) => sendPayloadToChannel(channel, payload) } as unknown as TextChannel;
         fetchChannel = mock(async () => channel);
         sendPayloadToChannel = mock(async () => sentMessage);
         editMessage = mock(async () => sentMessage);
@@ -1199,6 +1199,94 @@ describe('TaskBoardManager', () => {
             expect(discards()[0][0].boardKey).toBe('chan-1:turn-1');
             expect((logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed; will retry on the next update')).toHaveLength(0);
             expect((logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed twice; abandoning this board')).toHaveLength(0);
+        });
+    });
+
+    describe('edit order', () => {
+        test('a delayed edit of a running board cannot land after the final one', async () => {
+            const landed: string[] = [];
+            const running = Promise.withResolvers<undefined>();
+            editMessage = mock(async (_message: Message, payload: { embeds: EmbedBuilder[] }) => {
+                if(editMessage.mock.calls.length === 1) {
+                    await running.promise;
+                }
+                landed.push(payload.embeds[0].data.title ?? '');
+                return sentMessage;
+            });
+            const manager = makeManager();
+            manager.applyViews([distinct('first')]);
+            await settle();
+            manager.applyViews([distinct('second')]);
+            manager.applyViews([settled('second', new Date(clockMs))]);
+            await settle();
+            expect(editMessage).toHaveBeenCalledTimes(1);
+            expect(landed).toEqual([]);
+
+            running.resolve(undefined);
+            await settle();
+
+            expect(landed).toHaveLength(2);
+            expect(landed[0]).toBe('⏳ Working in the background · 1 running');
+            expect(embedOf(editMessage.mock.calls, 1).data.color).toBe(0x3B_A5_5C);
+        });
+
+        test('the final edit waits for the retries of a running edit that failed', async () => {
+            const backoff = Promise.withResolvers<undefined>();
+            mockWithDiscordRetry.mockImplementationOnce(operation => operation()); // the post
+            mockWithDiscordRetry.mockImplementationOnce(async (operation) => {
+                await operation().catch(() => backoff.promise);
+                return operation();
+            });
+            editMessage = mock(async () => {
+                if(editMessage.mock.calls.length === 1) {
+                    throw new Error('ECONNRESET');
+                }
+                return sentMessage;
+            });
+            const manager = makeManager();
+            manager.applyViews([distinct('first')]);
+            await settle();
+            manager.applyViews([distinct('second')]);
+            manager.applyViews([settled('second', new Date(clockMs))]);
+            await settle();
+            expect(editMessage).toHaveBeenCalledTimes(1);
+
+            backoff.resolve(undefined);
+            await settle();
+
+            expect(editMessage.mock.calls.map((_call, index) => embedOf(editMessage.mock.calls, index).data.color)).toEqual([0x4E_8F_E6, 0x4E_8F_E6, 0x3B_A5_5C]);
+        });
+
+        test('a running edit that fails does not hold back the final one', async () => {
+            editMessage = mock(async () => {
+                if(editMessage.mock.calls.length === 1) {
+                    throw new Error('edit exploded');
+                }
+                return sentMessage;
+            });
+            const manager = makeManager();
+            manager.applyViews([distinct('first')]);
+            await settle();
+            manager.applyViews([distinct('second')]);
+            manager.applyViews([settled('second', new Date(clockMs))]);
+            await settle();
+
+            expect(editMessage).toHaveBeenCalledTimes(2);
+            expect(embedOf(editMessage.mock.calls, 1).data.color).toBe(0x3B_A5_5C);
+            expect((logger.warn.mock.calls as [Record<string, unknown>][]).map(call => call[0].msg)).toEqual(['Task board edit failed']);
+        });
+
+        test('one board does not wait for the edits of another', async () => {
+            editMessage = mock(() => Promise.withResolvers<Message>().promise);
+            const manager = makeManager();
+            const other = (description: string) => boardView({ key: 'chan-2:turn-9', turnId: 'turn-9', tasks: [boardTask({ description })] });
+            manager.applyViews([distinct('first'), other('one')]);
+            await settle();
+
+            manager.applyViews([distinct('second'), other('two')]);
+            await settle();
+
+            expect(editMessage).toHaveBeenCalledTimes(2);
         });
     });
 

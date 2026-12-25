@@ -230,8 +230,7 @@ describe('createConductorProcessor', () => {
         processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator = new MessageCoordinator({ debounceMs: 100 });
-        coordinator.setProcessor(processor);
+        coordinator = new MessageCoordinator({ debounceMs: 100, processor: (...args) => processor(...args) });
     });
 
     afterEach(() => {
@@ -443,7 +442,7 @@ describe('createConductorProcessor', () => {
         const noInjectProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(noInjectProcessor);
+        processor = noInjectProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -470,7 +469,7 @@ describe('createConductorProcessor', () => {
         const statefulProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(statefulProcessor);
+        processor = statefulProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -520,7 +519,7 @@ describe('createConductorProcessor', () => {
         const eventsProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(eventsProcessor);
+        processor = eventsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -532,9 +531,9 @@ describe('createConductorProcessor', () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const events = ['- one new event'];
         contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(eventsDeltaOf(events))) });
-        coordinator.setProcessor(createConductorProcessor({
+        processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        }));
+        });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -548,7 +547,7 @@ describe('createConductorProcessor', () => {
         const emptyChannelsProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(emptyChannelsProcessor);
+        processor = emptyChannelsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -569,9 +568,9 @@ describe('createConductorProcessor', () => {
     it('includes a singleton resolved channel list in the envelope', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         envelopeProvider = makeEnvelopeProvider({ channelList: jest.fn(() => Promise.resolve(['general'])) });
-        coordinator.setProcessor(createConductorProcessor({
+        processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        }));
+        });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -586,7 +585,7 @@ describe('createConductorProcessor', () => {
         const stateChangedProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(stateChangedProcessor);
+        processor = stateChangedProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -607,9 +606,9 @@ describe('createConductorProcessor', () => {
     it('marks exactly what the envelope\'s reads covered as seen for a completed (non-withdrawn) turn', async () => {
         const stateRead = stateReadOf({ added: [], removed: [], changed: [] });
         contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateRead)) });
-        coordinator.setProcessor(createConductorProcessor({
+        processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        }));
+        });
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -727,7 +726,7 @@ describe('createConductorProcessor', () => {
         const addedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(addedOnlyProcessor);
+        processor = addedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -742,7 +741,7 @@ describe('createConductorProcessor', () => {
         const removedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(removedOnlyProcessor);
+        processor = removedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -767,7 +766,7 @@ describe('createConductorProcessor', () => {
         const singleChangeProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(singleChangeProcessor);
+        processor = singleChangeProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -823,7 +822,7 @@ describe('createConductorProcessor', () => {
             const londonCalendarProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(londonCalendarProcessor);
+            processor = londonCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -848,7 +847,7 @@ describe('createConductorProcessor', () => {
             const calendarProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(calendarProcessor);
+            processor = calendarProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -877,9 +876,9 @@ describe('createConductorProcessor', () => {
                     agenda: [afternoon], events: [makeCalendarEvent()], added: [afternoon], removed: [], changed: [], isFirst: false, polled: true,
                 })),
             });
-            coordinator.setProcessor(createConductorProcessor({
+            processor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            }));
+            });
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -913,7 +912,7 @@ describe('createConductorProcessor', () => {
             const unchangedNonFirstProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(unchangedNonFirstProcessor);
+            processor = unchangedNonFirstProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -933,7 +932,7 @@ describe('createConductorProcessor', () => {
             const onlyAddedProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(onlyAddedProcessor);
+            processor = onlyAddedProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -954,7 +953,7 @@ describe('createConductorProcessor', () => {
             const onlyRemovedProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(onlyRemovedProcessor);
+            processor = onlyRemovedProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -975,7 +974,7 @@ describe('createConductorProcessor', () => {
             const onlyChangedProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(onlyChangedProcessor);
+            processor = onlyChangedProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -995,7 +994,7 @@ describe('createConductorProcessor', () => {
             const firstPollProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(firstPollProcessor);
+            processor = firstPollProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -1015,7 +1014,7 @@ describe('createConductorProcessor', () => {
             const firstPollProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(firstPollProcessor);
+            processor = firstPollProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -1035,7 +1034,7 @@ describe('createConductorProcessor', () => {
             contextPolicy = makeContextPolicy({
                 calendarDelta: jest.fn(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: true, ...delta })),
             });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
             return conductor.submitCalls[0].envelope.text;
@@ -1082,7 +1081,7 @@ describe('createConductorProcessor', () => {
                 now: () => Date.now(), contextBuilder: calendarBuilder,
             });
             contextPolicy = makeContextPolicy({ calendarDelta: realPolicy.calendarDelta, markCalendarSeen: realPolicy.markCalendarSeen });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             // The real calendar path takes more microtask turns than one flush() drains.
@@ -1108,7 +1107,7 @@ describe('createConductorProcessor', () => {
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
             const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            coordinator.setProcessor(flakyCalendarProcessor);
+            processor = flakyCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -1133,7 +1132,7 @@ describe('createConductorProcessor', () => {
                     now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda },
                 });
                 contextPolicy = makeContextPolicy({ calendarDelta, markCalendarSeen });
-                coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+                processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             }
 
             /** Sends one message from the same user in `channel` and returns the text of the envelope it submits. */
@@ -1216,7 +1215,7 @@ describe('createConductorProcessor', () => {
             const delta: CalendarDelta = { agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false };
             const note = { text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 };
             contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.resolve(delta)), healthNote: jest.fn(() => note) });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
             conductor.settleOldest();
@@ -1251,7 +1250,7 @@ describe('createConductorProcessor', () => {
                 now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() }, healthRegistry,
             });
             contextPolicy = makeContextPolicy({ healthNote, markHealthSeen });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             const send = async (channel: string): Promise<string> => {
                 const messageId = `msg-${channel}`;
                 coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
@@ -1279,7 +1278,7 @@ describe('createConductorProcessor', () => {
         const londonProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(londonProcessor);
+        processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1293,7 +1292,7 @@ describe('createConductorProcessor', () => {
         const londonProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(londonProcessor);
+        processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1314,7 +1313,7 @@ describe('createConductorProcessor', () => {
         const ambientProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger, timeHeader,
         });
-        coordinator.setProcessor(ambientProcessor);
+        processor = ambientProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1329,7 +1328,7 @@ describe('createConductorProcessor', () => {
         const processorWithMemories = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(processorWithMemories);
+        processor = processorWithMemories;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1343,7 +1342,7 @@ describe('createConductorProcessor', () => {
         const processorEmptyMemory = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(processorEmptyMemory);
+        processor = processorEmptyMemory;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();

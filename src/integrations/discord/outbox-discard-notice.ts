@@ -10,7 +10,6 @@ import type { OutboxDiscardReporter, OutboxItem, OutboxItemType, ReportedDiscard
 const DISCARD_REASON_TEXT: Record<Exclude<ReportedDiscardReason, 'reply_target_deleted'>, string> = {
     permanent_error:    'it ran out of delivery attempts',
     classified_abandon: 'Discord rejected it with an error judged permanent',
-    stale_epoch:        'it was queued under a Discord connection that no longer applies',
     expired:            'it expired 24 hours after it was queued or last tried',
 };
 

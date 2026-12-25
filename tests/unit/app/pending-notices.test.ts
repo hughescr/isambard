@@ -19,10 +19,8 @@ const item: OutboxItem = {
     service:     'discord',
     destination: createChannelId('123'),
     payload:     { text: 'the message' },
-    priority:    'high',
     dedupeKey:   'queued',
     progress:    { attemptCount: 10 },
-    epoch:       1,
 };
 const action: ApprovedOutboundAction = {
     id,
@@ -119,9 +117,9 @@ describe('durable pending notices', () => {
     });
 
     test('expiry deletes each reported row with its notice, and a row whose notice fails waits for the next pass', async () => {
-        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
-        const perch = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'perch_output' as const, dedupeKey: 'perch', ttl: expiredAt };
-        const own = { ...item, ttl: expiredAt };
+        const expiredAt = createEpochSeconds((Date.parse(createdAt) / 1000) + 86_400);
+        const perch = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'perch_output' as const, dedupeKey: 'perch' };
+        const own = item;
         await outbox.enqueue(own);
         await outbox.enqueue(perch);
         outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
@@ -132,7 +130,7 @@ describe('durable pending notices', () => {
         const perchNotice = { ...describeDiscardedMessage(perch, 'expired'), at: new Date(createdAt) };
         const ownNotice = { ...describeDiscardedMessage(own, 'expired'), at: new Date(createdAt) };
         expect(notices()).toEqual([[JSON.stringify(perchNotice)]]);
-        expect(await outbox.dequeue('discord')).toEqual([own]);
+        expect(await outbox.dequeue('discord')).toMatchObject([own]);
         outbox.endBatch([own]);
         expect(logger.error).toHaveBeenCalledExactlyOnceWith({ itemId: id, error: expect.objectContaining({ message: 'disk full' }) }, 'Failed to persist outbox discard notice');
         expect(logger.warn.mock.calls).toEqual([[{ itemId: perch.id, service: 'discord', reason: 'expired', attemptCount: 10 }, 'Discarded outbox item']]);
@@ -153,7 +151,7 @@ describe('durable pending notices', () => {
         const deliverFn = mock(async (_item: OutboxItem, beforeSend: () => Promise<void>) => beforeSend());
         const drainer = createOutboxDrainer({
             outboxBackend: outbox,
-            registry:      { isAvailable: () => true, getEntry: () => ({ epoch: 1 }) } as unknown as ServiceHealthRegistry,
+            registry:      { isAvailable: () => true } as unknown as ServiceHealthRegistry,
             deliverFn,
             logger:        { ...logger, debug: () => undefined, info: () => undefined },
         });
@@ -175,11 +173,11 @@ describe('durable pending notices', () => {
     });
 
     test('an expired row whose discard was already decided is reported with that reason, whatever its type', async () => {
-        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
-        const own = { ...item, ttl: expiredAt, progress: { attemptCount: 1, pendingDiscard: 'classified_abandon' as const } };
-        const card = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'email_approval' as const, dedupeKey: 'card', ttl: expiredAt, payload: { text: 'the card', replyToMessageId: '1400000000000000001' }, progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' as const } };
+        const expiredAt = createEpochSeconds((Date.parse(createdAt) / 1000) + 86_400);
+        const own = { ...item, progress: { attemptCount: 1, pendingDiscard: 'classified_abandon' as const } };
+        const card = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'email_approval' as const, dedupeKey: 'card', payload: { text: 'the card', replyToMessageId: '1400000000000000001' }, progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' as const } };
         const targetless = { ...card, id: 'aaaaaaaa-1111-4222-8333-444444444446', dedupeKey: 'targetless', payload: { text: 'no target' } };
-        const quiet = { ...card, id: 'aaaaaaaa-1111-4222-8333-444444444447', dedupeKey: 'quiet', progress: { attemptCount: 1, pendingDiscard: 'stale_epoch' as const } };
+        const quiet = { ...card, id: 'aaaaaaaa-1111-4222-8333-444444444447', dedupeKey: 'quiet', progress: { attemptCount: 1, pendingDiscard: 'permanent_error' as const } };
         await outbox.enqueue(targetless);
         await outbox.enqueue(own);
         await outbox.enqueue(card);
@@ -193,7 +191,7 @@ describe('durable pending notices', () => {
             { key: targetless.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nno target' },
             { key: id, wake: true, text: 'A queued Discord message to channel 123 was dropped and NOT delivered: Discord rejected it with an error judged permanent. Undelivered text:\n\nthe message' },
             { key: card.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to (1400000000000000001) in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nthe card' },
-            { key: quiet.id, wake: false, text: 'The queued request to approve an email was dropped: it was queued under a Discord connection that no longer applies. The admin may never have seen its card in channel 123, but the card can be there all the same. Look in the channel before you ask again.' },
+            { key: quiet.id, wake: false, text: 'The queued request to approve an email was dropped: it ran out of delivery attempts. The admin may never have seen its card in channel 123, but the card can be there all the same. Look in the channel before you ask again.' },
         ]);
         expect(logger.warn).toHaveBeenCalledWith({ itemId: card.id, service: 'discord', reason: 'reply_target_deleted', attemptCount: 1 }, 'Discarded outbox item');
     });
@@ -204,7 +202,7 @@ describe('durable pending notices', () => {
         pending.start();
         const drainer = createOutboxDrainer({
             outboxBackend: outbox,
-            registry:      { isAvailable: () => true, getEntry: () => ({ epoch: 1 }) } as unknown as ServiceHealthRegistry,
+            registry:      { isAvailable: () => true } as unknown as ServiceHealthRegistry,
             deliverFn:     async () => {
                 throw new Error('Missing Access');
             },
@@ -227,8 +225,8 @@ describe('durable pending notices', () => {
     });
 
     test('an expired row whose delete fails leaves no notice', async () => {
-        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
-        const own = { ...item, ttl: expiredAt };
+        const expiredAt = createEpochSeconds((Date.parse(createdAt) / 1000) + 86_400);
+        const own = item;
         await outbox.enqueue(own);
         pending.start();
         outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
@@ -238,15 +236,15 @@ describe('durable pending notices', () => {
 
         expect(notices()).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
-        expect(await outbox.dequeue('discord')).toEqual([own]);
+        expect(await outbox.dequeue('discord')).toMatchObject([own]);
     });
 
     test('a replacement of the same logical outbox item survives a stale discard', async () => {
         const replacement = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445' };
         await outbox.enqueue(replacement);
         pending.start();
-        expect(pending.discard(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch')).toBe('discarded');
-        expect(await outbox.dequeue('discord')).toEqual([replacement]);
+        expect(pending.discard(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error')).toBe('discarded');
+        expect(await outbox.dequeue('discord')).toMatchObject([replacement]);
         expect(notices()).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
         expect(logger.warn).not.toHaveBeenCalled();
@@ -257,11 +255,11 @@ describe('durable pending notices', () => {
         await actions.create(action);
         pending.start();
         db.run("CREATE TRIGGER reject_notice BEFORE INSERT ON pending_notices BEGIN SELECT raise(ABORT, 'disk full'); END");
-        expect(pending.discard(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch')).toBe(false);
+        expect(pending.discard(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error')).toBe(false);
         expect(logger.error).toHaveBeenCalledWith({ itemId: id, error: expect.any(Error) }, 'Failed to persist outbox discard notice');
         expect(() => pending.queueOutcome(action, outcome)).toThrow('disk full');
         expect(await actions.get(id)).toEqual(action);
-        expect(await outbox.dequeue('discord')).toEqual([item]);
+        expect(await outbox.dequeue('discord')).toMatchObject([item]);
         expect(notices()).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
     });
@@ -272,7 +270,7 @@ describe('durable pending notices', () => {
         pending.start();
         db.run("CREATE TRIGGER reject_delete BEFORE DELETE ON outbox BEGIN SELECT raise(ABORT, 'failed delete'); END");
         db.run("CREATE TRIGGER reject_update BEFORE UPDATE ON approved_actions BEGIN SELECT raise(ABORT, 'failed update'); END");
-        expect(pending.discard(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch')).toBe(false);
+        expect(pending.discard(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error')).toBe(false);
         expect(() => pending.queueOutcome(action, outcome)).toThrow('failed update');
         expect(notices()).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
@@ -431,7 +429,7 @@ describe('durable pending notices', () => {
         notify.mockImplementationOnce(() => {
             throw error;
         });
-        expect(pending.discard(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch')).toBe('discarded');
+        expect(pending.discard(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error')).toBe('discarded');
         expect(logger.error).toHaveBeenCalledWith({ id: 1, error }, 'Failed to submit pending notice');
         expect(await outbox.dequeue('discord')).toEqual([]);
         expect(notices()).toHaveLength(1);

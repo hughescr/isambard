@@ -22,10 +22,8 @@ function makeItem(overrides?: Partial<OutboxItem>): OutboxItem {
         service:     'discord',
         destination: createChannelId('channel-123'),
         payload:     { text: 'Hello' },
-        priority:    'medium',
         dedupeKey:   'dedup-abc',
         progress:    { attemptCount: 0 },
-        epoch:       1,
         ...overrides,
     };
 }
@@ -36,14 +34,6 @@ async function flush(): Promise<void> {
         // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the drain's promise chain.
         await Promise.resolve();
     }
-}
-
-function makeEntry(epoch: number) {
-    return {
-        state:        'online' as const,
-        epoch,
-        failureCount: 0,
-    };
 }
 
 describe('createOutboxDrainer', () => {
@@ -60,7 +50,6 @@ describe('createOutboxDrainer', () => {
     };
     let registry: {
         isAvailable: ReturnType<typeof mock>
-        getEntry:    ReturnType<typeof mock>
     };
     let deliverFn: ReturnType<typeof mock>;
     let logger: {
@@ -85,7 +74,6 @@ describe('createOutboxDrainer', () => {
         };
         registry = {
             isAvailable: mock((): boolean => true),
-            getEntry:    mock(() => makeEntry(1)),
         };
         deliverFn = mock(async (): Promise<void> => undefined);
         logger    = {
@@ -489,7 +477,7 @@ describe('createOutboxDrainer', () => {
         });
 
         test('waits for the backoff of a retryable row, even with as many discards as failures', async () => {
-            const stale = makeItem({ epoch: 2 });
+            const stale = makeItem({ progress: { attemptCount: 10 } });
             const retryable = makeItem({ progress: { attemptCount: 1 } });
             outboxBackend.dequeue.mockResolvedValueOnce([stale, retryable, makeItem()]);
             deliverFn.mockRejectedValueOnce(new Error('offline'));
@@ -532,7 +520,7 @@ describe('createOutboxDrainer', () => {
                 ['a decided discard', () => {
                     outboxBackend.discard.mockRejectedValueOnce(LOCKED);
                     outboxBackend.markPendingDiscard.mockRejectedValueOnce(LOCKED);
-                    return makeItem({ epoch: 2 });
+                    return makeItem({ progress: { attemptCount: 10 } });
                 }],
             ])('drains again only after the deferred delay: %s', async (_name, arrange) => {
                 outboxBackend.dequeue.mockResolvedValueOnce([arrange(), makeItem(), makeItem()]);
@@ -919,11 +907,11 @@ describe('createOutboxDrainer', () => {
         });
     });
 
-    describe('drain() — epoch skipping', () => {
-        test('logs future-epoch discard failure and continues to later items', async () => {
-            const futureItem = makeItem({ epoch: 2 });
+    describe('drain() — rows without an attempt left', () => {
+        test('logs a failed discard and continues to later items', async () => {
+            const spent = makeItem({ progress: { attemptCount: 10 } });
             const next = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [futureItem, next]);
+            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [spent, next]);
             outboxBackend.discard.mockImplementationOnce(async (): Promise<void> => {
                 throw new Error('Delete unavailable');
             });
@@ -931,40 +919,21 @@ describe('createOutboxDrainer', () => {
             expect(await drainer.drain(SERVICE)).toEqual({ delivered: 1, failed: 0, discarded: 0, unacknowledged: 0 });
             expect(outboxBackend.acknowledgeDelivered).toHaveBeenCalledWith(next);
             expect(logger.error).toHaveBeenCalledWith(
-                expect.objectContaining({ itemId: futureItem.id, reason: 'stale_epoch', attemptCount: 0 }),
+                expect.objectContaining({ itemId: spent.id, reason: 'permanent_error', attemptCount: 10 }),
                 'Failed to discard outbox item'
             );
         });
 
-        test('skips and deletes item with epoch greater than current epoch', async () => {
-            registry.getEntry.mockImplementation(() => makeEntry(1));
-            const futureItem = makeItem({ epoch: 2 });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [futureItem]);
+        test('discards the row without delivering it', async () => {
+            const spent = makeItem({ progress: { attemptCount: 10 } });
+            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [spent]);
 
             const result = await drainer.drain(SERVICE);
 
             expect(result.discarded).toBe(1);
             expect(result.delivered).toBe(0);
             expect(deliverFn).not.toHaveBeenCalled();
-            expect(outboxBackend.discard).toHaveBeenCalledWith(futureItem, 'stale_epoch');
-        });
-
-        test('does not skip item with epoch equal to current epoch', async () => {
-            registry.getEntry.mockImplementation(() => makeEntry(1));
-            const currentEpochItem = makeItem({ epoch: 1 });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [currentEpochItem]);
-
-            const result = await drainer.drain(SERVICE);
-
-            expect(result.discarded).toBe(0);
-            expect(result.delivered).toBe(1);
-        });
-
-        test('discards future-epoch item regardless of its attempt count', async () => {
-            const futureItem = makeItem({ epoch: 5, progress: { attemptCount: 11 } });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [futureItem]);
-            await drainer.drain(SERVICE);
-            expect(outboxBackend.discard).toHaveBeenCalledWith(futureItem, 'stale_epoch');
+            expect(outboxBackend.discard).toHaveBeenCalledWith(spent, 'permanent_error');
         });
     });
 
@@ -1126,7 +1095,7 @@ describe('createOutboxDrainer', () => {
             expect(error.message).toBe('Outbox item discard requested: reply_target_deleted');
             expect(error.name).toBe('OutboxDiscardRequestedError');
             expect(error.reason).toBe('reply_target_deleted');
-            expect(new OutboxDiscardRequestedError('stale_epoch', 'custom').message).toBe('custom');
+            expect(new OutboxDiscardRequestedError('permanent_error', 'custom').message).toBe('custom');
         });
 
         test('logs a failed requested discard and does not continue a full batch', async () => {
@@ -1365,7 +1334,6 @@ describe('createOutboxDrainer', () => {
         test.each<[string, Partial<OutboxItem>, string]>([
             ['a known outcome', { progress: { attemptCount: 10, outcome: 'retryable' } }, 'permanent_error'],
             ['a pending discard', { progress: { attemptCount: 10, outcome: 'unknown', pendingDiscard: 'permanent_error' } }, 'permanent_error'],
-            ['a future epoch', { epoch: 2, progress: { attemptCount: 10, outcome: 'unknown' } }, 'stale_epoch'],
         ])('an exhausted row with %s is reported without a final look', async (_name, overrides, reason) => {
             const item = makeItem(overrides);
             outboxBackend.dequeue.mockResolvedValueOnce([item]);
@@ -1374,16 +1342,6 @@ describe('createOutboxDrainer', () => {
 
             expect(deliverFn).not.toHaveBeenCalled();
             expect(reportDiscard.mock.calls).toEqual([[item, reason]]);
-        });
-
-        test('reports a future-epoch row as stale without delivering it', async () => {
-            const item = makeItem({ epoch: 2 });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
-
-            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
-            expect(reportDiscard).toHaveBeenCalledWith(item, 'stale_epoch');
-            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'stale_epoch');
-            expect(deliverFn).not.toHaveBeenCalled();
         });
 
         test('reports a classified abandon with the outcome its delivery settled before discarding it', async () => {
@@ -1589,7 +1547,7 @@ describe('createOutboxDrainer', () => {
         });
 
         test('logs a failed pending-discard write and does not continue a full batch', async () => {
-            const items = [makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001', epoch: 2 }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000003' })];
+            const items = [makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001', progress: { attemptCount: 10 } }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000003' })];
             const failure = new Error('put failed');
             reportDiscard.mockImplementationOnce((): boolean => false);
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => items);
@@ -1598,7 +1556,7 @@ describe('createOutboxDrainer', () => {
             });
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
-            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, reason: 'stale_epoch', attemptCount: 0, error: failure }, 'Failed to discard outbox item');
+            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, reason: 'permanent_error', attemptCount: 10, error: failure }, 'Failed to discard outbox item');
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
             await flush();
@@ -1606,7 +1564,7 @@ describe('createOutboxDrainer', () => {
         });
 
         test('waits to persist a decided discard after delete fails before completing the drain', async () => {
-            const item = makeItem({ epoch: 2 });
+            const item = makeItem({ progress: { attemptCount: 10 } });
             outboxBackend.dequeue.mockImplementationOnce(async (): Promise<OutboxItem[]> => [item]).mockImplementation(async (): Promise<OutboxItem[]> => []);
             outboxBackend.discard.mockImplementationOnce(async (): Promise<void> => {
                 throw new Error('delete unavailable');
@@ -1641,8 +1599,8 @@ describe('createOutboxDrainer', () => {
             expect(settled).toBe(true);
         });
 
-        test('keeps a stale-epoch row whose delete failed after Izzy was told, so a later epoch never resends it', async () => {
-            const item = makeItem({ epoch: 2 });
+        test('keeps a decided discard whose delete failed after Izzy was told, so it is never resent', async () => {
+            const item = makeItem({ progress: { attemptCount: 10 } });
             const discardError = new Error('delete unavailable');
             outboxBackend.dequeue
                 .mockImplementationOnce(async (): Promise<OutboxItem[]> => [item])
@@ -1652,10 +1610,10 @@ describe('createOutboxDrainer', () => {
             });
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
-            expect(reportDiscard).toHaveBeenCalledWith(item, 'stale_epoch');
-            expect(outboxBackend.markPendingDiscard).toHaveBeenCalledWith(item, 'stale_epoch', DEFERRED_AT);
+            expect(reportDiscard).toHaveBeenCalledWith(item, 'permanent_error');
+            expect(outboxBackend.markPendingDiscard).toHaveBeenCalledWith(item, 'permanent_error', DEFERRED_AT);
             expect(outboxBackend.discard.mock.invocationCallOrder[0]).toBeLessThan(outboxBackend.markPendingDiscard.mock.invocationCallOrder[0]);
-            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'stale_epoch', attemptCount: 0, error: discardError }, 'Failed to discard outbox item');
+            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'permanent_error', attemptCount: 10, error: discardError }, 'Failed to discard outbox item');
             expect(deliverFn).not.toHaveBeenCalled();
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
             await Promise.resolve();
@@ -1675,8 +1633,8 @@ describe('createOutboxDrainer', () => {
             expect(deliverFn).not.toHaveBeenCalled();
         });
 
-        test('a recorded pending discard reason takes precedence over a stale epoch and exhausted attempts', async () => {
-            const item = makeItem({ epoch: 5, progress: { attemptCount: 11, pendingDiscard: 'classified_abandon' } });
+        test('a recorded pending discard reason takes precedence over exhausted attempts', async () => {
+            const item = makeItem({  progress: { attemptCount: 11, pendingDiscard: 'classified_abandon' } });
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
 
             await reporting.drain(SERVICE);
@@ -1686,11 +1644,11 @@ describe('createOutboxDrainer', () => {
         });
 
         test('discards a pending discard without delivering it when no reporter is configured', async () => {
-            const item = makeItem({ progress: { attemptCount: 0, pendingDiscard: 'stale_epoch' } });
+            const item = makeItem({ progress: { attemptCount: 0, pendingDiscard: 'permanent_error' } });
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
 
             expect(await drainer.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
-            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'stale_epoch');
+            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'permanent_error');
             expect(deliverFn).not.toHaveBeenCalled();
         });
 

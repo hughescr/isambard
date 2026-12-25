@@ -565,10 +565,8 @@ describe('an application whose bot becomes ready', () => {
             service:     'discord',
             destination: DM,
             payload:     { text: 'Sent while you were away' },
-            priority:    'high',
             dedupeKey:   'waiting',
             progress:    { attemptCount: 0, deliveryToken: 'waiting' },
-            epoch:       0,
         });
         await settle();
         expect(discord.posts).toEqual([]);

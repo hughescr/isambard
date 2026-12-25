@@ -6,12 +6,12 @@
  * The error path (send fails, i.e. sent: false) must NOT push the channel ID.
  */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
-import type { Client, Message } from 'discord.js';
+import type { Message } from 'discord.js';
 import { mockGenerateText, mockLogger } from '../../../../setup';
 import { type StreamTracker, type SendOutcome  } from '@/agent';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import * as messageCoordinatorModule from '@/integrations/discord/message-coordinator';
-import type { MessageCoordinatorConfig, MessageProcessor } from '@/integrations/discord/message-coordinator';
+import type { MessageCoordinatorConfig } from '@/integrations/discord/message-coordinator';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
 import { setupCoordinatorIntegration } from '@/integrations/discord/setup/coordinator-setup';
 import { createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
@@ -27,12 +27,6 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
     }
 }
 
-function makeMockClient(): Client {
-    return {
-        guilds: { cache: { get: mock(() => undefined) } },
-    } as unknown as Client;
-}
-
 function makeMockChannelRegistry(): ChannelRegistryManager {
     return {
         isReady:            mock(() => true),
@@ -42,10 +36,6 @@ function makeMockChannelRegistry(): ChannelRegistryManager {
 
 function makeMockResponseRouter() {
     return {} as unknown as Parameters<typeof setupCoordinatorIntegration>[0]['responseRouter'];
-}
-
-function makeMockRateLimiter() {
-    return {} as unknown as Parameters<typeof setupCoordinatorIntegration>[0]['rateLimiter'];
 }
 
 // ---------------------------------------------------------------------------
@@ -73,8 +63,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         return {
             presenceManager:       undefined,
             responseRouter:        makeMockResponseRouter(),
-            rateLimiter:           makeMockRateLimiter(),
-            readyClient:           makeMockClient(),
             channelRegistry:       makeMockChannelRegistry(),
             conversationConductor: {
                 submit: mock(() => Promise.resolve({
@@ -120,7 +108,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         // @ts-expect-error - Mocking class constructor; mockImplementation typed as never for constructors
         spies.push(spyOn(messageCoordinatorModule, 'MessageCoordinator').mockImplementation((config: MessageCoordinatorConfig): messageCoordinatorModule.MessageCoordinator => {
             captured = config;
-            return { setProcessor: mock(() => undefined), stop: mock(() => undefined) } as unknown as messageCoordinatorModule.MessageCoordinator;
+            return { stop: mock(() => undefined) } as unknown as messageCoordinatorModule.MessageCoordinator;
         }));
         setupCoordinatorIntegration(params);
         return captured!;
@@ -144,33 +132,11 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         return { id, channelId, createdAt } as unknown as Message;
     }
 
-    test('selects createConductorProcessor as its processor', () => {
+    test('the processor routes through conductor.submit when invoked', async () => {
         const params = makeConductorParams();
-        let capturedProcessor: MessageProcessor | undefined;
-        // @ts-expect-error - Mocking class constructor; mockImplementation typed as never for constructors
-        spies.push(spyOn(messageCoordinatorModule, 'MessageCoordinator').mockImplementation((): messageCoordinatorModule.MessageCoordinator => ({
-            setProcessor: mock((fn: MessageProcessor) => { capturedProcessor = fn; }),
-            stop:         mock(() => undefined),
-        } as unknown as messageCoordinatorModule.MessageCoordinator)));
+        const { processor } = captureConfig(params);
 
-        setupCoordinatorIntegration(params);
-
-        expect(capturedProcessor).toBeDefined();
-    });
-
-    test('the selected processor actually routes through conductor.submit when invoked', async () => {
-        const params = makeConductorParams();
-        let capturedProcessor: MessageProcessor | undefined;
-        // @ts-expect-error - Mocking class constructor; mockImplementation typed as never for constructors
-        spies.push(spyOn(messageCoordinatorModule, 'MessageCoordinator').mockImplementation((): messageCoordinatorModule.MessageCoordinator => ({
-            setProcessor: mock((fn: MessageProcessor) => { capturedProcessor = fn; }),
-            stop:         mock(() => undefined),
-        } as unknown as messageCoordinatorModule.MessageCoordinator)));
-
-        setupCoordinatorIntegration(params);
-        expect(capturedProcessor).toBeDefined();
-
-        await capturedProcessor!([makeMinimalContext()], null, new AbortController().signal);
+        await processor([makeMinimalContext()], null, new AbortController().signal);
 
         expect(params.conversationConductor.submit).toHaveBeenCalled();
     });
@@ -180,16 +146,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const config = captureConfig(params);
 
         expect(config.debounceMs).toBe(250);
-    });
-
-    test('onProcessingEnd is a no-op in conductor mode — the ledger shim is the sole writer of the idle transition', () => {
-        const params = makeConductorParams();
-        const config = captureConfig(params);
-
-        // setupCoordinatorIntegration takes no BotStateManager at all (see SetupCoordinatorParams'
-        // own doc) — proving onProcessingEnd calls nothing observable is really just proving it
-        // does not throw, since there is nothing left in scope for it to call.
-        expect(() => config.onProcessingEnd?.({ wasInterrupted: true, willContinue: false })).not.toThrow();
     });
 
     test('onResponse delivers through conversationConductor.deliver keyed on the CONDUCTOR'
@@ -202,7 +158,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             return { outcome: 'committed' as const, disposition: 'sent' as const };
         });
         const params = makeConductorParams({ addRecentChannel, conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -225,7 +181,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('onResponse forwards params.discordCapability to sendEnvelopeResponse so a Discord outage queues to the real outbox instead of losing the response', async () => {
         const discordCapability = { sendToChannel: mock(() => Promise.resolve({ status: 'sent' as const })) };
         const params = makeConductorParams({ discordCapability });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -245,7 +201,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const params = makeConductorParams({
             conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
         });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -315,7 +271,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const addRecentMessage = mock(() => undefined);
         const activityLogger = { log: mock(() => Promise.resolve()) };
         const params = makeConductorParams({ addRecentMessage, activityLogger });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         mockGenerateText.mockResolvedValueOnce('Craig asked about the weather; Izzy answered.');
         const config = captureConfig(params);
 
@@ -338,7 +294,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('falls back to the stable exchange summary and warns if asynchronous activity logging fails', async () => {
         const activityLogger = { log: mock(() => Promise.reject(new Error('activity store unavailable'))) };
         const params = makeConductorParams({ activityLogger });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         mockGenerateText.mockResolvedValueOnce('');
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hello', channelId: '123' } as unknown as Message;
@@ -360,7 +316,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         // Without a stub the shared mock calls through to the real generator, which would still be
         // in flight (with its deadline timer armed) when this test ends
         mockGenerateText.mockResolvedValueOnce('');
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
         const userContent = 'u'.repeat(501);
         const response = 'r'.repeat(501);
@@ -381,7 +337,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('onResponse records the HANDLED watermark on a sent response', async () => {
         const recordHandled = mock(() => Promise.resolve());
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -399,7 +355,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('onResponse records the HANDLED watermark on a no-response (@@NO_RESPONSE@@) skip', async () => {
         const recordHandled = mock(() => Promise.resolve());
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'skipped', reason: 'no-response' }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -417,7 +373,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('onResponse records the HANDLED watermark on an outbox-queued send', async () => {
         const recordHandled = mock(() => Promise.resolve());
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -435,7 +391,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('onResponse records one HANDLED watermark per channel for a multi-channel batch, keyed to each channel\'s newest message', async () => {
         const recordHandled = mock(() => Promise.resolve());
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
         const discordMessage = {
@@ -470,7 +426,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             return writes.get(channelId)!.promise;
         });
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         mockLogger.warn.mockClear();
         const config = captureConfig(params);
         const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
@@ -510,7 +466,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             return callCount === 1 ? firstWrite.promise : Promise.resolve();
         });
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
         const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
         const result = { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1' };
@@ -534,7 +490,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         let calls = 0;
         const recordHandled = mock(() => (++calls === 1 ? firstWrite.promise : secondWrite.promise));
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const deleteSpy = spyOn(Map.prototype, 'delete');
         spies.push(deleteSpy);
         const config = captureConfig(params);
@@ -577,20 +533,20 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         spies.push(sendEnvelopeResponseSpy);
 
         // Sent: the send callback resolves normally — deliver's real implementation would journal.
-        sendEnvelopeResponseSpy.mockResolvedValueOnce({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+        sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
         const config = captureConfig(params);
         await config.onResponse?.({
             response: 'a', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-a',
         }, discordMessage, batch);
 
         // Queued: also resolves normally — the outbox owns the retry, so this still journals.
-        sendEnvelopeResponseSpy.mockResolvedValueOnce({ status: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
+        sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
         await config.onResponse?.({
             response: 'b', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-b',
         }, discordMessage, batch);
 
         // No-response is returned as skipped, so the real conductor does not journal it.
-        sendEnvelopeResponseSpy.mockResolvedValueOnce({ status: 'skipped', reason: 'no-response' });
+        sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'skipped', reason: 'no-response' });
         await config.onResponse?.({
             response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-c',
         }, discordMessage, batch);
@@ -607,7 +563,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const params = makeConductorParams({
             conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
         });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'skipped', reason: 'no-response' }));
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' }));
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
         mockLogger.error.mockClear();
