@@ -1,6 +1,6 @@
 /**
  * Bridges the long-lived conversation {@link Conductor} onto Discord's `MessageProcessor`
- * contract (P9, design section 3.1/6): every call builds a `DiscordEnvelopeInput` (attachments
+ * contract (P9, design section 3.1/6): every call builds one envelope from its batch (attachments
  * fetched, names resolved, the per-turn channel list, the author's own timezone for the stamp
  * and time header), submits it to the conductor with the coordinator's own `AbortSignal` (so the
  * existing debounce/withdraw/interrupt contract at message-coordinator.ts is preserved
@@ -21,14 +21,14 @@
  * @module integrations/discord/setup/conductor-processor
  */
 import type { Logger } from '@hughescr/logger';
-import { addAttachmentInfoToContexts } from '../attachments';
+import { withAttachmentNotes } from '../attachments';
 import type { MessageProcessor, ProcessResult } from '../message-coordinator';
 import type { DiscordMessageContext } from '../types';
 import { processAttachments, toPlatformImages } from './attachment-processing';
 import type { ResolvedDiscordNames } from './discord-envelope-provider';
 import {
-    buildContinuationNote, buildDiscordEnvelope, formatTimeHeader,
-    type Conductor, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type PlatformImage, type StateTopSetDelta, type TimeHeaderProvider
+    buildContinuationNote, buildDiscordEnvelope,
+    type ContextBuilder, type ConversationSession, type StateTopSetDelta
 } from '@/agent';
 
 /**
@@ -38,27 +38,18 @@ import {
  * `resolveNames`/`channelListProvider` factories) — this processor never sees either directly.
  */
 export interface DiscordEnvelopeDeps {
-    resolveNames:    (context: DiscordMessageContext) => Promise<ResolvedDiscordNames>
-    toEnvelopeInput: (contexts: DiscordMessageContext[], names: ResolvedDiscordNames, images: PlatformImage[], channelList: string[]) => DiscordEnvelopeInput
-    channelList:     () => Promise<string[]>
+    resolveNames: (context: DiscordMessageContext) => Promise<ResolvedDiscordNames>
+    channelList:  () => Promise<string[]>
 }
 
-/** Dependencies for {@link createConductorProcessor}. */
-export interface CreateConductorProcessorParams {
-    conductor:        Conductor
-    contextPolicy:    ContextPolicy
+/** Dependencies for {@link createConductorProcessor}. The time header is rendered in the author's timezone. */
+export interface CreateConductorProcessorParams extends Pick<ConversationSession, 'conductor' | 'contextPolicy' | 'timeHeader'> {
     envelopeProvider: DiscordEnvelopeDeps
     /** Only the two members this processor needs: the author's stored timezone, and their `[About this user]` memory block text. */
     contextBuilder:   Pick<ContextBuilder, 'loadUserTimezone' | 'loadUserMemories'>
     /** Resolves a possibly-`undefined` stored timezone to a definite IANA zone — injected so tests do not depend on the server's real timezone or `src/utils/time.ts`'s `DateTime.local()` fallback. */
     resolveTimezone:  (userTimezone?: string) => string
     logger:           Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>
-    /**
-     * Session-peers block 4: renders each turn's time header, called with the author's resolved
-     * timezone. The composition root supplies a provider that appends the ambient
-     * other-session/quota lines; omitted, this falls back to the bare `formatTimeHeader`.
-     */
-    timeHeader?:      TimeHeaderProvider
 }
 
 /** An empty `ProcessResult` for the (unreachable in production — the coordinator never calls a processor with an empty batch) empty-contexts guard. */
@@ -78,10 +69,7 @@ function stateChangedOrUndefined(delta: StateTopSetDelta): StateTopSetDelta | un
  * @returns A `MessageProcessor` — see `message-coordinator.ts`.
  */
 export function createConductorProcessor(params: CreateConductorProcessorParams): MessageProcessor {
-    const {
-        conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        timeHeader = formatTimeHeader,
-    } = params;
+    const { conductor, contextPolicy, timeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger } = params;
 
     return async (contexts, continuationContext, abortSignal): Promise<ProcessResult> => {
         const first = contexts[0];
@@ -91,9 +79,10 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             return emptyResult();
         }
 
-        const { images, contentAdditions } = await processAttachments(contexts);
-        const enrichedContexts = addAttachmentInfoToContexts(contexts, contentAdditions);
-        const platformImages = toPlatformImages(images);
+        // One message at a time, so that each note stands after the message that it belongs to.
+        const attached = await Promise.all(contexts.map(context => processAttachments(context)));
+        const texts = contexts.map(({ content }, index) => withAttachmentNotes(content, attached[index]!.contentAdditions));
+        const platformImages = toPlatformImages(attached.flatMap(({ images }) => images));
 
         // Gap 1/4 (timezone): every envelope stamp and time header uses the AUTHOR's own zone —
         // resolveTimezone's fallback (server zone) only kicks in when nothing is stored for them.
@@ -119,10 +108,9 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             contextBuilder.loadUserMemories(first.userId),
         ]);
 
-        const input = envelopeProvider.toEnvelopeInput(enrichedContexts, names, platformImages, channelList);
         // R1: fingerprint-based, not time-windowed — true when this exact block content has never
         // been shown to this user, or differs from what was last shown (see context-policy.ts).
-        const shouldInjectMemory = contextPolicy.shouldInjectUserMemory(input.authorId, memoryBlock);
+        const shouldInjectMemory = contextPolicy.shouldInjectUserMemory(first.userId, memoryBlock);
         const userMemoryBlock = shouldInjectMemory ? memoryBlock : undefined;
         // An interrupted turn's captured partial work (message-coordinator.ts's own continuation-context
         // handling), rendered as a `[RESUME NOTE]` block so it still reaches Claude even though the
@@ -131,14 +119,13 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         const now = new Date();
         const healthNote = contextPolicy.healthNote();
 
+        // The coordinator merges the messages of one channel that wait together into one batch. The
+        // turn carries all their texts, and the ids of the first message, which is the one answered.
         const envelope = buildDiscordEnvelope({
-            messages:        [{ messageId: input.messageId, content: input.content }],
-            authorId:        input.authorId,
-            authorName:      input.authorName,
-            channelId:       input.channelId,
-            channelName:     input.channelName,
-            guildName:       input.guildName,
-            isDM:            input.isDM,
+            messages:        [{ messageId: first.messageId, content: texts.join('\n\n') }],
+            authorId:        first.userId,
+            channelId:       first.channelId,
+            ...names,
             now,
             timezone,
             timeHeader:      timeHeader(timezone),
@@ -148,13 +135,13 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             healthNote:      healthNote?.text,
             // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- intentional: an empty-string memory block must collapse to undefined too, not just null/undefined, so `??` would be wrong here
             userMemoryBlock: userMemoryBlock || undefined,
-            channelList:     input.channelList.length > 0 ? input.channelList.join('\n') : undefined,
-            images:          input.images,
+            channelList:     channelList.length > 0 ? channelList.join('\n') : undefined,
+            images:          platformImages.length > 0 ? platformImages : undefined,
             continuationNote,
         });
 
         const result = await conductor.submit(envelope, {
-            priority: 'urgent', requestingChannelId: input.channelId, signal: abortSignal,
+            priority: 'urgent', requestingChannelId: first.channelId, signal: abortSignal,
         });
 
         logger.info({
@@ -176,7 +163,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             // All synchronous, in-memory marks: none can throw and take the completed reply down.
             contextPolicy.markEventsSeen(eventsRead.readAtMs);
             contextPolicy.markStateTopSetSeen(stateRead);
-            contextPolicy.markInjected(input.authorId, memoryBlock);
+            contextPolicy.markInjected(first.userId, memoryBlock);
             contextPolicy.markCalendarSeen(first.userId, calendarAgenda);
             contextPolicy.markHealthSeen(healthNote);
         }

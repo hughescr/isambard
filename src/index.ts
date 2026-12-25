@@ -4,8 +4,8 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthNotifier, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, logOnlyOwnErrorTexts, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthNotifier, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type ConversationSession, type PerchSession, type SessionRole, type CostCeilingPersistence } from '@/agent';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, logOnlyOwnErrorTexts, withholdDatabaseKey, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { ChannelNotAccessibleError, EmailError, IdentityUnreadableError, InvariantViolationError, readerText, ShutdownError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
@@ -330,7 +330,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     });
     registerCleanup({ name: 'quota poller', run: () => ambience.quotaPoller.stop() });
     const conversationTimeHeader = ambience.timeHeaderFor('conversation');
-    const perchTimeHeader = ambience.timeHeaderFor('perch');
 
     const notificationBridge = createNotificationBridge({
         clock:      systemClock,
@@ -806,83 +805,45 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const setLastThinkingContent = (content: string): void => {
         lastThinkingContent = content;
     };
-    let conversationConductor: Conductor | undefined;
-    let conversationLedgerStore: LedgerStore | undefined;
-    let conversationContextPolicy: ContextPolicy | undefined;
-    let conversationJournal: SessionJournal | undefined;
-    // R2: threaded into createDiscordBot below so clientReady can late-bind the Discord-backed
-    // wake-turn delivery function it builds once its responseRouter exists — see
-    // ConversationConductorResult.setWakeTurnDelivery's own doc.
-    let conversationSetWakeTurnDelivery: ConversationConductorResult['setWakeTurnDelivery'] | undefined;
-    {
-        const conversationTaskListReader = createTaskListReader({
-            getCurrentSessionId: getConversationSessionId,
-            logger,
-        });
-        conversationJournal = storage.createJournal('conversation', systemClock);
-        // discord-envelope-provider.ts's own channelListProvider (unmuted only, '(guild)' suffix,
-        // '[well-known: type]' annotations), bound to this process's channel registry/client and adapted from its
-        // native `Promise<string[]>` to the boot-bundle's `Promise<string | undefined>` shape
-        // (joined into one already-formatted section, matching boot-bundle.ts's own rendering).
-        const rawChannelListProvider = discordChannelListProvider(discordInfra.channelRegistry, discordInfra.discordClient);
-        const conversationChannelListProvider = async (): Promise<string | undefined> => {
+    // discord-envelope-provider.ts's own channelListProvider (unmuted only, '(guild)' suffix,
+    // '[well-known: type]' annotations), bound to this process's channel registry/client and adapted from its
+    // native `Promise<string[]>` to the boot-bundle's `Promise<string | undefined>` shape
+    // (joined into one already-formatted section, matching boot-bundle.ts's own rendering).
+    const rawChannelListProvider = discordChannelListProvider(discordInfra.channelRegistry, discordInfra.discordClient);
+    const conversation: ConversationSession = await createConversationConductor({
+        config:              config.session,
+        mainModel:           config.agent.mainModel,
+        fallbackModel:       config.agent.fallbackModel,
+        queryFn:             query,
+        mcpShared:           mcpSharedDeps,
+        emailServerFactory:  emailSetup?.createEmailMcpServerInstance,
+        contextBuilder,
+        healthRegistry,
+        identitySource,
+        taskListReader:      createTaskListReader({ getCurrentSessionId: () => conversation.conductor.status().sessionId, logger }),
+        journal:             storage.createJournal('conversation', systemClock),
+        resumeStore:         storage.resumeStore,
+        channelListProvider: async () => {
             const channels = await rawChannelListProvider();
             return channels.length > 0 ? channels.join('\n') : undefined;
-        };
-
-        const builtConductor = await createConversationConductor({
-            config:                  config.session,
-            mainModel:               config.agent.mainModel,
-            fallbackModel:           config.agent.fallbackModel,
-            queryFn:                 query,
-            mcpShared:               mcpSharedDeps,
-            emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
-            contextBuilder,
-            healthRegistry,
-            identitySource,
-            taskListReader:          conversationTaskListReader,
-            journal:                 conversationJournal,
-            resumeStore:             storage.resumeStore,
-            channelListProvider:     conversationChannelListProvider,
-            clock:                   systemClock,
-            logger,
-            ambience,
-            crossVendorRoutes:       gateway.enabled,
-            onThinkingContentUpdate: setLastThinkingContent,
-            onSessionLost:           () => { onSessionLost('conversation'); },
-        });
-        function getConversationSessionId(): string | undefined {
-            return builtConductor.conductor.status().sessionId;
-        }
-        conversationConductor = builtConductor.conductor;
-        notificationBridge.attachConductor(builtConductor.conductor);
-        conversationLedgerStore = builtConductor.ledgerStore;
-        conversationContextPolicy = builtConductor.contextPolicy;
-        conversationSetWakeTurnDelivery = builtConductor.setWakeTurnDelivery;
-    }
+        },
+        clock:                   systemClock,
+        logger,
+        ambience,
+        crossVendorRoutes:       gateway.enabled,
+        onThinkingContentUpdate: setLastThinkingContent,
+        onSessionLost:           () => { onSessionLost('conversation'); },
+    });
+    notificationBridge.attachConductor(conversation.conductor);
 
     // P12: build (never open) the perch conductor, AFTER the conversation conductor above and
     // only when perch is actually configured/enabled — an unused conductor would still spend a
     // whole CLI child session for nothing. The session supervisor opens it (after the
     // conversation conductor); a failed open just leaves perch disabled, without a restart, and so
     // does an identity that cannot be read here (#306).
-    let perchNotBuilt = false;
-    let perchConductor: Conductor | undefined;
-    let perchLedgerStore: LedgerStore | undefined;
-    let perchJournal: SessionJournal | undefined;
-    // R2: the perch conductor's own equivalent of conversationSetWakeTurnDelivery above.
-    let perchSetWakeTurnDelivery: PerchConductorResult['setWakeTurnDelivery'] | undefined;
-    // Pure pass-through to bot.ts's perch setup: the perch conductor owns the deferral policy
-    // (see createPerchConductor), this only hands the driver its boundary callbacks.
-    let perchSlotHooks: PerchConductorResult['slotHooks'] | undefined;
+    let perch: PerchSession | undefined;
     if(config.perch?.enabled) {
-        const perchTaskListReader = createTaskListReader({
-            getCurrentSessionId: getPerchSessionId,
-            logger,
-        });
-        perchJournal = storage.createJournal('perch', systemClock);
-
-        const builtPerchConductor = await createPerchConductor({
+        perch = await createPerchConductor({
             config:                  config.session,
             mainModel:               config.agent.mainModel,
             fallbackModel:           config.agent.fallbackModel,
@@ -891,8 +852,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
             contextBuilder,
             identitySource,
-            taskListReader:          perchTaskListReader,
-            journal:                 perchJournal,
+            taskListReader:          createTaskListReader({ getCurrentSessionId: () => perch?.conductor.status().sessionId, logger }),
+            journal:                 storage.createJournal('perch', systemClock),
             resumeStore:             storage.resumeStore,
             clock:                   systemClock,
             logger,
@@ -907,25 +868,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             logger.error({ error, msg: 'Perch session not built — perch disabled for this process, no restart' });
             return undefined;
         });
-        function getPerchSessionId(): string | undefined {
-            return builtPerchConductor?.conductor.status().sessionId;
-        }
-        if(builtPerchConductor) {
-            perchConductor = builtPerchConductor.conductor;
-            perchLedgerStore = builtPerchConductor.ledgerStore;
-            perchSetWakeTurnDelivery = builtPerchConductor.setWakeTurnDelivery;
-            perchSlotHooks = builtPerchConductor.slotHooks;
-        } else {
-            perchNotBuilt = true;
-        }
     }
+    const perchNotBuilt = config.perch?.enabled === true && perch === undefined;
 
     // Q3 / plan amendment B4: a day-bucketed spend ceiling that pauses perch (never Discord) once
     // config.session.dailyCostCeilingUsd is crossed, fed by both session ledgers' cumulativeUsd
     // deltas and surviving a process restart via the conversation journal (cost-ceiling-store.ts's
     // own doc). P13b: the conductor (and its journal) is unconditional now, so the persistence
     // store is always constructed.
-    const costCeilingPersistence: CostCeilingPersistence = createCostCeilingStore({ journal: conversationJournal, clock: systemClock });
+    const costCeilingPersistence: CostCeilingPersistence = createCostCeilingStore({ journal: conversation.journal, clock: systemClock });
     const costCeiling = createCostCeiling({
         clock:       systemClock,
         timezone:    config.session.timezone,
@@ -940,8 +891,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         return undefined;
     });
     costCeilingSnapshot && costCeiling.restore(costCeilingSnapshot);
-    conversationLedgerStore.subscribe((ledger, event) => costCeiling.record(conversationLedgerStore, ledger, event));
-    perchLedgerStore?.subscribe((ledger, event) => costCeiling.record(perchLedgerStore, ledger, event));
+    conversation.ledgerStore.subscribe((ledger, event) => costCeiling.record(conversation.ledgerStore, ledger, event));
+    perch?.ledgerStore.subscribe((ledger, event) => costCeiling.record(perch.ledgerStore, ledger, event));
 
     // Session-peers block 5: the same shared-subscription quota block 4 renders on every time
     // header, read actively — accumulate-only notes at config.agent.quota.notifyAtPercents and on
@@ -953,8 +904,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         notifyAtPercents:    config.agent.quota.notifyAtPercents,
         perchPauseAtPercent: config.agent.quota.perchPauseAtPercent,
     });
-    conversationLedgerStore.subscribe(ledger => quotaNotes.record(ledger));
-    perchLedgerStore?.subscribe(ledger => quotaNotes.record(ledger));
+    conversation.ledgerStore.subscribe(ledger => quotaNotes.record(ledger));
+    perch?.ledgerStore.subscribe(ledger => quotaNotes.record(ledger));
 
     // Construct allowlist command handler using the unified PersonAllowlist
     const allowlistHandler = new AllowlistCommandHandler(
@@ -990,22 +941,22 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     logger.info('Creating Discord bot...');
     const bot: DiscordBot = createDiscordBot({
         producerDrain,
-        config:                   config.discord,
-        perchConfig:              config.perch,
-        identityContext:          identitySource.get,
-        client:                   discordInfra.discordClient,
+        config:                 config.discord,
+        perchConfig:            config.perch,
+        identityContext:        identitySource.get,
+        client:                 discordInfra.discordClient,
         questionRegistry,
-        inboxManager:             discordInfra.inboxManager,
-        channelRegistry:          discordInfra.channelRegistry,
+        inboxManager:           discordInfra.inboxManager,
+        channelRegistry:        discordInfra.channelRegistry,
         contextBuilder,
         emailSetup,
-        adminReviewChannelId:     config.adminDiscordChannelId,
-        adminDiscordUserId:       config.adminDiscordUserId,
+        adminReviewChannelId:   config.adminDiscordChannelId,
+        adminDiscordUserId:     config.adminDiscordUserId,
         bskySetup,
         allowlistHandler,
         allowlistInteractionHandler,
         calendarHandler,
-        contactHandler:           contactCommandHandler,
+        contactHandler:         contactCommandHandler,
         contactApprovalHandler,
         approvedActionEscalationHandler,
         activityLogger,
@@ -1018,36 +969,18 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // refusal and presence's `⏸ perch` marker), and self-clears when that window resets. A perch
         // session that was never built (#306) or is gone for good (#282) uses the same refusal and
         // marker until the next start.
-        isPerchPaused:            () => perchNotBuilt || perchConductor?.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
-        getLastThinkingContent:   () => lastThinkingContent,
-        // Q5 / B1: the shared notification bridge's notify function — a safe no-op until
-        // notificationBridge.attachConductor() has run (above). Q6-Q8 wire the actual
-        // notification sources; this package only threads the seam through.
-        notify:                   notificationBridge.notify,
-        // P9/P13b: conductor-mode dependencies. The session supervisor (below) opens the
-        // conductors once the bot signals readiness and hands the bot the outcome; the bot only
-        // wires Discord around whichever sessions opened.
-        conversationConductor,
-        ledgerStore:              conversationLedgerStore,
-        contextPolicy:            conversationContextPolicy,
-        // P12: the perch conductor and its ledger, undefined unless perch is enabled and was built.
-        perchConductor,
-        perchLedgerStore,
+        isPerchPaused:          () => perchNotBuilt || perch?.conductor.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
+        getLastThinkingContent: () => lastThinkingContent,
+        // The session supervisor (below) opens the sessions once the bot signals readiness and
+        // hands the bot the outcome; the bot only wires Discord around whichever of them opened.
+        conversation,
+        perch,
         // R1: without this, catchup-setup.ts always falls back to its own hard-coded 24h
         // default regardless of an operator-configured config.session.bootEventsWindowMs.
-        bootEventsWindowMs:       config.session.bootEventsWindowMs,
+        bootEventsWindowMs:     config.session.bootEventsWindowMs,
         // R2: threaded so clientReady can attach a host-notification reply's delivery to the
-        // Discord-backed wake-turn delivery function it builds, and late-bind that same function
-        // (or a separate perch one) onto whichever conductor(s) actually exist.
+        // Discord-backed wake-turn delivery function it builds.
         notificationBridge,
-        setWakeTurnDelivery:      conversationSetWakeTurnDelivery,
-        setPerchWakeTurnDelivery: perchSetWakeTurnDelivery,
-        // Session-peers block 4: each role's ambient time-header provider, threaded to every
-        // Discord-side producer (the conductor processor, the boot/catch-up envelopes, the
-        // perch-channel envelope and the perch slot envelope).
-        timeHeader:               conversationTimeHeader,
-        perchTimeHeader,
-        perchSlotHooks,
     });
     botForConstructionCleanup.bot = bot;
     logger.info('Discord bot created');
@@ -1059,8 +992,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const sessionSupervisor = createSessionSupervisor({
         replayNotices: () => pendingNotices.start(),
         joinProducers: producerDrain.finish,
-        conversation:  { conductor: conversationConductor, journal: conversationJournal },
-        perch:         perchConductor && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
+        conversation,
+        perch,
         turnWaitMs:    config.session.shutdownTurnWaitMs,
         deadlineMs:    config.session.shutdownDeadlineMs,
         stopIngress:   () => {

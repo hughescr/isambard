@@ -10,7 +10,7 @@ import { FakeResumeStore } from '../../../helpers/fake-resume-store';
 import { printedError } from '../../../helpers/printed-log';
 import * as frames from '../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
-import { createNotificationBridge, systemClock, type Conductor, type LedgerStore, type SessionJournal } from '@/agent';
+import { createNotificationBridge, systemClock, type Conductor, type ConversationSession, type LedgerStore, type PerchSession } from '@/agent';
 import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
 import { createProducerJoin, createSessionSupervisor, startSessions, stopSessions, type SessionSupervisor } from '@/app/runtime';
@@ -115,19 +115,18 @@ function mockRest(): { on: ReturnType<typeof mock> } {
 }
 
 /**
- * Session inputs the bot itself no longer takes (#41): the harness hands them, with the bot's own
- * conductors, to a REAL session supervisor (`src/app/runtime.ts`) the way `src/index.ts` does, so
- * the conductor-mode tests below exercise the bot and the supervisor together.
+ * Inputs of the session supervisor alone: the harness hands them, with the bot's own sessions, to
+ * a REAL session supervisor (`src/app/runtime.ts`) the way `src/index.ts` does, so the
+ * conductor-mode tests below exercise the bot and the supervisor together.
  */
 interface SessionHarnessOptions {
-    journal?:            SessionJournal
-    perchJournal?:       SessionJournal
     exit?:               (code: number) => void
     shutdownTurnWaitMs?: number
     shutdownDeadlineMs?: number
 }
-/** The bot's options, with the two that {@link buildBot} supplies to tests that do not look at them. */
-type TestBotOptions = Omit<DiscordBotOptions, 'questionRegistry' | 'discordCapability'> & Partial<Pick<DiscordBotOptions, 'questionRegistry' | 'discordCapability'>> & SessionHarnessOptions;
+/** The options that {@link buildBot} supplies to tests that do not look at them. */
+type SuppliedOption = 'questionRegistry' | 'discordCapability' | 'conversation';
+type TestBotOptions = Omit<DiscordBotOptions, SuppliedOption> & Partial<Pick<DiscordBotOptions, SuppliedOption>> & SessionHarnessOptions;
 
 const harnessedBots = new Map<Client, { bot: DiscordBot, options: TestBotOptions, started: boolean }>();
 
@@ -141,6 +140,11 @@ function buildBot(options: TestBotOptions): DiscordBot {
             sendText:      async () => ({ status: 'sent', messageIds: ['sent-1'], chunkCount: 1 }),
             sendToChannel: async () => ({ status: 'sent' }),
         } as unknown as DiscordBotOptions['discordCapability'],
+        // Never opened: the supervisor of the harness gets only a session that the test gave.
+        conversation: {
+            ledgerStore:         createLedgerStore('conversation', { logger: loggerModule.logger }),
+            setWakeTurnDelivery: () => undefined,
+        } as unknown as ConversationSession,
         ...options,
     });
 }
@@ -152,12 +156,11 @@ function createDiscordBot(options: TestBotOptions): DiscordBot {
     return bot;
 }
 
-/** A real session supervisor over the bot's conductors, supervised only when the old bot would have opened them (its full dependency set present). */
+/** A real session supervisor over the sessions that the test gave to the bot. */
 function supervisorFor(bot: DiscordBot, options: TestBotOptions): SessionSupervisor {
-    const { conversationConductor, ledgerStore, contextPolicy, journal, perchConductor, perchLedgerStore, perchJournal } = options;
     return createSessionSupervisor({
-        conversation:  conversationConductor && ledgerStore && contextPolicy && journal ? { conductor: conversationConductor, journal } : undefined,
-        perch:         perchConductor && perchLedgerStore && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
+        conversation:  options.conversation,
+        perch:         options.perch,
         joinProducers: options.producerDrain?.finish,
         turnWaitMs:    options.shutdownTurnWaitMs ?? 60_000,
         deadlineMs:    options.shutdownDeadlineMs ?? 120_000,
@@ -282,16 +285,33 @@ describe('createDiscordBot', () => {
         } as unknown as LedgerStore & { get: ReturnType<typeof mock>, emit: (ledger: unknown, event?: unknown) => void };
     }
 
-    function conductorDeps(overrides: Record<string, unknown> = {}): Partial<Omit<TestBotOptions, 'client'>> {
+    /** The parts that both fake sessions have. */
+    function fakeSession(ledgerStore: LedgerStore) {
         return {
-            conversationConductor: makeFakeConductor(),
-            ledgerStore:           makeFakeLedgerStore(),
-            contextPolicy:         { shouldInjectUserMemory: mock(() => false), markInjected: mock(() => undefined), eventsDelta: mock(() => Promise.resolve({ events: [], readAtMs: 0 })), markEventsSeen: mock(() => undefined), eventsSinceMs: mock(() => undefined), markEventsSeenAt: mock(() => undefined), stateTopSetDelta: mock(() => Promise.resolve({ delta: { added: [], removed: [], changed: [] }, sequence: 1, fingerprints: new Map() })), markStateTopSetSeen: mock(() => undefined), markStateReseeded: mock(() => undefined), resetAll: mock(() => undefined), calendarAgenda: mock(() => Promise.resolve(undefined)), markCalendarSeen: mock(() => undefined), healthNote: mock(() => undefined), markHealthSeen: mock(() => undefined) },
-            journal:               { append: mock(() => undefined), readSince: mock(() => []) },
+            conductor:           makeFakeConductor(),
+            ledgerStore,
+            journal:             { append: mock(() => undefined), readSince: mock(() => []) },
+            timeHeader:          () => 'the time',
+            setWakeTurnDelivery: () => undefined,
+        };
+    }
+
+    /** A fake conversation session, and a fake perch session when the test gives (possibly empty) overrides for one. */
+    function conductorDeps({ conversation, perch }: { conversation?: Partial<ConversationSession>, perch?: Partial<PerchSession> } = {}) {
+        return {
+            conversation: {
+                ...fakeSession(makeFakeLedgerStore()),
+                contextPolicy: { shouldInjectUserMemory: mock(() => false), markInjected: mock(() => undefined), eventsDelta: mock(() => Promise.resolve({ events: [], readAtMs: 0 })), markEventsSeen: mock(() => undefined), eventsSinceMs: mock(() => undefined), markEventsSeenAt: mock(() => undefined), stateTopSetDelta: mock(() => Promise.resolve({ delta: { added: [], removed: [], changed: [] }, sequence: 1, fingerprints: new Map() })), markStateTopSetSeen: mock(() => undefined), markStateReseeded: mock(() => undefined), resetAll: mock(() => undefined), calendarAgenda: mock(() => Promise.resolve(undefined)), markCalendarSeen: mock(() => undefined), healthNote: mock(() => undefined), markHealthSeen: mock(() => undefined) },
+                ...conversation,
+            },
+            perch: perch && {
+                ...fakeSession(makeFakeLedgerStore('perch')),
+                slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                ...perch,
+            },
             // A no-op stand-in for the real process.exit — the conductor-open-failure path calls
             // this with code 1, and without a mock here that would kill the whole test runner.
-            exit:                  mock(() => undefined),
-            ...overrides,
+            exit: mock((_code: number) => undefined),
         };
     }
 
@@ -496,7 +516,7 @@ describe('createDiscordBot', () => {
             spies.push(setupConductorPresenceSpy);
 
             const ledgerStore = makeFakeLedgerStore();
-            const deps = conductorDeps({ ledgerStore });
+            const deps = conductorDeps({ conversation: { ledgerStore } });
             const identityContext = async () => 'Test identity';
 
             createDiscordBot({
@@ -533,7 +553,7 @@ describe('createDiscordBot', () => {
                 })
             );
 
-            const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
+            const deps = conductorDeps();
 
             createDiscordBot({
                 config:          presenceConfig(),
@@ -546,7 +566,6 @@ describe('createDiscordBot', () => {
             await triggerReady(client);
 
             expect(capturedParams).toBeDefined();
-            expect(capturedParams).not.toHaveProperty('ledgerStore');
             expect(capturedParams).not.toHaveProperty('presenceThrottle');
             expect(capturedParams).not.toHaveProperty('dynamicStatusGenerator');
             expect(capturedParams).not.toHaveProperty('onThinkingContentUpdate');
@@ -564,7 +583,7 @@ describe('createDiscordBot', () => {
             spies.push(setupConductorPresenceSpy);
 
             const ledgerStore = makeFakeLedgerStore();
-            const deps = conductorDeps({ ledgerStore });
+            const deps = conductorDeps({ conversation: { ledgerStore } });
             const getLastThinkingContent = mock(() => 'last thought');
 
             createDiscordBot({
@@ -599,12 +618,7 @@ describe('createDiscordBot', () => {
 
             const ledgerStore = makeFakeLedgerStore();
             const perchLedgerStore = makeFakeLedgerStore('perch-sess-1');
-            const deps = conductorDeps({
-                ledgerStore,
-                perchConductor: makeFakeConductor(),
-                perchLedgerStore,
-                perchJournal:   { append: mock(() => undefined), readSince: mock(() => []) },
-            });
+            const deps = conductorDeps({ conversation: { ledgerStore }, perch: { ledgerStore: perchLedgerStore } });
 
             createDiscordBot({
                 config:          presenceConfig(),
@@ -631,7 +645,7 @@ describe('createDiscordBot', () => {
             spies.push(setupConductorPresenceSpy);
 
             const ledgerStore = makeFakeLedgerStore();
-            const deps = conductorDeps({ ledgerStore });
+            const deps = conductorDeps({ conversation: { ledgerStore } });
 
             createDiscordBot({
                 config:          presenceConfig(),
@@ -672,7 +686,7 @@ describe('createDiscordBot', () => {
             }));
 
             const ledgerStore = makeFakeLedgerStore();
-            const deps = conductorDeps({ ledgerStore });
+            const deps = conductorDeps({ conversation: { ledgerStore } });
 
             const bot = createDiscordBot({
                 config:          presenceConfig(),
@@ -766,7 +780,7 @@ describe('createDiscordBot', () => {
                     channelRegistry: mockChannelRegistry,
                     identityContext: async () => 'Test identity',
                     questionRegistry,
-                    ...conductorDeps({ ledgerStore }),
+                    ...conductorDeps({ conversation: { ledgerStore } }),
                 });
                 await triggerReady(client);
                 await bot.stop();
@@ -908,8 +922,7 @@ describe('createDiscordBot', () => {
                 spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue({ stop: failure('task board') }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({ driver, scheduler })
             );
-            const perchConductor = makeFakeConductor();
-            const deps = conductorDeps({ ledgerStore, perchConductor, perchLedgerStore, perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+            const deps = conductorDeps({ conversation: { ledgerStore }, perch: { ledgerStore: perchLedgerStore } });
             const bot = createDiscordBot({
                 config:           { ...mockConfig, presence: { updateThrottleMs: 12_000, idleRefreshIntervalMs: 300_000 } },
                 client, channelRegistry:  mockChannelRegistry, identityContext:  async () => 'Test identity',
@@ -921,8 +934,8 @@ describe('createDiscordBot', () => {
             await expect(bot.stop()).rejects.toBe(firstError);
             const messages = warn.mock.calls.map(call => (call[0] as { msg?: string }).msg);
             expect(messages).toContain('Coordinator stop failed during bot shutdown');
-            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool tracking unsubscribe', 'Channel tracking unsubscribe', 'Presence manager stop']) {
-                expect(messages).toContain(`${phase} failed after an earlier bot shutdown error`);
+            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool and channel tracking unsubscribe', 'Presence manager stop']) {
+                expect(messages.filter(message => message === `${phase} failed after an earlier bot shutdown error`)).toHaveLength(1);
             }
         });
     });
@@ -936,7 +949,7 @@ describe('createDiscordBot', () => {
             spies.push(setupCoordinatorIntegrationSpy, setupTaskBoardSpy);
 
             const conductor = makeFakeConductor({ open: mock(() => Promise.reject(new Error('boom'))) });
-            const deps = conductorDeps({ conversationConductor: conductor });
+            const deps = conductorDeps({ conversation: { conductor } });
 
             createDiscordBot({
                 config:          mockConfig,
@@ -980,7 +993,7 @@ describe('createDiscordBot', () => {
         test('builds the envelope channel list over the client the ready event delivered, and forwards the timeHeader provider unchanged', async () => {
             const client = makeMockClientForConductor();
 
-            let capturedParams: { timeHeader?: unknown, envelopeProvider?: { resolveNames?: unknown, toEnvelopeInput?: unknown, channelList?: () => Promise<string[]> } } | undefined;
+            let capturedParams: { timeHeader?: unknown, envelopeProvider?: { resolveNames?: unknown, channelList?: () => Promise<string[]> } } | undefined;
             spies.push(spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockImplementation((params: typeof capturedParams) => {
                 capturedParams = params;
                 return { stop: mock(() => undefined) } as unknown as MessageCoordinator;
@@ -990,7 +1003,7 @@ describe('createDiscordBot', () => {
                 getUnmutedChannels: mock(async () => [{ channelId: 'c1', channelName: 'general', guildId: 'g1' }]),
             } as unknown as ChannelRegistryManager;
             const timeHeader = mock(() => 'header');
-            createDiscordBot({ config: mockConfig, client, channelRegistry, timeHeader, ...conductorDeps() });
+            createDiscordBot({ config: mockConfig, client, channelRegistry, ...conductorDeps({ conversation: { timeHeader } }) });
             const clientReady = (client.on as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(([event]) => event === 'clientReady')?.[1] as (readyClient: Client) => void;
             const readyClient = { ...client, guilds: { cache: { get: mock(() => ({ name: 'Ready Guild' })), size: 0, entries: mock(() => [].entries()) } } } as unknown as Client;
 
@@ -998,7 +1011,6 @@ describe('createDiscordBot', () => {
             await startHarnessedSessions(client);
 
             expect(typeof capturedParams?.envelopeProvider?.resolveNames).toBe('function');
-            expect(typeof capturedParams?.envelopeProvider?.toEnvelopeInput).toBe('function');
             expect(await capturedParams?.envelopeProvider?.channelList?.()).toEqual(['general (Ready Guild)']);
             expect(capturedParams?.timeHeader).toBe(timeHeader);
         });
@@ -1031,7 +1043,7 @@ describe('createDiscordBot', () => {
             stubCoordinator();
 
             const ledgerStore = makeFakeLedgerStore('from-the-ledger');
-            const deps = conductorDeps({ ledgerStore });
+            const deps = conductorDeps({ conversation: { ledgerStore } });
             let capturedGetCurrentSessionId: (() => string | undefined) | undefined;
             let updateSessionId: ((id: string | undefined) => void) | undefined;
             spies.push(
@@ -1084,7 +1096,7 @@ describe('createDiscordBot', () => {
                 callOrder.push('ring-buffer unsubscribe');
             });
             const ledgerStore = makeFakeLedgerStore('ledger-sess-1', ledgerUnsubscribe);
-            const deps = conductorDeps({ conversationConductor: conductor, ledgerStore });
+            const deps = conductorDeps({ conversation: { conductor, ledgerStore } });
 
             const bot = createDiscordBot({
                 config:          mockConfig,
@@ -1096,12 +1108,11 @@ describe('createDiscordBot', () => {
             await triggerReady(client);
             await bot.stop();
 
-            // The tool-tracking ring buffer, the channel-tracking ring buffer and the task board
-            // all subscribe to the same underlying ledger store, so the fake's shared unsubscribe
-            // fires three times — after conductor.shutdown in every case.
-            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
+            // The tracking of recent tools and channels and the task board subscribe to the same
+            // ledger store, so the fake's shared unsubscribe fires twice, after conductor.shutdown.
+            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
             expect(info).toHaveBeenCalledWith({ msg: 'Coordinator stopped' });
-            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(3);
+            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(2);
         });
 
         test('stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order', async () => {
@@ -1122,13 +1133,13 @@ describe('createDiscordBot', () => {
             const perchLedgerStore = makeFakeLedgerStore('perch', mock(() => {
                 callOrder.push('perch');
             }));
-            const deps = conductorDeps({ ledgerStore, perchConductor: makeFakeConductor(), perchLedgerStore, perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+            const deps = conductorDeps({ conversation: { ledgerStore }, perch: { ledgerStore: perchLedgerStore } });
             const bot = createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...deps });
             await triggerReady(client);
 
             await bot.stop();
 
-            expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
+            expect(callOrder).toEqual(['conversation', 'perch']);
         });
 
         test('stop() throws a ShutdownError for a failure that is not an Error, and logs what failed', async () => {
@@ -1275,7 +1286,7 @@ describe('createDiscordBot', () => {
             const perchConductor = makeFakeConductor({ open: mock(async () => {
                 throw new Error('perch unavailable');
             }) });
-            createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } }) });
+            createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perch: { conductor: perchConductor } }) });
             await triggerReady(client);
             onDrain?.({ id: 'buffered' });
             await flushMicrotasks();
@@ -1345,9 +1356,8 @@ describe('createDiscordBot', () => {
             });
 
             test('searches with the bot\'s own parts, and submits through the conversation session', async () => {
-                const timeHeader = (): string => 'now';
                 const discordCapability = {} as unknown as DiscordBotOptions['discordCapability'];
-                const { client, setup, recovery, options, starting } = await readyBot({ timeHeader, discordCapability });
+                const { client, setup, recovery, options, starting } = await readyBot({ discordCapability });
                 recovery.resolve();
                 await starting;
                 const failure = new Error('the session is closed');
@@ -1361,16 +1371,15 @@ describe('createDiscordBot', () => {
                 expect(params.channelRegistry).toBe(mockChannelRegistry);
                 await expect(params.submitCatchUp()).rejects.toBe(failure);
                 expect(submit.mock.calls).toEqual([[{
-                    inboxManager:          options.inboxManager!,
-                    conversationConductor: options.conversationConductor!,
-                    responseRouter:        expect.any(ResponseRouter),
+                    ...options.conversation!,
+                    inboxManager:   options.inboxManager!,
+                    responseRouter: expect.any(ResponseRouter),
                     discordCapability,
-                    timeHeader,
                 }]]);
             });
 
-            test.each(['inboxManager', 'conversationConductor'] as const)('is not set up without %s', async (missing) => {
-                const { setup, recovery, starting } = await readyBot({ [missing]: undefined });
+            test('is not set up without inboxManager', async () => {
+                const { setup, recovery, starting } = await readyBot({ inboxManager: undefined });
                 recovery.resolve();
                 await starting;
 
@@ -1446,7 +1455,7 @@ describe('createDiscordBot', () => {
                 const { getCaptured } = captureLiveSignalsGetters();
 
                 const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ ledgerStore });
+                const deps = conductorDeps({ conversation: { ledgerStore } });
 
                 createDiscordBot({
                     config:          mockConfig,
@@ -1478,7 +1487,7 @@ describe('createDiscordBot', () => {
                 const { getCaptured } = captureLiveSignalsGetters();
 
                 const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ ledgerStore });
+                const deps = conductorDeps({ conversation: { ledgerStore } });
 
                 createDiscordBot({
                     config:          mockConfig,
@@ -1503,7 +1512,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { getCaptured } = captureLiveSignalsGetters();
                 const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ ledgerStore }) });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
                 await triggerReady(client);
 
                 ledgerStore.emit({ turn: { phase: { type: 'using_tool', toolName: 'Bash' } } });
@@ -1522,7 +1531,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { getCaptured } = captureLiveSignalsGetters();
                 const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ ledgerStore }) });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
                 await triggerReady(client);
 
                 for(let i = 0; i < 11; i += 1) {
@@ -1538,7 +1547,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { getCaptured } = captureLiveSignalsGetters();
                 const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ ledgerStore }) });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
                 await triggerReady(client);
 
                 ledgerStore.emit({ turn: { id: 'first', kind: 'discord', channelId: 'first-channel' } });
@@ -1562,7 +1571,7 @@ describe('createDiscordBot', () => {
 
                 // Every other input presence needs (identity, presence config, ledger, shared throttle)
                 // is present here; only conductorOpened is false, and that alone must keep presence off.
-                const deps = conductorDeps({ conversationConductor: undefined });
+                const deps = conductorDeps({ conversation: { conductor: makeFakeConductor({ open: mock(() => Promise.reject(new Error('boom'))) }) } });
 
                 createDiscordBot({
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
@@ -1574,6 +1583,7 @@ describe('createDiscordBot', () => {
 
                 await triggerReady(client);
 
+                expect(deps.exit).toHaveBeenCalledWith(1);
                 expect(setupConductorPresenceSpy).not.toHaveBeenCalled();
             });
 
@@ -1589,7 +1599,7 @@ describe('createDiscordBot', () => {
                 spies.push(setupConductorPresenceSpy);
 
                 const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ ledgerStore });
+                const deps = conductorDeps({ conversation: { ledgerStore } });
                 const isPerchPaused = (): boolean => true;
 
                 createDiscordBot({
@@ -1620,7 +1630,7 @@ describe('createDiscordBot', () => {
                 spies.push(setupConductorPresenceSpy);
 
                 const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ ledgerStore });
+                const deps = conductorDeps({ conversation: { ledgerStore } });
                 const isPerchPaused = (): boolean => true;
 
                 createDiscordBot({
@@ -1669,7 +1679,7 @@ describe('createDiscordBot', () => {
                     const captured = captureRecentContext();
 
                     const ledgerStore = makeFakeLedgerStore();
-                    const deps = conductorDeps({ ledgerStore });
+                    const deps = conductorDeps({ conversation: { ledgerStore } });
 
                     createDiscordBot({
                         config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
@@ -1748,8 +1758,11 @@ describe('createDiscordBot', () => {
 
                 stubCoordinator();
                 const { spy } = stubTaskBoard();
+                spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
+                    driver: { runSlot: mock(), stop: mock() }, scheduler: { start: mock(), stop: mock() },
+                }));
 
-                const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore(), perchLedgerStore: makeFakeLedgerStore('perch-sess-1') });
+                const deps = conductorDeps({ perch: {} });
 
                 createDiscordBot({
                     config:          { ...mockConfig, taskBoard: { enabled: true, editIntervalMs: 250, refreshIntervalMs: 750 } },
@@ -1764,6 +1777,8 @@ describe('createDiscordBot', () => {
                 expect(spy).toHaveBeenCalledTimes(1);
                 const call = spy.mock.calls[0]?.[0] as { ledgers?: readonly unknown[], config?: unknown, timeZone?: unknown, logger?: unknown } | undefined;
                 expect(call?.ledgers).toHaveLength(2);
+                expect(call?.ledgers?.[0]).toBe(deps.conversation.ledgerStore);
+                expect(call?.ledgers?.[1]).toBe(deps.perch!.ledgerStore);
                 expect(call?.config).toEqual({ enabled: true, editIntervalMs: 250, refreshIntervalMs: 750 });
                 expect(call?.timeZone).toBe('Pacific/Auckland');
                 expect(call?.logger).toBe(loggerModule.logger);
@@ -1776,7 +1791,7 @@ describe('createDiscordBot', () => {
                 const { spy } = stubTaskBoard();
                 const wellKnownChannelId = mock((name: string) => ({ fallback: 'fallback-chan', 'perch-time': 'perch-chan' })[name]);
 
-                const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
+                const deps = conductorDeps();
 
                 createDiscordBot({
                     config:          mockConfig,
@@ -1800,7 +1815,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { spy } = stubTaskBoard();
 
-                const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
+                const deps = conductorDeps();
 
                 createDiscordBot({
                     config:          mockConfig,
@@ -1823,7 +1838,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { spy } = stubTaskBoard();
 
-                const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
+                const deps = conductorDeps();
 
                 createDiscordBot({
                     config:          mockConfig,
@@ -1846,7 +1861,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const { spy } = stubTaskBoard();
 
-                const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
+                const deps = conductorDeps();
 
                 createDiscordBot({
                     config:          { ...mockConfig, taskBoard: { enabled: false, editIntervalMs: 3000, refreshIntervalMs: 10_000 } },
@@ -1884,7 +1899,7 @@ describe('createDiscordBot', () => {
                 const { setupPerchDriverAndSchedulerSpy } = stubPerchSetup();
 
                 const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+                const deps = conductorDeps({ perch: { conductor: perchConductor } });
                 const isPerchPaused = (): boolean => true;
 
                 createDiscordBot({
@@ -1910,7 +1925,7 @@ describe('createDiscordBot', () => {
                 const clock = { now: mock(() => 1), setTimer: mock(() => ({}) as never), clearTimer: mock(() => undefined) };
 
                 const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+                const deps = conductorDeps({ perch: { conductor: perchConductor } });
 
                 createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, clock, ...deps });
 
@@ -1928,7 +1943,7 @@ describe('createDiscordBot', () => {
                 const { setupPerchDriverAndSchedulerSpy } = stubPerchSetup();
 
                 const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+                const deps = conductorDeps({ perch: { conductor: perchConductor } });
 
                 createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { ...minimalPerchConfig, enabled: false }, ...deps });
 
@@ -1950,9 +1965,9 @@ describe('createDiscordBot', () => {
                 const perchTimeHeader = mock(() => 'header');
 
                 const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+                const deps = conductorDeps({ perch: { conductor: perchConductor, timeHeader: perchTimeHeader } });
 
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, discordCapability, contextBuilder, perchTimeHeader, ...deps });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, discordCapability, contextBuilder, ...deps });
 
                 await triggerReady(client);
 
@@ -1990,7 +2005,7 @@ describe('createDiscordBot', () => {
 
                 expect(setupInboxAndCatchUpSpy).toHaveBeenCalledTimes(1);
                 const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { contextPolicy?: unknown, bootEventsWindowMs?: number } | undefined;
-                expect(call?.contextPolicy).toBe(deps.contextPolicy);
+                expect(call?.contextPolicy).toBe(deps.conversation.contextPolicy);
                 expect(call?.bootEventsWindowMs).toBe(12_345);
             });
 
@@ -2024,11 +2039,10 @@ describe('createDiscordBot', () => {
                 const setup = spyOn(perchSetupModule, 'setupPerchDriverAndScheduler');
                 spies.push(setup);
                 const bot = createDiscordBot({
-                    ...conductorDeps({ perchConductor, perchLedgerStore: ledger, perchJournal: journal }),
+                    ...conductorDeps({ perch: { conductor: perchConductor, ledgerStore: ledger, journal, timeHeader: () => 'test time' } }),
                     client, clock, producerDrain,
                     config:            mockConfig,
                     perchConfig:       minimalPerchConfig,
-                    perchTimeHeader:   () => 'test time',
                     discordCapability: capability,
                     channelRegistry:   { ...mockChannelRegistry, wellKnownChannelId: () => 'channel' } as unknown as ChannelRegistryManager,
                 });
@@ -2082,7 +2096,7 @@ describe('createDiscordBot', () => {
                     callOrder.push('perch.shutdown');
                 });
                 const perchConductor = makeFakeConductor({ shutdown: perchShutdown });
-                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
+                const deps = conductorDeps({ perch: { conductor: perchConductor } });
 
                 const bot = createDiscordBot({
                     config:          mockConfig,
@@ -2119,11 +2133,7 @@ describe('createDiscordBot', () => {
                         spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({ driver, scheduler })
                     );
                     stubCoordinator();
-                    const deps = conductorDeps({
-                        perchConductor:   makeFakeConductor(),
-                        perchLedgerStore: makeFakeLedgerStore('perch-sess-1'),
-                        perchJournal:     { append: mock(() => undefined), readSince: mock(() => []) },
-                    });
+                    const deps = conductorDeps({ perch: {} });
                     const bot = createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...deps });
                     await triggerReady(client);
 
@@ -2140,7 +2150,7 @@ describe('createDiscordBot', () => {
                     expect(settled).toBe(false);
                     if(phase === 'driver') {
                         // The slot can only settle when the conductor releases its active turn.
-                        expect(deps.perchConductor!.shutdown).toHaveBeenCalledTimes(1);
+                        expect(deps.perch!.conductor.shutdown).toHaveBeenCalledTimes(1);
                     }
                     completion.resolve();
                     await stopping;
@@ -2162,19 +2172,16 @@ describe('createDiscordBot', () => {
                 const createWakeTurnDeliverySpy = spyOn(wakeDeliveryModule, 'createWakeTurnDelivery').mockReturnValue(sentinelDelivery);
                 spies.push(createWakeTurnDeliverySpy);
                 const setWakeTurnDelivery = mock(() => undefined);
-                const deps = conductorDeps({ conversationConductor });
+                const deps = conductorDeps({ conversation: { conductor: conversationConductor, setWakeTurnDelivery } });
 
-                createDiscordBot({
-                    config:          mockConfig,
-                    client, channelRegistry: mockChannelRegistry, setWakeTurnDelivery, ...deps,
-                });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...deps });
                 await triggerReady(client);
 
                 expect(createWakeTurnDeliverySpy).toHaveBeenCalledWith(expect.objectContaining({ conductor: conversationConductor }));
                 expect(setWakeTurnDelivery).toHaveBeenCalledWith(sentinelDelivery);
             });
 
-            test('calls setPerchWakeTurnDelivery with a SEPARATE createWakeTurnDelivery instance bound to the perch conductor', async () => {
+            test('calls setWakeTurnDelivery of the perch session with a SEPARATE createWakeTurnDelivery instance bound to the perch conductor', async () => {
                 const client = makeMockClientForConductor();
 
                 stubCoordinator();
@@ -2190,12 +2197,10 @@ describe('createDiscordBot', () => {
                     .mockReturnValueOnce(perchSentinel);
                 spies.push(createWakeTurnDeliverySpy);
                 const setPerchWakeTurnDelivery = mock(() => undefined);
-                const deps = conductorDeps({
-                    perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) },
-                });
+                const deps = conductorDeps({ perch: { conductor: perchConductor, setWakeTurnDelivery: setPerchWakeTurnDelivery } });
 
                 createDiscordBot({
-                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 }, setPerchWakeTurnDelivery, ...deps,
+                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 }, ...deps,
                 });
                 await triggerReady(client);
 
@@ -2203,24 +2208,20 @@ describe('createDiscordBot', () => {
                 expect(setPerchWakeTurnDelivery).toHaveBeenCalledWith(perchSentinel);
             });
 
-            test('never builds or attaches a perch wake-turn delivery when perchConductor is absent', async () => {
+            test('builds the wake-turn delivery of the conversation alone when there is no perch session', async () => {
                 const client = makeMockClientForConductor();
 
                 stubCoordinator();
 
                 const createWakeTurnDeliverySpy = spyOn(wakeDeliveryModule, 'createWakeTurnDelivery').mockReturnValue(mock(async () => undefined));
                 spies.push(createWakeTurnDeliverySpy);
-                const setPerchWakeTurnDelivery = mock(() => undefined);
                 const deps = conductorDeps();
 
-                createDiscordBot({
-                    config:          mockConfig,
-                    client, channelRegistry: mockChannelRegistry, setPerchWakeTurnDelivery, ...deps,
-                });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...deps });
                 await triggerReady(client);
 
-                expect(setPerchWakeTurnDelivery).not.toHaveBeenCalled();
                 expect(createWakeTurnDeliverySpy).toHaveBeenCalledTimes(1);
+                expect(createWakeTurnDeliverySpy).toHaveBeenCalledWith(expect.objectContaining({ conductor: deps.conversation.conductor }));
             });
         });
     });
@@ -2246,7 +2247,7 @@ describe('createDiscordBot', () => {
             const setWakeTurnDelivery = mock(() => {
                 order.push('setWakeTurnDelivery');
             });
-            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps(), setWakeTurnDelivery });
+            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ conversation: { setWakeTurnDelivery } }) });
             void bot.ready.then(() => {
                 order.push('ready');
                 return undefined;
@@ -2268,7 +2269,7 @@ describe('createDiscordBot', () => {
             spies.push(createShutdownSpy, exitSpy);
             const conversationConductor = makeFakeConductor();
             const perchConductor = makeFakeConductor();
-            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ conversationConductor, perchConductor, perchLedgerStore: makeFakeLedgerStore('perch') }) });
+            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ conversation: { conductor: conversationConductor }, perch: { conductor: perchConductor } }) });
 
             await fireReady(client, bot);
             await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
@@ -2286,16 +2287,6 @@ describe('createDiscordBot', () => {
             const attaching = bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
             await expect(attaching).rejects.toBeInstanceOf(InvariantViolationError);
             await expect(attaching).rejects.toThrow('Invariant violated in bot.attachSessions: called before the Discord client signalled readiness (bot.ready)');
-        });
-
-        test.each(['conversationConductor', 'ledgerStore', 'contextPolicy'] as const)('attachSessions with the conversation open but no %s throws an InvariantViolationError', async (missing) => {
-            const client = makeMockClientForConductor();
-            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ [missing]: undefined }) });
-            await fireReady(client, bot);
-
-            const attaching = bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
-            await expect(attaching).rejects.toBeInstanceOf(InvariantViolationError);
-            await expect(attaching).rejects.toThrow('Invariant violated in bot.attachSessions: the conversation session opened, but the bot was built without its conductor, ledger store or context policy');
         });
 
         test('before ready, the admin review channel is muted, and then the channel registry and the message processing start; attachSessions runs the post-open steps in order: presence, task board, perch, coordinator, cleanup', async () => {
@@ -2332,7 +2323,7 @@ describe('createDiscordBot', () => {
                 identityContext:      async () => 'Test identity',
                 adminReviewChannelId: createChannelId('333444555666777888'),
                 perchConfig:          { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
-                ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
+                ...conductorDeps({ perch: {} }),
             });
             await fireReady(client, bot);
             expect(order).toEqual(['mute', 'registry', 'messageProcessing']);
@@ -2353,7 +2344,7 @@ describe('createDiscordBot', () => {
                 spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockReturnValue(coordinator)
             );
             const bot = buildBot({
-                config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch') }),
+                config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perch: { conductor: perchConductor } }),
             });
             await fireReady(client, bot);
             const params = processing.mock.calls[0][0];
@@ -2365,19 +2356,6 @@ describe('createDiscordBot', () => {
             expect(params.coordinator).toBe(coordinator);
             expect(params.perch?.conductor).toBe(perchConductor);
             expect(processing).toHaveBeenCalledTimes(1);
-        });
-
-        test('a bot without a conversation conductor takes no messages', async () => {
-            const client = makeMockClientForConductor();
-            const gateSpy = spyOn(ingressGateModule, 'createIngressGate');
-            const processing = spyOn(eventHandlerSetupModule, 'setupMessageProcessing');
-            spies.push(gateSpy, processing);
-            const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry });
-
-            await fireReady(client, bot);
-
-            expect(gateSpy).not.toHaveBeenCalled();
-            expect(processing).not.toHaveBeenCalled();
         });
 
         test('a failed conversation outcome wires no coordinator, and the ingress gate stays closed', async () => {
@@ -2404,7 +2382,7 @@ describe('createDiscordBot', () => {
                 client,
                 channelRegistry: mockChannelRegistry,
                 perchConfig:     { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
-                ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
+                ...conductorDeps({ perch: {} }),
             });
             await fireReady(client, bot);
 
@@ -2450,10 +2428,10 @@ describe('createDiscordBot', () => {
             const approval = deferredPromise<void>();
             const handleButton = mock(() => approval.promise);
             const options = {
-                ...conductorDeps(),
-                conversationConductor, ledgerStore, journal, perchConductor,
-                perchLedgerStore:       makeFakeLedgerStore('perch'),
-                perchJournal:           new FakeJournal(),
+                ...conductorDeps({
+                    conversation: { conductor: conversationConductor, ledgerStore, journal },
+                    perch:        { conductor: perchConductor, journal: new FakeJournal() },
+                }),
                 config:                 mockConfig,
                 adminDiscordUserId:     ADMIN_USER.id,
                 client,
@@ -2540,7 +2518,7 @@ describe('createDiscordBot', () => {
             const producerDrain = createProducerJoin(closeSends, 120_000, clock, mockLogger);
             const conversationConductor = makeFakeConductor();
             const client = makeMockClientForConductor();
-            const options = { ...conductorDeps(), conversationConductor, clock, producerDrain, config: mockConfig, client, channelRegistry: mockChannelRegistry };
+            const options = { ...conductorDeps({ conversation: { conductor: conversationConductor } }), clock, producerDrain, config: mockConfig, client, channelRegistry: mockChannelRegistry };
             const bot = buildBot(options);
             const supervisor = supervisorFor(bot, options);
             const startup = createStartupChain(signal => startSessions({ host: bot, supervisor, logger: mockLogger, signal }));

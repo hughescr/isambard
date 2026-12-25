@@ -2543,6 +2543,23 @@ describe('ambient-line wiring on the conductors', () => {
         expect(ambience.timeHeaderFor).toHaveBeenCalledWith('perch');
     });
 
+    it('returns each session with the journal that it writes to and the time header of its role', async () => {
+        const { params: conversationParams } = build();
+        const { params: perchParams } = buildPerch();
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        const { ambience, provider } = fakeAmbience();
+
+        const conversation = await createConversationConductor({ ...conversationParams, ambience });
+        const perch = await createPerchConductor({ ...perchParams, ambience });
+        const withoutAmbience = await createConversationConductor(conversationParams);
+
+        expect(conversation.journal).toBe(conversationParams.journal);
+        expect(perch.journal).toBe(perchParams.journal);
+        expect(conversation.timeHeader).toBe(provider as TimeHeaderProvider);
+        expect(perch.timeHeader).toBe(provider as TimeHeaderProvider);
+        expect(withoutAmbience.timeHeader).toBe(formatTimeHeader);
+    });
+
     /** Opens the conductor fresh and returns the boot bundle its `[BOOT]` handshake carried (#98). */
     async function bootBundleText(conductor: { open: () => Promise<unknown> }, instances: FakeQuery[]): Promise<string> {
         const openPromise = conductor.open();

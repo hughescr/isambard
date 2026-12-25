@@ -2,10 +2,7 @@ import type { Logger } from '@hughescr/logger';
 import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
 import { sendEnvelopeResponse } from '../response-sender';
-import type { Conductor, DeliverableEnvelope, SendOutcome, TurnResult } from '@/agent';
-
-/** A settled turn's delivery callback — see `Conductor.setWakeTurnDelivery`/`NotificationBridge.attachReplyDelivery`. Takes a {@link DeliverableEnvelope} because the perch conductor hands it a wake relabelled as `perch`. */
-export type WakeTurnDelivery = (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>;
+import type { Conductor, DeliverableEnvelope, SendOutcome, TurnResult, WakeTurnDelivery } from '@/agent';
 
 /** First line of `text`, for the default `task` fallback prefix's summary excerpt. */
 function firstLine(text: string): string {
@@ -33,7 +30,7 @@ export interface CreateWakeTurnDeliveryParams {
 }
 
 /**
- * Builds the delivery callback wired to `Conductor.setWakeTurnDelivery` and
+ * Builds the delivery callback wired to `setWakeTurnDelivery` of a session and
  * `NotificationBridge.attachReplyDelivery`. See the module doc for the three routing cases.
  * @param params See {@link CreateWakeTurnDeliveryParams}.
  * @returns A {@link WakeTurnDelivery}.

@@ -9,7 +9,7 @@ import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockLogger } from '../../../../setup';
-import { systemClock, type Conductor } from '@/agent';
+import { createContextPolicy, formatTimeHeader, systemClock, type Conductor } from '@/agent';
 import { createBootRecoveryRuntime } from '@/app/runtime';
 import type { DiscordCapability } from '@/integrations/discord/capability';
 import type { ChannelRegistryManager, ResponseRouter } from '@/integrations/discord/channel-registry';
@@ -1128,12 +1128,14 @@ describe('messages found again after a restart', () => {
             });
             const recovery = createBootRecoveryRuntime({ readSince: () => [] }, systemClock, logger, { at: new Date(), lostTasks: [] });
             await runConductorInboxInit({
-                inboxManager:          inbox,
-                readyClient:           fakeClient(),
-                perchConfig:           undefined,
-                ingressGate:           gate,
-                conversationConductor: { submit, appendWithoutTurn: () => undefined } as unknown as Conductor,
-                recoveryRuntime:       {
+                inboxManager:    inbox,
+                readyClient:     fakeClient(),
+                perchConfig:     undefined,
+                ingressGate:     gate,
+                conductor:       { submit, appendWithoutTurn: () => undefined } as unknown as Conductor,
+                contextPolicy:   createContextPolicy({ contextBuilder: { loadRecentEventsSince: async () => [], loadStateTopSet: async () => [], loadCalendarAgenda: async () => ({ events: [], failed: [], unread: [] }) }, now: () => 0 }),
+                timeHeader:      formatTimeHeader,
+                recoveryRuntime: {
                     ...recovery,
                     loadRecovery: async () => {
                         await arrive(afterLoad);

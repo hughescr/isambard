@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from '
 import type { Client } from 'discord.js';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import '../setup'; // the shared test mocks are applied via side effects
-import type {  Conductor, ContextPolicy, LedgerStore } from '@/agent';
+import type { Conductor, ContextPolicy, LedgerStore, SessionJournal } from '@/agent';
 import * as agentIndexModule from '@/agent';
 import * as contextBuilder from '@/agent/context-builder';
 import type { ContextBuilder } from '@/agent/context-builder';
@@ -49,6 +49,16 @@ function pendingSessionHost() {
         attachSessions:  mock(async () => undefined),
         stopIngress:     mock(() => undefined),
         recoveryAdapter: { recover: mock(async () => undefined) },
+    };
+}
+
+/** The parts of a fake session besides its conductor, over the `journal` that the session was created with. */
+function fakeSessionParts({ journal }: { journal: SessionJournal }) {
+    return {
+        journal,
+        ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
+        timeHeader:          () => 'the time',
+        setWakeTurnDelivery: mock(() => undefined),
     };
 }
 
@@ -377,12 +387,12 @@ describe('Bot Lifecycle Integration', () => {
                 // @ts-expect-error - Mocking constructor
                 spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
             );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
+            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockImplementation(async deps => ({
+                ...fakeSessionParts(deps), conductor: fakeConductor('conv-sess'), contextPolicy: {} as ContextPolicy,
+            }));
+            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockImplementation(async deps => ({
+                ...fakeSessionParts(deps), conductor: fakeConductor('perch-sess'), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+            }));
             const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
             const createSessionSupervisorSpy = spyOn(runtimeModule, 'createSessionSupervisor');
             spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy, createSessionSupervisorSpy);

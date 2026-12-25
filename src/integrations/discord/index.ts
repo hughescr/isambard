@@ -76,7 +76,6 @@ export {
 export {
     channelListProvider,
     resolveNames,
-    toEnvelopeInput,
     type ResolvedDiscordNames
 } from './setup/discord-envelope-provider';
 

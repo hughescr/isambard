@@ -1,6 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { formatBytes, addAttachmentInfoToContexts } from '@/integrations/discord/attachments/formatting';
-import { type DiscordMessageContext, createGuildId, createChannelId, createUserId  } from '@/integrations/discord/types';
+import { formatBytes, withAttachmentNotes } from '@/integrations/discord/attachments/formatting';
 
 describe('formatBytes', () => {
     test('returns "0B" for zero bytes', () => {
@@ -62,94 +61,12 @@ describe('formatBytes', () => {
     });
 });
 
-describe('addAttachmentInfoToContexts', () => {
-    const createContext = (content: string, messageId = 'msg1'): DiscordMessageContext => ({
-        guildId:   createGuildId('111222333444555666'),
-        channelId: createChannelId('channel1'),
-        userId:    createUserId('user1'),
-        messageId,
-        content,
-        timestamp: new Date().toISOString(),
-        botUserId: createUserId('bot1'),
-    });
-
-    test('returns original contexts when no content additions', () => {
-        const contexts = [createContext('Hello')];
-        const result = addAttachmentInfoToContexts(contexts, []);
-
-        expect(result).toBe(contexts); // Same reference
-        expect(result[0].content).toBe('Hello');
-    });
-
-    test('adds content additions only to first context', () => {
-        const contexts = [
-            createContext('First message', 'msg1'),
-            createContext('Second message', 'msg2'),
-        ];
-        const additions = ['[File: doc.pdf]'];
-
-        const result = addAttachmentInfoToContexts(contexts, additions);
-
-        expect(result[0].content).toBe('First message\n\n[File: doc.pdf]');
-        expect(result[1].content).toBe('Second message');
-    });
-
-    test('joins multiple additions with newlines', () => {
-        const contexts = [createContext('Content')];
-        const additions = ['[File: a.pdf]', '[File: b.txt]'];
-
-        const result = addAttachmentInfoToContexts(contexts, additions);
-
-        expect(result[0].content).toBe('Content\n\n[File: a.pdf]\n[File: b.txt]');
-    });
-
-    test('preserves all other context properties', () => {
-        const original = createContext('Test');
-        original.attachments = [{ url: 'https://test', filename: 'test.jpg', contentType: 'image/jpeg', size: 100 }];
-
-        const result = addAttachmentInfoToContexts([original], ['[File: x.pdf]']);
-
-        expect(result[0].guildId).toBe(original.guildId);
-        expect(result[0].channelId).toBe(original.channelId);
-        expect(result[0].userId).toBe(original.userId);
-        expect(result[0].attachments).toBe(original.attachments);
-    });
-
-    test('handles single context with additions', () => {
-        const contexts = [createContext('Only one')];
-        const additions = ['[Attached]'];
-
-        const result = addAttachmentInfoToContexts(contexts, additions);
-
-        expect(result).toHaveLength(1);
-        expect(result[0].content).toContain('Only one');
-        expect(result[0].content).toContain('[Attached]');
-    });
-
-    test('returns new array (not mutating original)', () => {
-        const contexts = [createContext('A'), createContext('B')];
-        const additions = ['[File]'];
-
-        const result = addAttachmentInfoToContexts(contexts, additions);
-
-        expect(result).not.toBe(contexts);
-        expect(contexts[0].content).toBe('A'); // Original unchanged
-    });
-
-    // Kill equality/conditional mutants
-    test('idx === 0 check is precise', () => {
-        const contexts = [
-            createContext('First'),
-            createContext('Second'),
-            createContext('Third'),
-        ];
-        const additions = ['[Added]'];
-
-        const result = addAttachmentInfoToContexts(contexts, additions);
-
-        // Only first is modified
-        expect(result[0].content).toContain('[Added]');
-        expect(result[1].content).not.toContain('[Added]');
-        expect(result[2].content).not.toContain('[Added]');
+describe('withAttachmentNotes', () => {
+    test.each([
+        ['no note', [], ' Hello \n'],
+        ['one note', ['[File: a.pdf]'], ' Hello \n\n\n[File: a.pdf]'],
+        ['two notes', ['[File: a.pdf]', '[File: b.txt]'], ' Hello \n\n\n[File: a.pdf]\n[File: b.txt]'],
+    ])('returns the text as it is, followed by %s', (_what, notes, expected) => {
+        expect(withAttachmentNotes(' Hello \n', notes)).toBe(expected);
     });
 });
