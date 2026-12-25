@@ -94,7 +94,6 @@ export async function processAttachments(contexts: DiscordMessageContext[]): Pro
                 filename:    failure.filename,
                 contentType: failure.contentType,
                 size:        failure.size,
-                error:       failure.error,
                 msg:         `Failed to fetch image: ${failure.filename}`,
             });
             contentAdditions.push(

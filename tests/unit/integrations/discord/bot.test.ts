@@ -1056,7 +1056,7 @@ describe('createDiscordBot', () => {
             await expect(bot.stop()).rejects.toBe(teardownError);
             expect(client.destroy).toHaveBeenCalledTimes(1);
             expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
-                error: destroyError.message,
+                error: destroyError,
                 msg:   expect.stringContaining('Discord client destruction'),
             }));
         });
@@ -1075,7 +1075,7 @@ describe('createDiscordBot', () => {
             });
             await expect(bot.stop()).rejects.toBe(firstError);
             expect(client.destroy).toHaveBeenCalledTimes(1);
-            expect(warn).toHaveBeenCalledWith({ error: 'listener cleanup failed', msg: 'Listener removal failed after an earlier bot shutdown error' });
+            expect(warn).toHaveBeenCalledWith({ error: new Error('listener cleanup failed'), msg: 'Listener removal failed after an earlier bot shutdown error' });
         });
 
         test('reports the phase for every failed shutdown component while preserving the first error', async () => {
@@ -1286,7 +1286,7 @@ describe('createDiscordBot', () => {
             await Promise.resolve();
 
             expect(loggerErrorSpy).toHaveBeenCalledWith(expect.objectContaining({
-                error: 'Discord API unavailable',
+                error: new Error('Discord API unavailable'),
                 msg:   'Channel discovery failed after registry hydration',
             }));
         });
@@ -1460,7 +1460,7 @@ describe('createDiscordBot', () => {
 
             expect(deps.exit).toHaveBeenCalledTimes(1);
             expect(deps.exit).toHaveBeenCalledWith(1);
-            expect(errorLog).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
+            expect(errorLog).toHaveBeenCalledWith({ error: new Error('boom'), msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         });
 
         test('does not wire the coordinator or exit while open() is pending, and exits once it rejects', async () => {
@@ -1691,7 +1691,7 @@ describe('createDiscordBot', () => {
             expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
         });
 
-        test('stop() reports a shutdown failure that is not an Error by its own text, as the error it throws and logs', async () => {
+        test('stop() throws the text of a shutdown failure that is not an Error, and logs what failed', async () => {
             const client = makeMockClientForConductor();
 
             const warn = spyOn(loggerModule.logger, 'warn');
@@ -1912,9 +1912,9 @@ describe('createDiscordBot', () => {
             const coordinatorStoppedCallsBeforeStop = info.mock.calls.filter(([entry]) => (entry as { msg?: string }).msg === 'Coordinator stopped').length;
             await expect(bot.stop()).rejects.toBe(coordinatorFailure);
             expect(info.mock.calls.filter(([entry]) => (entry as { msg?: string }).msg === 'Coordinator stopped')).toHaveLength(coordinatorStoppedCallsBeforeStop);
-            expect(warn).toHaveBeenCalledWith({ error: 'ingress stop failed', msg: 'Ingress gate stop failed after an earlier bot shutdown error' });
-            expect(warn).toHaveBeenCalledWith({ error: 'ingress stop failed', msg: 'Conductor shutdown() failed — continuing with the rest of stop()' });
-            expect(warn).toHaveBeenCalledWith({ error: 'warning logger failed', msg: 'Conductor shutdown warning failed after an earlier bot shutdown error' });
+            expect(warn).toHaveBeenCalledWith({ error: new Error('ingress stop failed'), msg: 'Ingress gate stop failed after an earlier bot shutdown error' });
+            expect(warn).toHaveBeenCalledWith({ error: new Error('ingress stop failed'), msg: 'Conductor shutdown() failed — continuing with the rest of stop()' });
+            expect(warn).toHaveBeenCalledWith({ error: new Error('warning logger failed'), msg: 'Conductor shutdown warning failed after an earlier bot shutdown error' });
         });
 
         test('stop() runs the attached session shutdown', async () => {
@@ -2070,7 +2070,7 @@ describe('createDiscordBot', () => {
 
             expect(submitConductorCatchUpSpy).not.toHaveBeenCalled();
             expect(warnSpy).toHaveBeenCalledWith({
-                error: 'Discord search 500',
+                error: new Error('Discord search 500'),
                 msg:   'Reconnect catch-up trigger failed',
             });
         });
@@ -3097,7 +3097,7 @@ describe('createDiscordBot', () => {
                 await expect(triggerReady(client)).resolves.toBeUndefined();
 
                 expect(setupPerchDriverAndSchedulerSpy).not.toHaveBeenCalled();
-                expect(errorLog).toHaveBeenCalledWith({ error: 'perch boom', msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
+                expect(errorLog).toHaveBeenCalledWith({ error: new Error('perch boom'), msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
             });
 
             test('omitting the perch conductor entirely leaves perch disabled', async () => {
@@ -3741,7 +3741,7 @@ describe('createDiscordBot', () => {
 
             await expect(bot.stop()).resolves.toBeUndefined();
 
-            expect(warn).toHaveBeenCalledWith({ error: 'shutdown boom', msg: 'Conductor shutdown() failed — continuing with the rest of stop()' });
+            expect(warn).toHaveBeenCalledWith({ error: new Error('shutdown boom'), msg: 'Conductor shutdown() failed — continuing with the rest of stop()' });
             expect(client.destroy).toHaveBeenCalledTimes(1);
         });
 
@@ -4806,12 +4806,12 @@ describe('createDiscordBot', () => {
             await bot.stop();
             expect(mockClient.destroy).toHaveBeenCalledTimes(1);
             expect(warnSpy).toHaveBeenCalledWith({
-                error: 'database unreachable',
+                error: new Error('database unreachable'),
                 msg:   'Failed to mute admin review channel — messages there may reach Izzy',
             });
         });
 
-        test('logs a muteChannel failure that is not an Error by its text', async () => {
+        test('logs a muteChannel failure that is not an Error as it is', async () => {
             const warnSpy = spyOn(loggerModule.logger, 'warn');
             spies.push(warnSpy);
             const client = makeMockClientForConductor();
@@ -5403,7 +5403,7 @@ describe('createDiscordBot', () => {
                     expect(reply).toHaveBeenCalledWith({ content: 'An error occurred while processing this interaction.', flags: MessageFlags.Ephemeral });
                 }
             }
-            expect(error).toHaveBeenCalledWith({ error: 'route failed', interactionType: 2, msg: 'Unhandled error in interaction handler' });
+            expect(error).toHaveBeenCalledWith({ error: new Error('route failed'), interactionType: 2, msg: 'Unhandled error in interaction handler' });
         });
 
         test('rate-limit and shard callbacks preserve event names and diagnostic context', () => {

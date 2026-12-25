@@ -33,4 +33,5 @@ export {
     type RegisterSignalHandlersParams,
     type CreateDiscordRecoveryHandlerParams
 } from './lifecycle';
+export { logOnlyOwnErrorTexts } from './own-errors';
 export { createStartupChain, type StartupChain } from './startup-chain';

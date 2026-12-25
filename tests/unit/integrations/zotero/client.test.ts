@@ -18,7 +18,8 @@ import {
     ZoteroError,
     ZoteroFileError,
     ZoteroQuotaError,
-    ZoteroServerError
+    ZoteroServerError,
+    withReaderText
 } from '@/errors';
 import { ZOTERO_KEY_PATTERN, ZoteroClient, newZoteroKey } from '@/integrations/zotero/client';
 import type { ZoteroItemData } from '@/integrations/zotero/types';
@@ -932,7 +933,7 @@ describe('ZoteroClient read-modify-write', () => {
             { key: 'EFGH6789', apply: retitle('x') },
         ]);
 
-        expect(outcomes[0]).toEqual({ key: 'ABCD2345', status: 'failed', code: 412, message: expect.stringContaining('changed since it was read; re-reading it failed: Zotero refused access') as unknown as string });
+        expect(outcomes[0]).toEqual({ key: 'ABCD2345', status: 'failed', code: 412, message: expect.stringMatching(/changed since it was read; re-reading it failed: Zotero refused access .* no$/u) as unknown as string });
         expect(outcomes[1]).toEqual({ key: 'EFGH6789', status: 'updated', version: 8, data: { key: 'EFGH6789', version: 8, itemType: 'book' } });
     });
 
@@ -1359,6 +1360,7 @@ describe('ZoteroClient.cleanupPlaceholders', () => {
     test.each([
         // eslint-disable-next-line unicorn/error-message -- the empty message is the input under test
         ['an Error with an empty message', new Error(''), ''],
+        ['an Error with a fuller text for the reader', withReaderText(new Error('own words'), 'the full text'), 'the full text'],
         ['a string', 'boom', 'boom'],
         ['undefined', undefined, 'undefined'],
         ['a symbol', Symbol('s'), 'Symbol(s)'],

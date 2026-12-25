@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:te
 import path from 'node:path';
 import { run, type RebuildVectorsDeps } from '../../../scripts/rebuild-vectors-core';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
-import { DatabaseOpenRefusedError, InvariantViolationError } from '@/errors';
+import { DatabaseOpenRefusedError, InvariantViolationError, readerText } from '@/errors';
 import { ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage';
 
 const DB_FILE = '/data/isambard.sqlite';
@@ -169,7 +169,7 @@ describe('rebuild-vectors run', () => {
         });
 
         it('prints the refusal when the database cannot be opened, exits 1 and has nothing to close', () => {
-            const refusal = new DatabaseOpenRefusedError(DB_FILE, 'missing-file', 'the file does not exist');
+            const refusal = new DatabaseOpenRefusedError(DB_FILE, 'quick-check-failed', 'PRAGMA quick_check failed', new Error('disk image is malformed'));
             deps = {
                 ...deps,
                 openExistingDatabase: () => {
@@ -179,7 +179,7 @@ describe('rebuild-vectors run', () => {
 
             expect(run([DB_FILE], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([`Opening the SQLite database ${DB_FILE}`, refusal.message]);
+            expect(lines).toStrictEqual([`Opening the SQLite database ${DB_FILE}`, readerText(refusal)]);
             expect(calls).toStrictEqual(['select']);
         });
 
@@ -213,7 +213,7 @@ describe('rebuild-vectors run', () => {
 
             expect(run([DB_FILE], deps)).toBe(1);
 
-            expect(lines.at(-1)).toStartWith('Unexpected error: TransactionRollbackFailedError: ');
+            expect(lines.at(-1)).toStartWith('Unexpected error: TransactionRollbackFailedError: A write transaction failed (InvariantViolationError: ');
             expect(lines.at(-1)).toEndWith('. Rolling the drop back failed too, so the state of the vector tables is unknown: run bun --no-env-file tools/storage-check.ts on this file before starting Izzy.');
             expect(calls.at(-1)).toBe('close');
             jest.restoreAllMocks();

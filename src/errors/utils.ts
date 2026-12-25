@@ -6,6 +6,7 @@
 
 import { IsambardError } from './base';
 import { ErrorCode } from './codes';
+import { withReaderText } from './reader-text';
 
 /**
  * Why a path was refused. The last six come from `utils/contained-fs.ts` (#157): a hard-linked
@@ -33,17 +34,29 @@ export class PathSecurityError extends IsambardError {
  * ffmpeg spectrogram generation, video download, and subtitle extraction.
  */
 export class MediaProcessingError extends IsambardError {
-    declare public readonly context: { operation: string, detail?: string };
+    declare public readonly context: { operation: string };
+    readonly #detail:                string | undefined;
 
+    /**
+     * @param message - Isambard's own words, which the log shows
+     * @param operation - The program or step that failed
+     * @param detail - What the program printed or the library said. The text for the reader has it after the message; the log does not get it.
+     * @param cause - The caught error, if any
+     */
     constructor(message: string, operation: string, detail?: string, cause?: unknown) {
-        super(
-            message,
-            ErrorCode.MEDIA_PROCESSING_ERROR,
-            { operation, ...(detail === undefined ? {} : { detail }) }
-        );
+        super(message, ErrorCode.MEDIA_PROCESSING_ERROR, { operation });
         this.name = 'MediaProcessingError';
+        this.#detail = detail;
+        if(detail !== undefined) {
+            withReaderText(this, `${message}: ${detail}`);
+        }
         if(cause !== undefined) {
             this.cause = cause;
         }
+    }
+
+    /** What the program printed or the library said. Never log it. */
+    get detail(): string | undefined {
+        return this.#detail;
     }
 }

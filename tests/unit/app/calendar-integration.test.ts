@@ -85,7 +85,7 @@ describe('createCalendarIntegration', () => {
             flags:   MessageFlags.Ephemeral,
         }]]);
         expect(mockLogger.error.mock.calls).toEqual([[{
-            error: { code: 'SQLITE_BUSY', message: 'RangeError: database is locked' },
+            error: failure,
             msg:   'Calendars are off: a database error stopped the check of the stored calendar passwords. See "The database encryption key" in docs/storage-operations.md',
         }]]);
         expect(sendEvent).not.toHaveBeenCalled();

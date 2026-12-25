@@ -33,7 +33,7 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.354",
     "@atproto/api": "^0.34.2",
     "@discordjs/builders": "^1.15.0",
-    "@hughescr/logger": "^2.10.1",
+    "@hughescr/logger": "^2.11.1",
     "@sapphire/snowflake": "^4.0.1",
     "discord-api-types": "^0.38.64",
     "discord.js": "^14.28.1",

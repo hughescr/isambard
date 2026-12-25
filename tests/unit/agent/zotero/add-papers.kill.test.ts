@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import pLimit from 'p-limit';
 import { addPapers, type AddPapersDeps, type PaperInput } from '../../../../src/agent/zotero/add-papers';
 import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
-import { ZoteroMetadataError, ZoteroUrlFetchError } from '../../../../src/errors';
+import { withReaderText, ZoteroMetadataError, ZoteroUrlFetchError } from '../../../../src/errors';
 import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
 import preprintTemplate from '../../../fixtures/zotero/template-preprint.json';
@@ -73,7 +73,7 @@ function setup(options: {
     const answer = (table: Record<string, UrlFetchResult | Error> | undefined, url: string): UrlFetchResult => {
         const result = table?.[url];
         if(result === undefined) {
-            throw new ZoteroUrlFetchError(`Fetching ${url} failed: HTTP 404`, { url, reason: 'HTTP 404', status: 404 });
+            throw withReaderText(new ZoteroUrlFetchError('Fetching a URL failed: HTTP 404', { host: undefined, reason: 'HTTP 404', status: 404 }), `Fetching ${url} failed: HTTP 404`);
         }
         if(result instanceof Error) {
             throw result;

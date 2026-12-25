@@ -1,6 +1,6 @@
 import { AtpAgent, RichText, type AppBskyFeedDefs, type AppBskyActorDefs, type AppBskyFeedPost, AppBskyEmbedRecord, AppBskyEmbedImages, AppBskyEmbedVideo, AppBskyEmbedExternal, AppBskyEmbedRecordWithMedia, type AppBskyRichtextFacet, ChatBskyConvoDefs, type ChatBskyActorDefs, XRPCError } from '@atproto/api';
 import { logger } from '@hughescr/logger';
-import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError, InvariantViolationError } from '@/errors';
+import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError, InvariantViolationError, withCause } from '@/errors';
 import { createBskyClassifier } from '@/integrations/bsky/classifier';
 import { type BskyEmbeddedRecord, type BskyPostEmbed, type BskyFacet, type BskyFacetFeature } from '@/integrations/bsky/embeds';
 import { type BskyAuthor, type BskyPost, type BskyFeedItem, type BskyNotification, type BskyViewerState, type BskyConversationMember, type BskyDirectMessage, type BskyConversation, type BskyStrongRef, type BskyReplyInput, createAtUri, createCid } from '@/integrations/bsky/types';
@@ -922,25 +922,16 @@ export class BlueskyClient {
                 if(notifyHealthRegistry) {
                     this.healthRegistry?.sendEvent('bsky', { type: 'CONNECTION_LOST', error: err.message });
                 }
-                return new BskyAuthError(message, { originalMessage: err.message, error: err.error });
+                return withCause(new BskyAuthError(message), err);
             }
             if(status === HTTP_STATUS.RATE_LIMITED) {
-                return new BskyRateLimitError(message, {
-                    originalMessage: err.message,
-                    error:           err.error,
-                    ...rateLimitTiming(err.headers),
-                });
+                return withCause(new BskyRateLimitError(message, rateLimitTiming(err.headers)), err);
             }
-            return new BskyError(message, undefined, { originalMessage: err.message, error: err.error, status });
-        }
-
-        if(err instanceof Error) {
-            logger.error({ err }, message);
-            return new BskyError(message, undefined, { originalMessage: err.message });
+            return withCause(new BskyError(message, undefined, { status }), err);
         }
 
         logger.error({ err }, message);
-        return new BskyError(message);
+        return withCause(new BskyError(message), err);
     }
 
     // ---------------------------------------------------------------------------

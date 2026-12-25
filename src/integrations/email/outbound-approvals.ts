@@ -6,7 +6,7 @@ import { markDraftReviewState } from './draft-review-state';
 import type { WildDuckClient, WildDuckMessage } from './wildduck-client';
 import type { ActivityLogger, NotifyFn } from '@/agent';
 import { EmailFolder } from '@/config';
-import { EmailProcessingError } from '@/errors';
+import { EmailProcessingError, readerText } from '@/errors';
 import { raceDeadline, type ApprovalCardRef, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter } from '@/services';
 
 /** Which admin control approved the send; only the activity-log failure text differs. */
@@ -62,11 +62,6 @@ type DecisionState
 
 function refusal<R extends EmailDecisionRefusalReason>(reason: R, detail: string): EmailDecisionRefusal<R> {
     return { status: 'refused', reason, detail };
-}
-
-function errorText(err: unknown): string {
-    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
-    return err instanceof Error ? err.message : String(err);
 }
 
 const DECIDED = 'The draft was already approved or rejected';
@@ -125,7 +120,7 @@ export class EmailOutboundApprovals {
                     await this.deps.wildDuckClient.updateMessageMetadata(EmailFolder.Drafts, uid, mergeDraftMeta(draft.metaData, { approval: { actionId, at: now } }));
                 } catch (err: unknown) {
                     logger.warn({ err, uid, msg: 'Could not mark the draft approved — nothing was approved' });
-                    return refusal('unreadable', `Couldn't mark the draft approved (${errorText(err)})`);
+                    return refusal('unreadable', `Couldn't mark the draft approved (${readerText(err)})`);
                 }
             }
 
@@ -142,7 +137,7 @@ export class EmailOutboundApprovals {
                 });
             } catch (err: unknown) {
                 logger.error({ err, uid, actionId, msg: 'Could not record the approved send — the draft keeps its approval marker for a retry' });
-                return refusal('unrecorded', `Couldn't record the approval (${errorText(err)}) — nothing will be sent until it is; try again.`);
+                return refusal('unrecorded', `Couldn't record the approval (${readerText(err)}) — nothing will be sent until it is; try again.`);
             }
             if(!recorded) {
                 return refusal('decided', DECIDED); // The row appeared after decisionState read none.
@@ -323,7 +318,7 @@ export class EmailOutboundApprovals {
             draft = await this.readBounded(uid);
         } catch (err: unknown) {
             logger.warn({ err, uid, msg: 'Could not read the draft for an admin decision' });
-            return refusal('unreadable', `Couldn't read the draft from WildDuck (${errorText(err)})`);
+            return refusal('unreadable', `Couldn't read the draft from WildDuck (${readerText(err)})`);
         }
         if(draft === undefined) {
             logger.warn({ uid, msg: `Could not read the draft for an admin decision: ${NO_ANSWER}` });
@@ -354,7 +349,7 @@ export class EmailOutboundApprovals {
                 : { status: 'ok', kind: 'approved' };
         } catch (err: unknown) {
             logger.warn({ err, uid, actionId, msg: 'Could not read the approved action for an admin decision' });
-            return refusal('unreadable', `Couldn't check the approval record (${errorText(err)})`);
+            return refusal('unreadable', `Couldn't check the approval record (${readerText(err)})`);
         }
     }
 }

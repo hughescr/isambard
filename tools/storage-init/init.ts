@@ -1,6 +1,7 @@
 /** Explicitly initializes new SQLite storage; the application itself never creates a missing database. */
 import type { Database } from 'bun:sqlite';
 import path from 'node:path';
+import { readerString } from '@/errors';
 import { MEMORY_DATABASE_PATH } from '@/storage';
 
 class UsageError extends Error {
@@ -80,7 +81,7 @@ export function run(argv: readonly string[], deps: StorageInitDeps): number {
             deps.log(occupiedMessage(file));
             return EXIT_FAILED;
         }
-        deps.log(`Storage initialization failed: ${String(error)}`);
+        deps.log(`Storage initialization failed: ${readerString(error)}`);
         return EXIT_FAILED;
     }
     deps.log(`Initialized SQLite storage at ${file}`);

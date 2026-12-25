@@ -6,7 +6,7 @@ import type { MemoryToolBackend, RestoredRevision } from '../../../src/storage/m
 import type { MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { callSdkTool, getTool, registeredTools } from '../../helpers/sdk-mcp-client';
-import { ItemNotFoundError } from '@/errors';
+import { ItemNotFoundError, withReaderText } from '@/errors';
 import { createMemoryPath, type MemoryRevision, type RevisionSummary } from '@/storage';
 
 const now = new Date('2026-03-18T12:00:00.999Z');
@@ -179,7 +179,7 @@ describe('revision history MCP tools', () => {
 
         test('returns a failure from the port as an error result', async () => {
             ports.listRevisions.mockImplementation(() => {
-                throw new Error('database is locked');
+                throw withReaderText(new Error('own words'), 'database is locked');
             });
             expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions: database is locked'));
 
@@ -251,7 +251,7 @@ describe('revision history MCP tools', () => {
 
         test('returns a failure from the port as an error result', async () => {
             ports.getRevision.mockImplementation(() => {
-                throw new Error('database is locked');
+                throw withReaderText(new Error('own words'), 'database is locked');
             });
             expect(await tool('viewRevision').handler({ revision: 7 })).toEqual(errorResult('Error viewing revision: database is locked'));
 
@@ -294,7 +294,7 @@ describe('revision history MCP tools', () => {
         });
 
         test('returns any other failure as an error result', async () => {
-            restoreRevision.mockRejectedValue(new Error('database is locked'));
+            restoreRevision.mockRejectedValue(withReaderText(new Error('own words'), 'database is locked'));
             expect(await tool('restoreRevision').handler({ revision: 7 })).toEqual(errorResult('Error restoring revision: database is locked'));
 
             restoreRevision.mockRejectedValue('plain failure');

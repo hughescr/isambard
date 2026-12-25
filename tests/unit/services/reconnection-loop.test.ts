@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, jest, beforeEach, afterEach, type Mock } from 'bun:test';
+import { withReaderText } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { createReconnectionLoop } from '@/services/reconnection-loop';
 import { listRunningReconnectionLoops } from '@/services/running-reconnection-loops';
@@ -140,7 +141,7 @@ describe('createReconnectionLoop', () => {
 
     describe('failed connection', () => {
         test.each([
-            ['Error', new Error('connection refused'), 'connection refused'],
+            ['Error', withReaderText(new Error('own words'), 'connection refused'), 'connection refused'],
             ['string', 'plain string error', 'plain string error'],
             ['object', { toString: () => 'CustomError: oops' }, 'CustomError: oops'],
         ])('records the exact failure and retry date for a rejected %s', async (_name, rejection, error) => {

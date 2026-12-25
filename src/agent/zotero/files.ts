@@ -18,7 +18,7 @@ import path from 'node:path';
 import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
 import type { UrlFetchResult } from './url-fetch';
-import { ZoteroFileError } from '@/errors';
+import { readerText, ZoteroFileError } from '@/errors';
 import { ZOTERO_KEY_PATTERN, type PlaceholderCheck, type ZoteroClient, type ZoteroItem, type ZoteroItemData, type ZoteroWriteResult } from '@/integrations/zotero';
 import { openContainedForRead, sanitizeFilename, writeContainedAtomic } from '@/utils';
 
@@ -56,10 +56,6 @@ export interface StoredPdf {
 function md5Hex(bytes: Uint8Array): string {
     // ast-grep-ignore: security-no-weak-hash-literal -- Zotero's file protocol uses md5 as a content identity; it is not used for security
     return createHash('md5').update(bytes).digest('hex');
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 export function isPdf(bytes: Uint8Array): boolean {
@@ -119,7 +115,7 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
     try {
         created = await client.createItems(attachments);
     } catch (error) {
-        const pdf = `failed: ${errorMessage(error)}`;
+        const pdf = `failed: ${readerText(error)}`;
         return pdfs.map(() => ({ pdf }));
     }
     for(const failure of created.failed) {
@@ -145,7 +141,7 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
             results[success.index] = { pdf: outcome === 'uploaded' ? 'attached' : 'already_stored', attachmentKey: success.key };
         } catch (error) {
             // Stryker disable next-line ArrayMethodSwap: failedUploads is immediately sorted by index below and never read positionally before that, so push vs unshift cannot change the outcome
-            failedUploads.push({ index: success.index, key: success.key, createdVersion: success.version, md5: 'path' in pdf ? pdf.md5 : md5Hex(pdf.bytes), error: errorMessage(error) });
+            failedUploads.push({ index: success.index, key: success.key, createdVersion: success.version, md5: 'path' in pdf ? pdf.md5 : md5Hex(pdf.bytes), error: readerText(error) });
         }
     })));
 
@@ -238,7 +234,7 @@ export async function attachPdfs(deps: ZoteroFileDeps, inputs: AttachPdfInput[])
                 const pdf = await loadPdf(deps, input.source);
                 return { ok: true as const, pdf: await stage(index, pdf) };
             } catch (error) {
-                return { ok: false as const, error: errorMessage(error) };
+                return { ok: false as const, error: readerText(error) };
             }
         })));
 
@@ -395,7 +391,7 @@ export async function downloadAttachments(deps: ZoteroFileDeps, keys: string[]):
         try {
             return { file: await downloadOne(deps, target) };
         } catch (error) {
-            return { skip: { key: target.attachment.key, reason: errorMessage(error) } };
+            return { skip: { key: target.attachment.key, reason: readerText(error) } };
         }
     })));
     const files: DownloadedFile[] = [];

@@ -3,6 +3,7 @@ import type { ServiceHealthRegistry } from './health-registry';
 import type { ServiceLifecycleEvent } from './lifecycle-orchestrator';
 import { markLoopRunning, markLoopStopped } from './running-reconnection-loops';
 import type { ServiceName } from './types';
+import { readerText } from '@/errors';
 import { setupRetryContext, calculateDelay, type RetryDeps, type RetryPolicy } from '@/utils';
 
 interface ReconnectionLoopOptions {
@@ -74,7 +75,7 @@ export function createReconnectionLoop(options: ReconnectionLoopOptions): Reconn
     }
 
     function handleConnectFailure(err: unknown): boolean {
-        const errorMessage = err instanceof Error ? err.message : String(err);
+        const errorMessage = readerText(err);
 
         attemptCount += 1;
         const delayMs = calculateDelay(attemptCount, policy);

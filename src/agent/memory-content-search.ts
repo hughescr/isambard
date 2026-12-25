@@ -3,6 +3,7 @@ import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpRefusal, mcpTextResult, toolFailingWith } from './mcp-helpers';
+import { readerText } from '@/errors';
 import {
     createSearchableNamespace, encodeOne, searchMemoryVectors, SEARCHABLE_NAMESPACE_VALUES,
     type EmbedderLike, type IndexLayer, type KeywordSearchOptions, type MemoryKeywordHit, type MemoryPath, type MemoryVectorHit, type VecDatabase
@@ -113,7 +114,7 @@ async function embedQuery({ vectors, embedder }: ContentSearchDeps, text: string
         return { db: vectors.db, activeModel: vectors.activeModel, query: await encodeOne(embedder, text) };
     } catch (error) {
         logger.warn({ error, msg: 'Query embedding failed; semantic ranking unavailable' });
-        return error instanceof Error ? error.message : String(error);
+        return readerText(error);
     }
 }
 

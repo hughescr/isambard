@@ -121,8 +121,8 @@ export function createProducerJoin(stop: () => readonly Promise<unknown>[], dead
 
     function finish(): Promise<void> {
         const remaining = expiresAt === undefined ? deadlineMs : Math.max(0, expiresAt - clock.now());
-        joining ??= runWithin(() => Promise.allSettled([...stop(), hostWork]), remaining, 'Shutdown deadline reached; abandoning unfinished producers', clock).catch((error: unknown) => {
-            logger.warn({ deadlineMs, msg: errorText(error) });
+        joining ??= runWithin(() => Promise.allSettled([...stop(), hostWork]), remaining, 'the producers did not finish in time', clock).catch((error: unknown) => {
+            logger.warn({ error, deadlineMs, msg: 'Shutdown could not wait for all producers; abandoning them' });
         });
         return joining;
     }
@@ -130,8 +130,9 @@ export function createProducerJoin(stop: () => readonly Promise<unknown>[], dead
     return { begin, finish };
 }
 
-function errorText(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+/** An operation of the application did not finish within its time limit. The message is Isambard's own, so the log shows it. */
+export class DeadlineExceededError extends Error {
+    override readonly name = 'DeadlineExceededError';
 }
 
 /** Bound an operation without leaving a timer behind when it finishes first. */
@@ -139,7 +140,7 @@ async function runWithin(run: () => Promise<unknown>, ms: number, message: strin
     let timer: TimerHandle | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
         timer = clock.setTimer(() => {
-            reject(new Error(message));
+            reject(new DeadlineExceededError(message));
         }, ms);
     });
     try {
@@ -223,7 +224,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         try {
             params.replayNotices?.();
         } catch (err) {
-            logger.error({ error: errorText(err), msg: 'Pending notice replay failed; continuing startup' });
+            logger.error({ error: err, msg: 'Pending notice replay failed; continuing startup' });
         }
     }
 
@@ -236,7 +237,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
             try {
                 await conversation.conductor.open();
             } catch (err) {
-                logger.error({ error: errorText(err), msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
+                logger.error({ error: err, msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
                 exit(1);
                 return { conversation: 'failed', perch: 'absent' };
             }
@@ -254,7 +255,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
                 perchState = 'open';
                 opened.push({ name: 'perch', session: perch });
             } catch (err) {
-                logger.error({ error: errorText(err), msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
+                logger.error({ error: err, msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
                 perchState = 'disabled';
             }
         }

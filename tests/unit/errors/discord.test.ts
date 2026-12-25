@@ -1,4 +1,5 @@
 import { describe, test, expect, spyOn } from 'bun:test';
+import { readerText } from '@/errors';
 import { IsambardError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
 import {
@@ -76,10 +77,10 @@ describe('MessageFetchError', () => {
     test('should have correct properties', () => {
         const error = new MessageFetchError('123', 'timeout');
         expect(error).toBeInstanceOf(DiscordError);
-        expect(error.message).toBe('Failed to fetch messages from channel 123: timeout');
+        expect(error.message).toBe('Failed to fetch messages from channel 123');
+        expect(readerText(error)).toBe('Failed to fetch messages from channel 123: timeout');
         expect(error.code).toBe(ErrorCode.MESSAGE_FETCH_ERROR);
-        expect(error.context.channelId).toBe('123');
-        expect(error.context.reason).toBe('timeout');
+        expect(error.context).toEqual({ channelId: '123' });
         expect(error.name).toBe('MessageFetchError');
     });
 });

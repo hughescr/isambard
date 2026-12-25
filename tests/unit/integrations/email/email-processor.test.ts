@@ -12,6 +12,13 @@ import type { PersonAllowlist } from '@/storage';
 // Test fixture helpers
 // ---------------------------------------------------------------------------
 
+/** The EmailProcessingError with which `processing` fails. */
+async function rejection(processing: Promise<unknown>): Promise<EmailProcessingError> {
+    const error = await processing.catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(EmailProcessingError);
+    return error as EmailProcessingError;
+}
+
 /** Lets promise callbacks that are already due run. */
 async function flush(remaining = 20): Promise<void> {
     await Promise.resolve();
@@ -278,9 +285,9 @@ describe('EmailProcessor', () => {
         });
 
         test.each([
-            ['classification', makeClassifier(new Error('API failed')), 'Classification failed (uid=9): API failed'],
-            ['the move', makeClassifier(makeVerdict('safe')), 'Failed to move email (uid=9, destination=CleanInbox): move failed'],
-        ])('sender on allowlist + auth failed + %s fails → one onAuthFailed with the INBOX uid, before the failure is thrown', async (_label, classifier, message) => {
+            ['classification', makeClassifier(new Error('API failed')), 'Classification failed (uid=9)', { uid: 9 }, 'API failed'],
+            ['the move', makeClassifier(makeVerdict('safe')), 'Failed to move email (uid=9, destination=CleanInbox)', { uid: 9, destination: EmailFolder.CleanInbox }, 'move failed'],
+        ])('sender on allowlist + auth failed + %s fails → one onAuthFailed with the INBOX uid, before the failure is thrown', async (_label, classifier, message, context, cause) => {
             const email = makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } });
             const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
             const moveMessage = mock(async () => {
@@ -292,7 +299,10 @@ describe('EmailProcessor', () => {
                 { onAuthFailed }
             ).processEmail(email);
 
-            await expect(processing).rejects.toMatchObject({ message, context: { uid: 9 } });
+            const error = await rejection(processing);
+            expect(error.message).toBe(message);
+            expect(error.context).toEqual(context);
+            expect(error.cause).toEqual(new Error(cause));
             expect(onAuthFailed.mock.calls).toEqual([[email, EmailFolder.Inbox]]);
         });
 
@@ -333,7 +343,8 @@ describe('EmailProcessor', () => {
                 { onAuthFailed: async () => { throw new Error('no notice'); } }
             ).processEmail(makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } }));
 
-            await expect(processing).rejects.toMatchObject({ message: 'Classification failed (uid=9): API failed' });
+            const error = await rejection(processing);
+            expect(error.message).toBe('Classification failed (uid=9)');
         });
 
         test('sender not on allowlist + classification fails → onAuthFailed never called', async () => {
@@ -761,16 +772,22 @@ describe('EmailProcessor', () => {
     });
 
     describe('error handling', () => {
-        test('preserves failure messages and context for every routing boundary', async () => {
+        test('names the mail and keeps the cause at every routing boundary, without the sender or the text of the cause', async () => {
             const email = makeEmail();
             const allowlistMove = mock(async () => {
                 throw new Error('allowlist move failed');
             });
             const bypass = new EmailProcessor({ allowlist: makeAllowlist(true), classifier: makeClassifier(makeVerdict('safe')), wildDuckClient: { moveMessage: allowlistMove } as unknown as WildDuckClient });
-            await expect(bypass.processEmail(email)).rejects.toMatchObject({ message: 'Failed to move allowlist-bypassed email (uid=42): allowlist move failed', context: { uid: 42, from: 'alice@example.com' } });
+            const bypassError = await rejection(bypass.processEmail(email));
+            expect(bypassError.message).toBe('Failed to move allowlist-bypassed email (uid=42)');
+            expect(bypassError.context).toEqual({ uid: 42 });
+            expect(bypassError.cause).toEqual(new Error('allowlist move failed'));
 
             const classify = new EmailProcessor({ allowlist: makeAllowlist(false), classifier: makeClassifier(new Error('classifier failed')), wildDuckClient: makeImap().conn });
-            await expect(classify.processEmail(email)).rejects.toMatchObject({ message: 'Classification failed (uid=42): classifier failed', context: { uid: 42, from: 'alice@example.com' } });
+            const classifyError = await rejection(classify.processEmail(email));
+            expect(classifyError.message).toBe('Classification failed (uid=42)');
+            expect(classifyError.context).toEqual({ uid: 42 });
+            expect(classifyError.cause).toEqual(new Error('classifier failed'));
 
             const move = new EmailProcessor({
                 allowlist:      makeAllowlist(false),
@@ -779,9 +796,12 @@ describe('EmailProcessor', () => {
                     throw new Error('route move failed');
                 }) } as unknown as WildDuckClient,
             });
-            await expect(move.processEmail(email)).rejects.toMatchObject({ message: 'Failed to move email (uid=42, destination=Junk): route move failed', context: { uid: 42, from: 'alice@example.com', destination: EmailFolder.Junk } });
+            const moveError = await rejection(move.processEmail(email));
+            expect(moveError.message).toBe('Failed to move email (uid=42, destination=Junk)');
+            expect(moveError.context).toEqual({ uid: 42, destination: EmailFolder.Junk });
+            expect(moveError.cause).toEqual(new Error('route move failed'));
         });
-        test('reports a non-Error failure of the allowlist-bypass move by its text', async () => {
+        test('keeps a non-Error failure of the allowlist-bypass move as the cause', async () => {
             const bypass = new EmailProcessor({
                 allowlist:      makeAllowlist(true),
                 classifier:     makeClassifier(makeVerdict('safe')),
@@ -790,7 +810,9 @@ describe('EmailProcessor', () => {
                 }) } as unknown as WildDuckClient,
             });
 
-            await expect(bypass.processEmail(makeEmail())).rejects.toMatchObject({ message: 'Failed to move allowlist-bypassed email (uid=42): mailbox locked', context: { uid: 42, from: 'alice@example.com' } });
+            const error = await rejection(bypass.processEmail(makeEmail()));
+            expect(error.message).toBe('Failed to move allowlist-bypassed email (uid=42)');
+            expect(error.cause).toBe('mailbox locked');
         });
 
         test('classifier error → throws EmailProcessingError', async () => {

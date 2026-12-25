@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 import { generateSpectrogram } from '@/utils/media/video/spectrogram';
 import type { BinarySpawnRunner } from '@/utils/media/video/types';
 
@@ -28,7 +28,10 @@ describe('generateSpectrogram', () => {
             calls.push(cmd);
             return { stdout: FAKE_PNG, stderr: 'decoder failed', exitCode: 2 };
         };
-        await expect(generateSpectrogram('/tmp/input with spaces.mp4', runner)).rejects.toThrow('decoder failed');
+        await expect(generateSpectrogram('/tmp/input with spaces.mp4', runner)).rejects.toMatchObject({
+            message: 'Spectrogram generation failed with exit code 2',
+            detail:  'decoder failed',
+        });
         expect(calls).toEqual([[
             'ffmpeg', '-i', '/tmp/input with spaces.mp4', '-lavfi', 'showspectrumpic=s=1024x512',
             '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
@@ -50,7 +53,7 @@ describe('generateSpectrogram', () => {
             caught = e;
         }
         expect(caught).toBeInstanceOf(MediaProcessingError);
-        expect((caught as MediaProcessingError).message).toContain('Spectrogram generation failed');
+        expect(readerText(caught)).toBe('Spectrogram generation failed with exit code 1: ffmpeg error: no audio stream');
         expect((caught as MediaProcessingError).context.operation).toBe('ffmpeg-spectrogram');
     });
 
@@ -58,7 +61,7 @@ describe('generateSpectrogram', () => {
         const killed: BinarySpawnRunner = async () => ({ stdout: FAKE_PNG, stderr: 'killed by signal', exitCode: -1 });
 
         await expect(generateSpectrogram('/test/video.mp4', killed))
-            .rejects.toThrow('Spectrogram generation failed with exit code -1: killed by signal');
+            .rejects.toThrow('Spectrogram generation failed with exit code -1');
     });
 
     it('accepts a one-byte output: only an empty stdout is a failure', async () => {

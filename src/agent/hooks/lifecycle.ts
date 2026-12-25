@@ -12,7 +12,7 @@ export function createSessionLifecycleHooks(): Partial<Record<HookEvent, HookCal
                         logger.error({
                             session_id:      failInput.session_id,
                             hook_event_name: failInput.hook_event_name,
-                            error:           failInput.error,
+                            failure:         failInput.error,
                             error_details:   failInput.error_details,
                             msg:             'Agent session stopped with failure',
                         });

@@ -15,8 +15,7 @@ export async function convert(buffer: Buffer, contentType: string): Promise<Conv
     if(!isConvertibleImageType(contentType)) {
         throw new MediaProcessingError(
             `Unsupported content type for conversion: ${contentType}`,
-            'heic-convert',
-            contentType
+            'heic-convert'
         );
     }
 
@@ -33,7 +32,7 @@ export async function convert(buffer: Buffer, contentType: string): Promise<Conv
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new MediaProcessingError(
-            `HEIC conversion failed: ${message}`,
+            'HEIC conversion failed',
             'heic-convert',
             message,
             error

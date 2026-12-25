@@ -449,13 +449,13 @@ describe('createSingleFlightLoop', () => {
         passes[0].reject(new Error('boom'));
         await flush();
 
-        expect(logger.debug).toHaveBeenCalledWith({ error: 'boom' }, 'Test loop poll tick threw unexpectedly; rescheduling');
+        expect(logger.debug).toHaveBeenCalledWith({ error: new Error('boom') }, 'Test loop poll tick threw unexpectedly; rescheduling');
         await jest.advanceTimersByTimeAsync(BASE);
         await flush();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
-    test('a rejected timer pass with a non-Error value logs its string form', async () => {
+    test('a rejected timer pass with a non-Error value logs that value', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
         await flush();
@@ -473,7 +473,7 @@ describe('createSingleFlightLoop', () => {
         await jest.advanceTimersByTimeAsync(BASE);
         await flush();
 
-        expect(logger.debug).toHaveBeenCalledWith({ error: 'sync boom' }, 'Test loop poll tick threw unexpectedly; rescheduling');
+        expect(logger.debug).toHaveBeenCalledWith({ error: new Error('sync boom') }, 'Test loop poll tick threw unexpectedly; rescheduling');
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(BASE);
         await flush();

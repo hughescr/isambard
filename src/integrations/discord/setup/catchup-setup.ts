@@ -60,10 +60,9 @@ const RECOVERED_REPLY_PREVIEW_LENGTH = 200;
 const UNHANDLED_INBOX_INITIALIZATION_PREFIX = 'Unhandled error in inbox';
 
 function logUnhandledInboxInitializationError(error: unknown): void {
-    const errorMsg = error instanceof Error ? error.message : String(error);
     logger.error({
-        error: errorMsg,
-        msg:   `${UNHANDLED_INBOX_INITIALIZATION_PREFIX} initialization`,
+        error,
+        msg: `${UNHANDLED_INBOX_INITIALIZATION_PREFIX} initialization`,
     });
 }
 
@@ -575,10 +574,9 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
                 contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader,
             });
         } catch (error) {
-            const errorMsg = error instanceof Error ? error.message : String(error);
             logger.warn({
-                error: errorMsg,
-                msg:   'Failed to load inbox on startup',
+                error,
+                msg: 'Failed to load inbox on startup',
             });
         }
     }
@@ -602,10 +600,9 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
     }
 
     return runInboxInit().catch((error) => {
-        const errorMsg = error instanceof Error ? error.message : String(error);
         logger.error({
-            error: errorMsg,
-            msg:   'Unhandled error in inbox initialization',
+            error,
+            msg: 'Unhandled error in inbox initialization',
         });
     });
 }

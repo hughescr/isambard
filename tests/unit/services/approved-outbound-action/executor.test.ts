@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { z } from 'zod';
-import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckAuthError, WildDuckError } from '@/errors';
+import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckAuthError, WildDuckError, withReaderText } from '@/errors';
 import { submitApprovedDraft } from '@/integrations/email/approved-send';
 import {
     DEFAULT_CLAIM_LEASE_MS,
@@ -215,7 +215,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(logger.error).toHaveBeenCalledWith({
                 actionId:    oldRow.id,
                 type:        'email_send',
-                error:       expect.stringContaining('"messageId"'),
+                error:       expect.objectContaining({ name: 'ZodError', message: expect.stringContaining('"messageId"') }),
                 failureKind: 'permanent',
             }, 'Approved outbound action execution failed');
             expect(client.getMessage).toHaveBeenCalledExactlyOnceWith('Drafts', EMAIL_PARAMS.uid, expect.any(AbortSignal));
@@ -352,15 +352,15 @@ describe('createApprovedOutboundActionExecutor', () => {
         test('records a transient failure when the send is refused', async () => {
             listed = [BSKY];
             executors.bsky_reply.mockImplementation(async (): Promise<void> => {
-                throw new BskyAuthError('session expired');
+                throw withReaderText(new BskyAuthError('session expired'), 'the full answer');
             });
 
             expect(await build().executeOnce()).toEqual({ executed: 0, failed: 1, unverified: 0 });
 
-            expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'failed', lastError: 'session expired', failureKind: 'transient' }]]);
+            expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'failed', lastError: 'the full answer', failureKind: 'transient' }]]);
             expect(activityLog).not.toHaveBeenCalled();
             expect(logger.error).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, type: 'bsky_reply', error: 'session expired', failureKind: 'transient' },
+                { actionId: BSKY_ID, type: 'bsky_reply', error: withReaderText(new BskyAuthError('session expired'), 'the full answer'), failureKind: 'transient' },
                 'Approved outbound action execution failed'
             );
             expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
@@ -378,7 +378,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(activityLog).not.toHaveBeenCalled();
             expect(logger.error).not.toHaveBeenCalled();
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, type: 'bsky_reply', error: 'fetch failed' },
+                { actionId: BSKY_ID, type: 'bsky_reply', error: new TypeError('fetch failed') },
                 'Approved outbound action send outcome unknown; will check its destination before any resend'
             );
             expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
@@ -440,7 +440,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: 'undefined' }]]);
         });
 
-        test('logs a late failure\'s non-Error rejection untrimmed', async () => {
+        test('logs a late failure that is not an Error as it is', async () => {
             listed = [BSKY];
             const send = Promise.withResolvers<undefined>();
             executors.bsky_reply.mockImplementation(async () => send.promise);
@@ -511,7 +511,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(executors.bsky_reply).toHaveBeenCalledTimes(1);
             expect(onOutcomeRecorded).not.toHaveBeenCalled();
             expect(logger.error).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, outcome: { state: 'executed' }, error: 'state write failed' },
+                { actionId: BSKY_ID, outcome: { state: 'executed' }, error: new Error('state write failed') },
                 'Approved outbound action outcome write failed; will retry the write, never the send'
             );
         });
@@ -575,7 +575,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await Promise.resolve();
 
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, type: 'bsky_reply', error: 'activity down' },
+                { actionId: BSKY_ID, type: 'bsky_reply', error: new Error('activity down') },
                 'Approved outbound action sent activity log failed'
             );
             expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
@@ -738,7 +738,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(checks.bsky_dm).not.toHaveBeenCalled();
             expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: STALE_ID, type: 'bsky_dm', error: STALE_CLAIM_ERROR },
+                { actionId: STALE_ID, type: 'bsky_dm', reason: STALE_CLAIM_ERROR },
                 'Approved outbound action send outcome unknown; will check its destination before any resend'
             );
         });
@@ -815,7 +815,7 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             expect(await build({ now: staleAge(DEFAULT_CLAIM_LEASE_MS) }).executeOnce()).toEqual({ executed: 0, failed: 0, unverified: 0 });
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: STALE_ID, outcome: STALE_OUTCOME },
+                { actionId: STALE_ID, outcome: { state: 'unverified' } },
                 'Approved outbound action outcome not recorded: its claim was already resolved elsewhere'
             );
         });
@@ -966,7 +966,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, type: 'bsky_reply', lateOutcome: 'failed', error: 'late failure' },
+                { actionId: BSKY_ID, type: 'bsky_reply', lateOutcome: 'failed', error: new Error('late failure') },
                 'Approved outbound action send finished after its timeout; its row already records the outcome as unknown'
             );
             expect(settleClaim).toHaveBeenCalledTimes(1);
@@ -995,7 +995,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(resolveUnverified.mock.calls).toEqual([[unverified, 'executed']]);
             expect(logger.error).toHaveBeenCalledTimes(1);
             expect(logger.error).toHaveBeenCalledWith(
-                { actionId: BSKY_ID, error: 'throughput exceeded' },
+                { actionId: BSKY_ID, error: new Error('throughput exceeded') },
                 'Approved outbound action late success could not resolve its unverified row; destination checking will decide it'
             );
             expect(activityLog).not.toHaveBeenCalled();
@@ -1457,7 +1457,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(2);
             expect(logger.debug).toHaveBeenCalledWith(
-                { error: 'database unavailable' },
+                { error: new Error('database unavailable') },
                 'Approved outbound action bsky lane poll tick threw unexpectedly; rescheduling'
             );
 

@@ -54,11 +54,10 @@ export function parseFfprobeOutput(stdout: string): z.infer<typeof ffprobeOutput
     } catch (err) {
         logger.warn({
             err,
-            stdout,
             msg: 'Failed to parse ffprobe output',
         });
         throw new MediaProcessingError(
-            `Failed to parse ffprobe output: ${stdout}`,
+            'Failed to parse ffprobe output',
             'ffprobe',
             stdout,
             err
@@ -72,7 +71,7 @@ export function parseFfprobeOutput(stdout: string): z.infer<typeof ffprobeOutput
             msg:    'Invalid ffprobe output schema',
         });
         throw new MediaProcessingError(
-            `Invalid ffprobe output schema: ${JSON.stringify(schemaResult.error.issues)}`,
+            'Invalid ffprobe output schema',
             'ffprobe',
             JSON.stringify(schemaResult.error.issues)
         );
@@ -92,7 +91,7 @@ export async function extractMetadata(videoPath: string, run: SpawnRunner): Prom
 
     if(result.exitCode !== 0) {
         throw new MediaProcessingError(
-            `ffprobe failed with exit code ${result.exitCode}: ${result.stderr}`,
+            `ffprobe failed with exit code ${result.exitCode}`,
             'ffprobe',
             result.stderr
         );
@@ -118,8 +117,7 @@ export async function extractMetadata(videoPath: string, run: SpawnRunner): Prom
     if(videoStream === undefined) {
         throw new MediaProcessingError(
             'No video stream found in ffprobe output',
-            'ffprobe',
-            videoPath
+            'ffprobe'
         );
     }
 

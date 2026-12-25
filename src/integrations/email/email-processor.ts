@@ -1,6 +1,6 @@
 import { logger } from '@hughescr/logger';
 import { EmailFolder } from '@/config';
-import { EmailProcessingError } from '@/errors';
+import { EmailProcessingError, withCause } from '@/errors';
 import { checkVerificationResults } from '@/integrations/email/auth-checker';
 import type { EmailClassifier } from '@/integrations/email/classifier';
 import type { EmailMetadata, ClassifierVerdict } from '@/integrations/email/types';
@@ -79,10 +79,7 @@ export class EmailProcessor {
         try {
             destUid = await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, EmailFolder.CleanInbox);
         } catch (err) {
-            throw new EmailProcessingError(
-                `Failed to move allowlist-bypassed email (uid=${email.uid}): ${err instanceof Error ? err.message : String(err)}`,
-                { uid: email.uid, from: email.from.address }
-            );
+            throw withCause(new EmailProcessingError(`Failed to move allowlist-bypassed email (uid=${email.uid})`, { uid: email.uid }), err);
         }
         logger.info({
             inboxUid,
@@ -106,10 +103,7 @@ export class EmailProcessor {
         try {
             verdict = await this.classifier.classify(email);
         } catch (err) {
-            throw new EmailProcessingError(
-                `Classification failed (uid=${email.uid}): ${err instanceof Error ? err.message : String(err)}`,
-                { uid: email.uid, from: email.from.address }
-            );
+            throw withCause(new EmailProcessingError(`Classification failed (uid=${email.uid})`, { uid: email.uid }), err);
         }
 
         const destination = this.verdictToFolder(verdict.verdict);
@@ -117,10 +111,7 @@ export class EmailProcessor {
         try {
             return { verdict, destination, uid: await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, destination) };
         } catch (err) {
-            throw new EmailProcessingError(
-                `Failed to move email (uid=${email.uid}, destination=${destination}): ${err instanceof Error ? err.message : String(err)}`,
-                { uid: email.uid, from: email.from.address, destination }
-            );
+            throw withCause(new EmailProcessingError(`Failed to move email (uid=${email.uid}, destination=${destination})`, { uid: email.uid, destination }), err);
         }
     }
 

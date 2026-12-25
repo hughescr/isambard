@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
-import { DatabaseOpenRefusedError } from '@/errors';
+import { DatabaseOpenRefusedError, readerText } from '@/errors';
 import { BUSY_TIMEOUT_MS, configureConnection, openDatabase, verifyDatabase } from '@/storage/sqlite/open';
 import { MEMORY_DATABASE_PATH, readUserVersion } from '@/storage/sqlite/schema';
 
@@ -133,15 +133,14 @@ describe('configureConnection', () => {
     });
 
     test('refuses when setting the journal mode fails', () => {
+        const failure = new RangeError('database is locked');
         spyOn(db, 'query').mockImplementation(() => {
-            throw new RangeError('database is locked');
+            throw failure;
         });
         const error = refusal(() => configureConnection(db, '/data/isambard.sqlite'));
-        expect(error.context).toEqual({
-            path:   '/data/isambard.sqlite',
-            reason: 'wal-unavailable',
-            detail: 'setting journal_mode = WAL failed: RangeError: database is locked',
-        });
+        expect(error.context).toEqual({ path: '/data/isambard.sqlite', reason: 'wal-unavailable', detail: 'setting journal_mode = WAL failed' });
+        expect(error.cause).toBe(failure);
+        expect(readerText(error)).toContain('(wal-unavailable): setting journal_mode = WAL failed: RangeError: database is locked.');
     });
 });
 
@@ -172,7 +171,9 @@ describe('verifyDatabase', () => {
             ? { all: () => [{ quick_check: 'row 1 missing from index i' }, { quick_check: 'ok' }] }
             : query(sql))) as unknown as typeof db.query); // double cast: a minimal statement stand-in for the one pragma
         const error = refusal(() => verifyDatabase(db, '/data/isambard.sqlite'));
-        expect(error.context).toEqual({ path: '/data/isambard.sqlite', reason: 'quick-check-failed', detail: 'row 1 missing from index i; ok' });
+        expect(error.context).toEqual({ path: '/data/isambard.sqlite', reason: 'quick-check-failed', detail: 'PRAGMA quick_check reported damage' });
+        expect(Object.hasOwn(error, 'cause')).toBe(false);
+        expect(readerText(error)).toContain('(quick-check-failed): PRAGMA quick_check reported damage: row 1 missing from index i; ok.');
     });
 
     test('refuses a database whose quick_check throws, keeping the SQLite error as the cause', () => {
@@ -188,7 +189,7 @@ describe('verifyDatabase', () => {
         expect(error.context).toEqual({
             path:   '/data/isambard.sqlite',
             reason: 'quick-check-failed',
-            detail: 'PRAGMA quick_check failed: RangeError: database disk image is malformed',
+            detail: 'PRAGMA quick_check failed',
         });
         expect(error.cause).toBe(failure);
     });
@@ -200,7 +201,7 @@ describe('verifyDatabase', () => {
         expect(error.context).toEqual({
             path:   '/data/isambard.sqlite',
             reason: 'foreign-key-check-failed',
-            detail: 'PRAGMA foreign_key_check failed: SQLiteError: foreign key mismatch - "c" referencing "p"',
+            detail: 'PRAGMA foreign_key_check failed',
         });
         expect(error.cause).toEqual(expect.objectContaining({ message: 'foreign key mismatch - "c" referencing "p"' }));
     });

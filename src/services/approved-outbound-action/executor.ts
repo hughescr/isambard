@@ -21,7 +21,7 @@ import {
     type SendFailureKind,
     type UnverifiedApprovedOutboundAction
 } from './types';
-import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckError } from '@/errors';
+import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, readerText, WildDuckError } from '@/errors';
 import type { ActivityLogEntry, ActivityLogger } from '@/storage';
 
 /** Logger interface for the approved-outbound-action executor. Alias for {@link ServiceLogger}. */
@@ -203,15 +203,13 @@ function serverRetryAt(err: unknown): number | undefined {
     return typeof retryAtMs === 'number' ? retryAtMs : undefined;
 }
 
-function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-}
-
-type LateSendOutcome = { lateOutcome: 'sent' } | { lateOutcome: 'failed', error: string };
+type LateSendOutcome = { lateOutcome: 'sent' } | { lateOutcome: 'failed', error: unknown };
 
 interface PendingSettle {
     claimed:    ClaimedApprovedOutboundAction
     outcome:    ClaimOutcome
+    /** What the send threw, for the log. Absent when the outcome's lastError is this file's own text. */
+    error?:     unknown
     /** Present only for this process's send that timed out, never for a stale-claim sweep. */
     lateSend?:  Promise<LateSendOutcome>
     /** For a refusal that named a time, when the server takes requests again (see {@link serverRetryAt}). */
@@ -286,7 +284,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             recordedSent(resolved);
         } catch (err: unknown) {
             logger.error(
-                { actionId: claimed.id, error: errorMessage(err) },
+                { actionId: claimed.id, error: err },
                 'Approved outbound action late success could not resolve its unverified row; destination checking will decide it'
             );
         }
@@ -324,18 +322,19 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
         // Attach the rejection handler immediately: settling the timeout outcome may take a database round trip.
         const lateSend: Promise<LateSendOutcome> = sending
             .then((): LateSendOutcome => ({ lateOutcome: 'sent' }))
-            .catch((err: unknown): LateSendOutcome => ({ lateOutcome: 'failed', error: errorMessage(err) }));
+            .catch((err: unknown): LateSendOutcome => ({ lateOutcome: 'failed', error: err }));
         try {
             if(await raceSendTimeout(sending, sendTimeoutMs, () => controller.abort()) === 'sent') {
                 return { outcome: { state: 'executed' } };
             }
         } catch (err: unknown) {
             const failureClass = classifyFailure(err);
-            const lastError = truncate(errorMessage(err), { length: LAST_ERROR_MAX_LENGTH, omission: '…' });
+            const lastError = truncate(readerText(err), { length: LAST_ERROR_MAX_LENGTH, omission: '…' });
             return {
                 outcome: failureClass === 'ambiguous'
                     ? { state: 'unverified', lastError }
                     : { state: 'failed', lastError, failureKind: failureClass },
+                error:     err,
                 retryAtMs: serverRetryAt(err),
             };
         }
@@ -346,7 +345,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
     function recordedSent(action: ApprovedOutboundAction): void {
         logger.info({ actionId: action.id, type: action.type }, 'Approved outbound action executed successfully');
         void activityLogger?.log(sentActivityFor(action.type)).catch((err: unknown) => {
-            logger.warn({ actionId: action.id, type: action.type, error: errorMessage(err) }, 'Approved outbound action sent activity log failed');
+            logger.warn({ actionId: action.id, type: action.type, error: err }, 'Approved outbound action sent activity log failed');
         });
         onOutcomeRecorded();
     }
@@ -366,14 +365,14 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             } catch (err: unknown) {
                 unsettled.set(claimed.id, pending);
                 logger.error(
-                    { actionId: claimed.id, outcome, error: errorMessage(err) },
+                    { actionId: claimed.id, outcome: { state: outcome.state }, error: err },
                     'Approved outbound action outcome write failed; will retry the write, never the send'
                 );
                 throw err;
             }
             unsettled.delete(claimed.id);
             if(recorded === undefined) {
-                logger.warn({ actionId: claimed.id, outcome }, 'Approved outbound action outcome not recorded: its claim was already resolved elsewhere');
+                logger.warn({ actionId: claimed.id, outcome: { state: outcome.state } }, 'Approved outbound action outcome not recorded: its claim was already resolved elsewhere');
                 return;
             }
             if(outcome.state === 'executed') {
@@ -384,7 +383,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             if(outcome.state === 'unverified') {
                 result.unverified++;
                 logger.warn(
-                    { actionId: claimed.id, type: claimed.type, error: outcome.lastError },
+                    { actionId: claimed.id, type: claimed.type, ...(pending.error === undefined ? { reason: outcome.lastError } : { error: pending.error }) },
                     'Approved outbound action send outcome unknown; will check its destination before any resend'
                 );
                 if(pending.lateSend !== undefined && isUnverified(recorded)) {
@@ -394,7 +393,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
                 result.failed++;
                 refusals.set(claimed.id, { retryAtMs: pending.retryAtMs, early: pending.early });
                 logger.error(
-                    { actionId: claimed.id, type: claimed.type, error: outcome.lastError, failureKind: outcome.failureKind },
+                    { actionId: claimed.id, type: claimed.type, error: pending.error, failureKind: outcome.failureKind },
                     'Approved outbound action execution failed'
                 );
             }
@@ -409,7 +408,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             }
             result.failed++;
             logger.warn(
-                { actionId: action.id, type: action.type, state: action.state, error: action.lastError },
+                { actionId: action.id, type: action.type, state: action.state },
                 'Approved outbound action given up: it was approved more than 3 days ago'
             );
             onOutcomeRecorded();

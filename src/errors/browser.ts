@@ -7,6 +7,7 @@
 
 import { IsambardError } from './base';
 import { ErrorCode } from './codes';
+import { withReaderText } from './reader-text';
 
 // ============================================================================
 // Base Browser Error
@@ -31,14 +32,17 @@ export class BrowserError extends IsambardError {
  * The view is closed; the next call will lazy-reinit.
  */
 export class BrowserNavigateTimeoutError extends BrowserError {
-    declare public readonly context: { url: string, attempts: number };
+    declare public readonly context: { host: string | undefined, attempts: number };
 
+    /** The whole URL is only in the text for the reader: its path and query can be private, so the log must not hold them. */
     constructor(url: string, attempts: number) {
+        const outcome = `timed out after ${attempts} attempts; view closed, next call will lazy-reinit`;
         super(
-            `navigate(${url}) timed out after ${attempts} attempts; view closed, next call will lazy-reinit`,
+            `navigate() ${outcome}`,
             ErrorCode.BROWSER_NAVIGATE_TIMEOUT,
-            { url, attempts }
+            { host: URL.parse(url)?.host, attempts }
         );
         this.name = 'BrowserNavigateTimeoutError';
+        withReaderText(this, `navigate(${url}) ${outcome}`);
     }
 }

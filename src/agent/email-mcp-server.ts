@@ -407,7 +407,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
             try {
                 presentation = await approvalCards.present(draftUid, previousUid);
             } catch (error) {
-                logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send outbound approval request' });
+                logger.warn({ error, msg: 'Failed to send outbound approval request' });
                 presentation = 'failed';
             }
         }
@@ -486,7 +486,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
             try {
                 await sendAdminNotification(message);
             } catch (error) {
-                logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send restricted mailbox notification' });
+                logger.warn({ error, msg: 'Failed to send restricted mailbox notification' });
             }
         }
         return mcpRefusal(`Access to ${message.folder} requires admin review. A notification has been sent to #admin.`);

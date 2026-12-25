@@ -6,7 +6,7 @@ import { CARD_NOT_UPDATED, CLICK_FAILED, replyPrivately } from './approvals/priv
 import { GREEN, RED, AMBER } from './colors';
 import { replyWithLines } from './messages';
 import { CONTACT_PREFIXES } from '@/config';
-import { ContactNotFoundError } from '@/errors';
+import { ContactNotFoundError, readerText } from '@/errors';
 import { contactFingerprint, contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, generatePersonId, type PersonId } from '@/storage';
 import { encodeCustomId, parseCustomId } from '@/utils';
 
@@ -402,7 +402,7 @@ export class ContactCommandHandler {
             await interaction.editReply({ content: `Contact **${displayName}** created with ID \`${personId}\`.` });
         } catch (err: unknown) {
             logger.error({ err, displayName, msg: 'Failed to create contact' });
-            await interaction.editReply({ content: `Failed to create contact: ${err instanceof Error ? err.message : String(err)}` });
+            await interaction.editReply({ content: `Failed to create contact: ${readerText(err)}` });
         }
     }
 
@@ -425,7 +425,7 @@ export class ContactCommandHandler {
             }
         } catch (err: unknown) {
             logger.error({ err, personRaw, msg: `Failed to ${change} identifier` });
-            const errMsg = err instanceof Error ? err.message : String(err);
+            const errMsg = readerText(err);
             // Stryker disable next-line llm: ContactNotFoundError is already in the Isambard error hierarchy, so a preceding `instanceof Error` conjunct is redundant.
             content = err instanceof ContactNotFoundError ? `Contact \`${personRaw}\` not found.` : `Failed to ${change} identifier: ${errMsg}`;
         }
@@ -492,7 +492,7 @@ export class ContactCommandHandler {
             await interaction.editReply({ embeds: [embed] });
         } catch (err: unknown) {
             logger.error({ err, personRaw, msg: 'Failed to show contact' });
-            await interaction.editReply({ content: `Failed to show contact: ${err instanceof Error ? err.message : String(err)}` });
+            await interaction.editReply({ content: `Failed to show contact: ${readerText(err)}` });
         }
     }
 
@@ -533,7 +533,7 @@ export class ContactCommandHandler {
             await interaction.editReply({ content: `Contact **${displayName}** updated.` });
         } catch (err: unknown) {
             logger.error({ err, personRaw, msg: 'Failed to edit contact' });
-            await interaction.editReply({ content: `Failed to edit contact: ${err instanceof Error ? err.message : String(err)}` });
+            await interaction.editReply({ content: `Failed to edit contact: ${readerText(err)}` });
         }
     }
 
@@ -557,7 +557,7 @@ export class ContactCommandHandler {
             await interaction.editReply({ embeds: [embed], components: [actionRow] });
         } catch (err: unknown) {
             logger.error({ err, personRaw, msg: 'Failed to delete contact' });
-            await interaction.editReply({ content: `Failed to delete contact: ${err instanceof Error ? err.message : String(err)}` });
+            await interaction.editReply({ content: `Failed to delete contact: ${readerText(err)}` });
         }
     }
 }

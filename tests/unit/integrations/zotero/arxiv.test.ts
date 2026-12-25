@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { ABS_ATTENTION, ABS_MALDACENA } from '../../../fixtures/zotero/arxiv-abs-pages';
 import { deferred, fakeClock, hangingFetch, recordingFetch, status, type FakeClock, type FakeHandler, type RecordedCall } from '../../../helpers/zotero-fake';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, ZoteroMetadataError } from '@/errors';
 import { ArxivResolver } from '@/integrations/zotero/arxiv';
 import { identityKeys } from '@/integrations/zotero/identifiers';
 import type { MappedItem } from '@/integrations/zotero/item-fields';
@@ -253,7 +253,7 @@ describe('ArxivResolver default deadline', () => {
 
         expect(signal.aborted).toBe(true);
         const error = await settled;
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 The operation timed out.');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 The operation timed out.');
     });
 
     test('leaves no deadline timer armed after a successful export-API lookup', async () => {
@@ -477,7 +477,7 @@ describe('ArxivResolver', () => {
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 503; abs page for 1706.03762 HTTP 503');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 503; abs page for 1706.03762 HTTP 503');
         expect(error.context).toEqual({ source: 'arxiv', status: 503 });
     });
 
@@ -494,7 +494,7 @@ describe('ArxivResolver', () => {
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe(`arXiv lookup failed: export API ${text}; abs page for 1706.03762 ${text}`);
+        expect(readerText(error)).toBe(`arXiv lookup failed: export API ${text}; abs page for 1706.03762 ${text}`);
         expect(error.context).toEqual({ source: 'arxiv' });
     });
 
@@ -738,7 +738,7 @@ describe('ArxivResolver abs-page fallback', () => {
 
         const error = await caught(resolver.lookupIds(['hep-th/9711200', '1706.03762', '2101.00001']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
         expect(error.context).toEqual({ source: 'arxiv', status: 503 });
         expect(absUrls(calls)).toEqual(['https://arxiv.org/abs/hep-th/9711200', 'https://arxiv.org/abs/1706.03762']);
     });
@@ -750,7 +750,7 @@ describe('ArxivResolver abs-page fallback', () => {
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 The operation timed out.');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 The operation timed out.');
         // Strict: the context has no `status` key at all, not one set to undefined.
         expect(error.context).toStrictEqual({ source: 'arxiv' });
     });
@@ -760,7 +760,7 @@ describe('ArxivResolver abs-page fallback', () => {
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 connection reset');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 connection reset');
         expect(error.context).toEqual({ source: 'arxiv' });
     });
 
@@ -771,7 +771,7 @@ describe('ArxivResolver abs-page fallback', () => {
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
         expect(error.context).toEqual({ source: 'arxiv', status: 503 });
         expect(api.cancelled()).toBe(1);
         expect(abs.cancelled()).toBe(1);
@@ -981,7 +981,7 @@ describe('ArxivResolver Retry-After', () => {
         await resolver.lookupIds(['1706.03762']);
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 HTTP 503');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 HTTP 503');
         expect(error.context).toEqual({ source: 'arxiv', status: 503 });
     });
 
@@ -1000,8 +1000,8 @@ describe('ArxivResolver Retry-After', () => {
         const second = await caught(resolver.lookupIds(['1706.03762']));
         const third = await resolver.lookupIds(['1706.03762']);
 
-        expect(first.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
-        expect(second.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 backing off (Retry-After)');
+        expect(readerText(first)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 HTTP 503');
+        expect(readerText(second)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 backing off (Retry-After)');
         expect(second.context).toEqual({ source: 'arxiv' });
         expect(absHits).toBe(1);
         expect(apiCalls(calls)).toHaveLength(3);
@@ -1022,7 +1022,7 @@ describe('ArxivResolver Retry-After', () => {
         clock.advance(1);
         const found = await resolver.lookupIds(['1706.03762']);
 
-        expect(early.message).toContain('backing off (Retry-After)');
+        expect(readerText(early)).toContain('backing off (Retry-After)');
         expect(found.has('1706.03762')).toBe(true);
         expect(absHits).toBe(2);
     });
@@ -1049,7 +1049,7 @@ describe('ArxivResolver Retry-After', () => {
         clock.advance(500_000 - (clock.now() - NOW));
         const third = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(third.message).toContain('abs page for 1706.03762 backing off (Retry-After)');
+        expect(readerText(third)).toContain('abs page for 1706.03762 backing off (Retry-After)');
         expect(absHits).toBe(2);
     });
 
@@ -1058,7 +1058,7 @@ describe('ArxivResolver Retry-After', () => {
 
         const error = await caught(resolver.lookupIds(['2101.00001', '1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 backing off (Retry-After)');
+        expect(readerText(error)).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 backing off (Retry-After)');
         expect(error.context).toEqual({ source: 'arxiv' });
         expect(absUrls(calls)).toEqual(['https://arxiv.org/abs/2101.00001']);
         // Fails fast: the second id never reserves (or waits for) a request slot.
@@ -1096,8 +1096,8 @@ describe('ArxivResolver Retry-After', () => {
         sleeper.gate.resolve();
         const waited = await caught(b);
 
-        expect(failed.message).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 HTTP 503');
-        expect(waited.message).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 backing off (Retry-After)');
+        expect(readerText(failed)).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 HTTP 503');
+        expect(readerText(waited)).toBe('arXiv lookup failed: export API backing off (Retry-After); abs page for 1706.03762 backing off (Retry-After)');
         expect(waited.context).toEqual({ source: 'arxiv' });
         expect(apiHits).toBe(1);
         expect(absUrls(calls)).toHaveLength(2);

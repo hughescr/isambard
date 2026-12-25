@@ -9,6 +9,7 @@ import { FakeClock } from '../../helpers/fake-clock';
 import * as agentModule from '@/agent';
 import type { BootRecoveryAdapter, BootRecoveryRuntime, JournalEntry, SessionOpenOutcome } from '@/agent';
 import {
+    DeadlineExceededError,
     RECOVERY_WINDOW_MS,
     createBootRecoveryRuntime,
     createProducerJoin,
@@ -137,7 +138,7 @@ describe('shutdown producer join', () => {
         await flush();
         expect(logger.warn).toHaveBeenCalledTimes(1);
         await stopping;
-        expect(logger.warn).toHaveBeenCalledWith({ deadlineMs: 1234, msg: 'Shutdown deadline reached; abandoning unfinished producers' });
+        expect(logger.warn).toHaveBeenCalledWith({ error: new DeadlineExceededError('the producers did not finish in time'), deadlineMs: 1234, msg: 'Shutdown could not wait for all producers; abandoning them' });
     });
 
     test('a forced conductor close leaves no extra grace period for producers', async () => {
@@ -226,7 +227,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         expect(exit).toHaveBeenCalledTimes(1);
         expect(exit).toHaveBeenCalledWith(1);
         expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
+        expect(logger.error).toHaveBeenCalledWith({ error: new Error('boom'), msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         expect(perch.conductor.open).not.toHaveBeenCalled();
         expect(supervisor.shutdown).toBeUndefined();
     });
@@ -239,16 +240,6 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         await supervisor.openSessions();
 
         expect(logger.error).toHaveBeenCalledWith({ error: 'plain failure', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
-    });
-
-    test('an Error is logged by its own message even when that message is undefined', async () => {
-        const rejected = Object.defineProperty(new Error('replaced'), 'message', { value: undefined });
-        const conversation = { conductor: makeConductor(() => Promise.reject(rejected)), journal: makeJournal() };
-        const { supervisor, logger } = build({ conversation });
-
-        await supervisor.openSessions();
-
-        expect(logger.error).toHaveBeenCalledWith({ error: undefined, msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
     });
 
     test('sets no limit of its own on the opens: the conductor limits each attempt (#303)', async () => {
@@ -338,7 +329,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         } });
         expect(await supervisor.openSessions()).toEqual({ conversation: 'open', perch: 'open' });
         expect(exit).not.toHaveBeenCalled();
-        expect(logger.error).toHaveBeenCalledWith({ error: 'database busy', msg: 'Pending notice replay failed; continuing startup' });
+        expect(logger.error).toHaveBeenCalledWith({ error: new Error('database busy'), msg: 'Pending notice replay failed; continuing startup' });
     });
 
     test('both sessions opening report open/open, never exit and leave no pending timer', async () => {
@@ -370,7 +361,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         expect(outcome).toEqual({ conversation: 'open', perch: 'disabled' });
         expect(exit).not.toHaveBeenCalled();
         expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'perch boom', msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
+        expect(logger.error).toHaveBeenCalledWith({ error: new Error('perch boom'), msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
     });
 
     test('a non-Error perch rejection is logged as its string form', async () => {

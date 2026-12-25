@@ -317,7 +317,7 @@ describe('approved outbound action executor across processes', () => {
         expect(await processA.executeOnce()).toEqual({ executed: 0, failed: 0, unverified: 0 });
         expect(store.current()).toEqual(claimB);
         expect(loggerA.warn).toHaveBeenCalledWith(
-            { actionId: ACTION_ID, outcome: { state: 'failed', lastError: 'session expired', failureKind: 'transient' } },
+            { actionId: ACTION_ID, outcome: { state: 'failed' } },
             'Approved outbound action outcome not recorded: its claim was already resolved elsewhere'
         );
 

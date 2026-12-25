@@ -24,6 +24,9 @@ import type { z } from 'zod';
 import type { FetchLike } from './types';
 import {
     InvariantViolationError,
+    readerText,
+    withCause,
+    withReaderText,
     ZoteroAuthError,
     ZoteroError,
     ZoteroNotFoundError,
@@ -336,8 +339,11 @@ export class ZoteroRequester {
                 { timeout: true, idempotent: meta.idempotent, path: meta.label }
             );
         }
-        const detail = error instanceof Error ? error.message : String(error);
-        return new ZoteroServerError(`Zotero request to ${meta.label} failed: ${detail}${suffix}`, { idempotent: meta.idempotent, path: meta.label });
+        const failure = `Zotero request to ${meta.label} failed`;
+        return withReaderText(
+            withCause(new ZoteroServerError(`${failure}${suffix}`, { idempotent: meta.idempotent, path: meta.label }), error),
+            `${failure}: ${readerText(error)}${suffix}`
+        );
     }
 
     async #statusError(response: Response, meta: SendMeta): Promise<ZoteroError> {
@@ -345,31 +351,33 @@ export class ZoteroRequester {
         const path = meta.label;
         const text = await bodyText(response);
         if(status === 401 || status === 403) {
-            return new ZoteroAuthError(
-                `Zotero refused access to ${path} (HTTP ${status}): the API key is invalid or cannot reach group ${this.#groupId}. ${text}`,
-                { status, path }
-            );
+            const refusal = `Zotero refused access to ${path} (HTTP ${status}): the API key is invalid or cannot reach group ${this.#groupId}.`;
+            return withReaderText(new ZoteroAuthError(refusal, { status, path }), `${refusal} ${text}`);
         }
         if(status === 404) {
             return new ZoteroNotFoundError(`Zotero has no such object: ${path}`, { path });
         }
         if(status === 412) {
             const currentVersion = intHeader(response.headers, 'Last-Modified-Version');
-            return new ZoteroVersionConflictError(
-                `Zotero rejected a version precondition on ${path} (HTTP 412): ${text}`,
-                currentVersion === undefined ? { path } : { currentVersion, path }
+            const conflict = `Zotero rejected a version precondition on ${path} (HTTP 412)`;
+            return withReaderText(
+                new ZoteroVersionConflictError(conflict, currentVersion === undefined ? { path } : { currentVersion, path }),
+                `${conflict}: ${text}`
             );
         }
         if(status === 413) {
             return new ZoteroQuotaError('Zotero storage is full or the file exceeds the plan limit; Craig owns the storage plan (HTTP 413)', { status, path });
         }
         if(status >= 500 || status === 409) {
-            return new ZoteroServerError(
-                `Zotero server error on ${path} (HTTP ${status}): ${text}${meta.idempotent ? '' : AMBIGUOUS_WRITE}`,
-                { status, idempotent: meta.idempotent, path }
+            const failure = `Zotero server error on ${path} (HTTP ${status})`;
+            const suffix = meta.idempotent ? '' : AMBIGUOUS_WRITE;
+            return withReaderText(
+                new ZoteroServerError(`${failure}${suffix}`, { status, idempotent: meta.idempotent, path }),
+                `${failure}: ${text}${suffix}`
             );
         }
-        return new ZoteroError(`Zotero rejected the request to ${path} (HTTP ${status}): ${text}`, undefined, { status, path });
+        const rejection = `Zotero rejected the request to ${path} (HTTP ${status})`;
+        return withReaderText(new ZoteroError(rejection, undefined, { status, path }), `${rejection}: ${text}`);
     }
 
     async #parse<T>(response: Response, path: string, schema: z.ZodType<T> | undefined): Promise<T> {

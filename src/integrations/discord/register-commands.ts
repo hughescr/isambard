@@ -31,7 +31,7 @@ export async function registerAllCommands(
         logger.info({ count: commands.length, msg: 'Slash commands registered' });
     } catch (err) {
         logger.error({
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
             msg:   'Failed to register slash commands — bot continues without updated commands',
         });
         // Continue — command registration failure is non-fatal

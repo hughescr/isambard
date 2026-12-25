@@ -13,18 +13,17 @@ export interface SafeAsyncLogger {
  *
  * @param handler - The async event handler to wrap
  * @param logger - Logger instance for error reporting
- * @param context - Optional context string to prefix error messages (e.g. 'SIGINT handler')
+ * @param context - The text of the log line, which says whose handler failed (e.g. 'SIGINT handler')
  * @returns A synchronous void-returning function that runs the handler and logs errors
  */
 export function safeAsyncHandler<TArgs extends unknown[]>(
     handler: (...args: TArgs) => Promise<void>,
     logger: SafeAsyncLogger,
-    context?: string
+    context = 'Unhandled error in an event handler'
 ): (...args: TArgs) => void {
     return (...args: TArgs): void => {
         void handler(...args).catch((error: unknown) => {
-            const message = context ? `${context}: ${String(error)}` : String(error);
-            logger.error(message, { error });
+            logger.error(context, { error });
         });
     };
 }

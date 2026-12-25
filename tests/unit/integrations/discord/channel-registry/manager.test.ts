@@ -281,7 +281,7 @@ describe('ChannelRegistryManager', () => {
             ]);
         });
 
-        it('stringifies a non-Error rejection reason in the skip warning', async () => {
+        it('logs a rejection reason that is not an Error in the skip warning', async () => {
             const failing = createChannelId('failing-with-status');
             backend.getChannelsByScope = mock((guildId: string) => Promise.resolve(
                 guildId === homeGuildId ? [createMockStorageRecord({ channelId: failing })] : []
@@ -294,7 +294,7 @@ describe('ChannelRegistryManager', () => {
             expect(await manager.getChannel(failing)).toBeNull();
             expect(mockLogger.warn).toHaveBeenCalledWith({
                 channelId: failing,
-                error:     '429',
+                error:     429,
                 msg:       'Skipping channel: Discord API error',
             });
         });
@@ -568,12 +568,12 @@ describe('ChannelRegistryManager', () => {
             await expect(manager.getChannel(channelId)).resolves.toBeNull();
             expect(mockLogger.warn).toHaveBeenCalledWith({
                 channelId,
-                error: 'forbidden',
+                error: new Error('forbidden'),
                 msg:   'Failed to fetch channel from Discord API',
             });
         });
 
-        it('warns with the stringified value when a stored channel fetch rejects with a non-Error', async () => {
+        it('warns with the value itself when a stored channel fetch rejects with a non-Error', async () => {
             const channelId = createChannelId('unavailable-non-error');
             backend.getChannel = mock(() => Promise.resolve(createMockStorageRecord({ channelId })));
             // eslint-disable-next-line typescript/prefer-promise-reject-errors -- a non-Error rejection reason is the case under test
@@ -1036,7 +1036,7 @@ describe('ChannelRegistryManager', () => {
             expect(mockLogger.warn).toHaveBeenCalledWith({
                 channelId,
                 wellKnownType: 'general',
-                error:         'forbidden',
+                error:         new Error('forbidden'),
                 msg:           'Failed to fetch well-known channel from Discord API',
             });
         });
@@ -1544,7 +1544,7 @@ describe('ChannelRegistryManager', () => {
             });
             expect(mockLogger.warn).toHaveBeenCalledWith({
                 channelId: failing,
-                error:     'rate limited',
+                error:     new Error('rate limited'),
                 msg:       'Skipping channel: Discord API error',
             });
         });

@@ -5,7 +5,7 @@ import type https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { fetchUnderHostPolicy, type UrlFetchOptions } from '../../../../src/agent/zotero/url-fetch';
-import { ZoteroFileError, ZoteroUrlFetchError } from '../../../../src/errors';
+import { readerText, ZoteroFileError, ZoteroUrlFetchError } from '../../../../src/errors';
 
 interface FakeReply {
     status:     number
@@ -100,8 +100,8 @@ describe('fetchUnderHostPolicy', () => {
             const error = await fetchError('http://localhost/x', baseOptions({ resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching http://localhost/x was refused: host \'localhost\' is loopback');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'http://localhost/x', reason: 'host \'localhost\' is loopback' });
+            expect(readerText(error)).toBe('Fetching http://localhost/x was refused: host \'localhost\' is loopback');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'localhost', reason: 'the host policy does not allow it' });
             expect(resolved).toEqual([]);
             expect(calls).toEqual([]);
         });
@@ -112,7 +112,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://other.com/', baseOptions({ policy: { allowlist: ['example.org'] }, resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://other.com/', reason: 'host \'other.com\' is not in the allowlist' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'other.com', reason: 'the host policy does not allow it' });
+            expect(readerText(error)).toBe('Fetching https://other.com/ was refused: host \'other.com\' is not in the allowlist');
         });
     });
 
@@ -124,8 +125,8 @@ describe('fetchUnderHostPolicy', () => {
             const error = await fetchError('https://evil.test/', baseOptions({ resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://evil.test/', reason: 'resolves to a blocked address' });
-            expect((error as ZoteroUrlFetchError).message).toStartWith('Fetching https://evil.test/ was refused: resolves to a blocked address (IP address ');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'evil.test', reason: 'resolves to a blocked address' });
+            expect(readerText(error)).toStartWith('Fetching https://evil.test/ was refused: resolves to a blocked address (IP address ');
             expect(calls).toEqual([]);
         });
 
@@ -135,7 +136,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://mixed.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://mixed.test/', reason: 'resolves to a blocked address' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'mixed.test', reason: 'resolves to a blocked address' });
             expect(calls).toEqual([]);
         });
 
@@ -145,8 +146,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://odd.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://odd.test/', reason: 'resolver returned a malformed address' });
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://odd.test/ was refused: resolver returned a malformed address');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'odd.test', reason: 'resolver returned a malformed address' });
+            expect(readerText(error)).toBe('Fetching https://odd.test/ was refused: resolver returned a malformed address');
             expect(calls).toEqual([]);
         });
 
@@ -156,7 +157,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://nowhere.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://nowhere.test/', reason: 'host has no addresses' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'nowhere.test', reason: 'host has no addresses' });
             expect(calls).toEqual([]);
         });
 
@@ -168,8 +169,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://gone.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://gone.test/', reason: 'could not resolve the host' });
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://gone.test/ failed: could not resolve the host (ENOTFOUND)');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'gone.test', reason: 'could not resolve the host' });
+            expect(readerText(error)).toBe('Fetching https://gone.test/ failed: could not resolve the host (ENOTFOUND)');
         });
 
         test('pins the canonical validated address and never resolves twice in a hop', async () => {
@@ -222,7 +223,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://late.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://late.test/', reason: 'resolves to a blocked address' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'late.test', reason: 'resolves to a blocked address' });
             expect(calls).toEqual([]);
         });
 
@@ -274,7 +275,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://paper.test/', baseOptions({ resolve, request, checkAddress: () => ({ ok: false, reason: 'nope' }) }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://paper.test/ was refused: resolves to a blocked address (nope)');
+            expect(readerText(error)).toBe('Fetching https://paper.test/ was refused: resolves to a blocked address (nope)');
             expect(calls).toEqual([]);
         });
     });
@@ -311,7 +312,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'http://169.254.169.254/latest', reason: 'IP address 169.254.169.254 is in a blocked range (loopback/private/link-local)' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: '169.254.169.254', reason: 'the host policy does not allow it' });
+            expect(readerText(error)).toBe('Fetching http://169.254.169.254/latest was refused: IP address 169.254.169.254 is in a blocked range (loopback/private/link-local)');
             expect(calls).toHaveLength(1);
         });
 
@@ -321,7 +323,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/r0', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/r0', reason: 'too many redirects' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'too many redirects' });
             expect(calls).toHaveLength(6);
         });
 
@@ -345,7 +347,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/', reason: 'redirect without a Location', status: 302 });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'redirect without a Location', status: 302 });
         });
     });
 
@@ -357,8 +359,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 404');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'HTTP 404', status: 404 });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: HTTP 404');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'HTTP 404', status: 404 });
         });
 
         test('refuses HTTP 206 even if the body looks like a complete PDF', async () => {
@@ -366,8 +368,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 206');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'HTTP 206', status: 206 });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: HTTP 206');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'HTTP 206', status: 206 });
         });
 
         test('treats %PDF- bytes as a PDF whatever the content type says', async () => {
@@ -412,7 +414,8 @@ describe('fetchUnderHostPolicy', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ maxPdfBytes: 10, resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroFileError);
-            expect((error as ZoteroFileError).message).toBe('The PDF at https://a.test/x is larger than the 10-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
+            expect((error as ZoteroFileError).message).toBe('The fetched PDF is larger than the 10-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
+            expect(readerText(error)).toBe('The PDF at https://a.test/x is larger than the 10-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
             expect((error as ZoteroFileError).context).toEqual({ reason: 'too_large', limit: 10 });
         });
 
@@ -438,7 +441,8 @@ describe('fetchUnderHostPolicy', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'unsupported content-type application/json' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'unsupported content-type' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: unsupported content-type application/json');
         });
 
         test('refuses a response with no content type that is not a PDF', async () => {
@@ -446,7 +450,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'unsupported content-type (none)' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'unsupported content-type' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: unsupported content-type (none)');
         });
 
         test('refuses a response with an empty content type that is not a PDF', async () => {
@@ -454,7 +459,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'unsupported content-type (none)' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'unsupported content-type' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: unsupported content-type (none)');
         });
 
         test('refuses HTML when only a PDF is acceptable', async () => {
@@ -463,7 +469,8 @@ describe('fetchUnderHostPolicy', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ accept: 'pdf', resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroFileError);
-            expect((error as ZoteroFileError).message).toBe('https://a.test/x is not a PDF (text/html)');
+            expect((error as ZoteroFileError).message).toBe('The fetched file is not a PDF');
+            expect(readerText(error)).toBe('https://a.test/x is not a PDF (text/html)');
             expect((error as ZoteroFileError).context).toEqual({ reason: 'not_pdf' });
         });
 
@@ -472,8 +479,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: ECONNRESET');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'ECONNRESET' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: ECONNRESET');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'connection failed' });
         });
 
         test('reports a connect failure that carries only an error code', async () => {
@@ -483,8 +490,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://x.test/a.pdf', baseOptions({ resolve: xResolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://x.test/a.pdf failed: ECONNREFUSED');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://x.test/a.pdf', reason: 'ECONNREFUSED' });
+            expect(readerText(error)).toBe('Fetching https://x.test/a.pdf failed: ECONNREFUSED');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'x.test', reason: 'connection failed' });
         });
 
         test('reports a bare connection failure with no message or code', async () => {
@@ -494,7 +501,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://x.test/a.pdf', baseOptions({ resolve: xResolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://x.test/a.pdf failed: connection failed');
+            expect(readerText(error)).toBe('Fetching https://x.test/a.pdf failed: connection failed');
         });
 
         test('prefers an error message over its code', async () => {
@@ -502,19 +509,21 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: connect ECONNREFUSED 8.8.8.8:443');
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: connect ECONNREFUSED 8.8.8.8:443');
+            expect((error as Error).cause).toMatchObject({ code: 'ECONNREFUSED' });
         });
 
         test.each([
-            ['an HTTP error status', { status: 503 }, 'HTTP 503'],
-            ['a mid-body failure', { status: 200, headers: { 'Content-Type': 'application/pdf' }, chunks: ['%PDF-'], bodyError: new Error('socket hang up') }, 'socket hang up'],
-        ] as [string, FakeReply, string][])('with several answers, %s is final: one resolution, one request', async (_label, reply, reason) => {
+            ['an HTTP error status', { status: 503 }, 'HTTP 503', 'HTTP 503'],
+            ['a mid-body failure', { status: 200, headers: { 'Content-Type': 'application/pdf' }, chunks: ['%PDF-'], bodyError: new Error('socket hang up') }, 'connection failed', 'socket hang up'],
+        ] as [string, FakeReply, string, string][])('with several answers, %s is final: one resolution, one request', async (_label, reply, reason, told) => {
             const { resolve: multi, calls: resolved } = resolver({ 'multi.test': ['2606:4700::1', '8.8.8.8', '8.8.4.4'] });
             const { request, calls } = fakeTransport(() => reply);
 
             const error = await fetchError('https://multi.test/a.pdf', baseOptions({ resolve: multi, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toMatchObject({ url: 'https://multi.test/a.pdf', reason });
+            expect((error as ZoteroUrlFetchError).context).toMatchObject({ host: 'multi.test', reason });
+            expect(readerText(error)).toBe(`Fetching https://multi.test/a.pdf failed: ${told}`);
             expect(calls).toHaveLength(1);
             expect(resolved).toEqual(['multi.test']);
         });
@@ -525,7 +534,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'no response within 30 s' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'no response within 30 s' });
         });
 
         test('reports a body that fails mid-stream', async () => {
@@ -533,7 +542,8 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'socket hang up' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'connection failed' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: socket hang up');
         });
 
         test('reads a body shorter than the PDF magic', async () => {

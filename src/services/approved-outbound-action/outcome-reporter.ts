@@ -106,7 +106,7 @@ export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeR
                 // eslint-disable-next-line no-await-in-loop -- one card edit at a time keeps every card's edits in outcome order.
                 delivered = await deliver(action);
             } catch (err: unknown) {
-                logger.warn({ actionId: action.id, error: err instanceof Error ? err.message : String(err) }, 'Approved outbound action outcome report failed; will retry');
+                logger.warn({ actionId: action.id, error: err }, 'Approved outbound action outcome report failed; will retry');
                 delivered = false;
             }
             if(!delivered) {

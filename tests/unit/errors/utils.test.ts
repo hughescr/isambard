@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { IsambardError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
+import { readerText } from '@/errors/reader-text';
 import { PathSecurityError, MediaProcessingError } from '@/errors/utils';
 
 describe('PathSecurityError', () => {
@@ -59,15 +60,19 @@ describe('MediaProcessingError', () => {
         expect(error.context.operation).toBe('ffmpeg-spectrogram');
     });
 
-    test('should store detail in context when provided', () => {
+    test('keeps what the program printed out of its message and fields, and gives it to the reader', () => {
         const error = new MediaProcessingError('failed', 'ffprobe', 'stderr output');
-        expect(error.context.detail).toBe('stderr output');
+        expect(error.detail).toBe('stderr output');
+        expect(error.message).toBe('failed');
+        expect(error.context).toEqual({ operation: 'ffprobe' });
+        expect(JSON.stringify(error)).not.toContain('stderr output');
+        expect(readerText(error)).toBe('failed: stderr output');
     });
 
-    test('should omit detail from context when not provided', () => {
+    test('without a detail the reader gets the message', () => {
         const error = new MediaProcessingError('failed', 'ffprobe');
-        expect(error.context.detail).toBeUndefined();
-        expect(Object.keys(error.context)).not.toContain('detail');
+        expect(error.detail).toBeUndefined();
+        expect(readerText(error)).toBe('failed');
     });
 
     test('should set cause when provided', () => {

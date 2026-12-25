@@ -15,7 +15,7 @@
 import type { Database } from 'bun:sqlite';
 import path from 'node:path';
 import { dropVecTables, ensureVecTables, MEMORY_DATABASE_PATH, type VecDatabase } from '../src/storage';
-import { DatabaseOpenRefusedError, TransactionRollbackFailedError } from '@/errors';
+import { DatabaseOpenRefusedError, readerString, readerText, TransactionRollbackFailedError } from '@/errors';
 
 /** The machine bindings the script needs. */
 export interface RebuildVectorsDeps {
@@ -114,7 +114,7 @@ export function run(argv: readonly string[], deps: RebuildVectorsDeps): number {
         deps.log('Every live memory is now pending. Start Izzy with vector indexing enabled: the embedding worker re-embeds every memory in the background, and semantic search finds a memory only once it has been re-embedded.');
         return EXIT_REBUILT;
     } catch (error) {
-        deps.log(error instanceof DatabaseOpenRefusedError ? error.message : `Unexpected error: ${String(error)}. ${failureConsequence(error, dropped)}`);
+        deps.log(error instanceof DatabaseOpenRefusedError ? readerText(error) : `Unexpected error: ${readerString(error)}. ${failureConsequence(error, dropped)}`);
         return EXIT_FAILED;
     } finally {
         db?.close();

@@ -87,7 +87,7 @@ export function createReadyHandler(): (client: Client) => void {
  * ```
  */
 function errorHandler(error: Error): void {
-    logger.error({ error, msg: `Discord client error: ${error.message}` });
+    logger.error({ error, msg: 'Discord client error' });
 }
 
 export function createErrorHandler(): (error: Error) => void {

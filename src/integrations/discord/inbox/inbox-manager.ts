@@ -284,11 +284,10 @@ export class InboxManager {
                 }
                 return { status: 'success' as const, channelId, messages: unreadMessages };
             } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
                 logger.warn({
                     channelId,
                     error,
-                    msg: `Failed to load unread messages for channel: ${message}`,
+                    msg: 'Failed to load unread messages for channel',
                 });
                 // Continue processing other channels despite errors
                 return { status: 'failed' as const, channelId, messages: [] as UnreadMessage[] };

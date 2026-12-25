@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 import {
     extractEmbeddedSubtitles,
     transcribeWithWhisperKit,
@@ -54,7 +54,8 @@ describe('extractEmbeddedSubtitles', () => {
         } catch (error) {
             expect(error).toBeInstanceOf(MediaProcessingError);
             const mediaError = error as MediaProcessingError;
-            expect(mediaError.message).toContain('no subtitle track');
+            expect(mediaError.message).toBe('Subtitle extraction failed with exit code 9');
+            expect(readerText(mediaError)).toBe('Subtitle extraction failed with exit code 9: no subtitle track');
             expect(mediaError.context.operation).toBe('ffmpeg-subtitle');
         }
     });
@@ -65,7 +66,7 @@ describe('extractEmbeddedSubtitles', () => {
             expect.unreachable('extractEmbeddedSubtitles should throw');
         } catch (error) {
             expect(error).toBeInstanceOf(MediaProcessingError);
-            expect((error as MediaProcessingError).message).toContain('ffmpeg exited with code 9');
+            expect(readerText(error)).toBe('Subtitle extraction failed with exit code 9: ffmpeg exited with code 9');
         }
     });
 });
@@ -139,15 +140,17 @@ describe('getSubtitlesOrTranscription', () => {
 
     it.each(['\n', ' ', ' \t\r\n '])('uses the exit-code fallback detail when ffmpeg stderr is whitespace-only (%j)', async (stderr) => {
         await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner(stderr, 3))).rejects.toMatchObject({
-            message: 'Subtitle extraction failed with exit code 3: ffmpeg exited with code 3',
-            context: { operation: 'ffmpeg-subtitle', detail: 'ffmpeg exited with code 3' },
+            message: 'Subtitle extraction failed with exit code 3',
+            context: { operation: 'ffmpeg-subtitle' },
+            detail:  'ffmpeg exited with code 3',
         });
     });
 
     it('keeps non-blank ffmpeg stderr verbatim, whitespace included', async () => {
         await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner(' bad stream\n', 3))).rejects.toMatchObject({
-            message: 'Subtitle extraction failed with exit code 3:  bad stream\n',
-            context: { operation: 'ffmpeg-subtitle', detail: ' bad stream\n' },
+            message: 'Subtitle extraction failed with exit code 3',
+            context: { operation: 'ffmpeg-subtitle' },
+            detail:  ' bad stream\n',
         });
     });
 

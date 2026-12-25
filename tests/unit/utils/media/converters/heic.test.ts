@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from 'bun:test';
 import { mockHeicConvert, resetHeicConvertImpl } from '../../../../setup';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 import { needsConversion, convert } from '@/utils/media/converters/heic';
 
 describe('HEIC Image Converter', () => {
@@ -96,7 +96,8 @@ describe('HEIC Image Converter', () => {
             }
 
             expect(caughtError).toBeInstanceOf(MediaProcessingError);
-            expect((caughtError as MediaProcessingError).message).toBe('HEIC conversion failed: Invalid HEIC data');
+            expect((caughtError as MediaProcessingError).message).toBe('HEIC conversion failed');
+            expect(readerText(caughtError)).toBe('HEIC conversion failed: Invalid HEIC data');
             expect((caughtError as MediaProcessingError).context.operation).toBe('heic-convert');
         });
 
@@ -116,7 +117,7 @@ describe('HEIC Image Converter', () => {
             }
 
             expect(caughtError).toBeDefined();
-            expect(caughtError?.message).toBe('HEIC conversion failed: Underlying HEIC parse failure');
+            expect(caughtError?.message).toBe('HEIC conversion failed');
             expect(caughtError?.cause).toBe(originalError);
         });
 
@@ -149,7 +150,7 @@ describe('HEIC Image Converter', () => {
             expect(options.format).toBe('PNG');
         });
 
-        test('reports the stringified error when heicConvert rejects with a non-Error value', async () => {
+        test('gives the reader the text of a value that is not an Error', async () => {
             // Kills the llm mutant that replaces `String(error)` with `''` in the catch
             // branch's non-Error fallback: a rejection that isn't an Error instance must
             // still surface its stringified value in the wrapped error message.
@@ -165,7 +166,7 @@ describe('HEIC Image Converter', () => {
             }
 
             expect(caughtError).toBeInstanceOf(MediaProcessingError);
-            expect((caughtError as MediaProcessingError).message).toBe('HEIC conversion failed: raw string failure');
+            expect(readerText(caughtError)).toBe('HEIC conversion failed: raw string failure');
         });
     });
 });

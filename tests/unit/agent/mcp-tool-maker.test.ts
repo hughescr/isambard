@@ -6,6 +6,7 @@ import { makeHealthRegistry } from '../../helpers/fake-health-registry';
 import { callTool, listSdkTools } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { createToolMaker, mcpRefusal, toolFailingWith } from '@/agent/mcp-helpers';
+import { withReaderText } from '@/errors';
 import type { ReconnectionLoop } from '@/services';
 
 const refusal = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
@@ -76,13 +77,14 @@ describe('createToolMaker', () => {
     });
 
     test.each([
-        ['an Error by its message', new Error('oops'), 'oops'],
-        ['anything else as text',   42,                '42'],
-    ])('answers and logs %s when the handler rejects', async (_title, thrown, message) => {
+        ['an Error with its message',    new Error('oops'),                                     'oops'],
+        ['an Error with its fuller text', withReaderText(new Error('short'), 'the whole story'), 'the whole story'],
+        ['anything else as text',        42,                                                    '42'],
+    ])('answers %s and logs the value itself when the handler rejects', async (_title, thrown, text) => {
         handler.mockRejectedValue(thrown);
 
-        expect(await run(createToolMaker())).toEqual(refusal(`Error: ${message}`));
-        expect(mockLogger.warn.mock.calls).toEqual([[{ tool: 'myTool', error: message }, 'MCP tool error']]);
+        expect(await run(createToolMaker())).toEqual(refusal(`Error: ${text}`));
+        expect(mockLogger.warn.mock.calls).toEqual([[{ tool: 'myTool', error: thrown }, 'MCP tool error']]);
     });
 
     test('gives a failure to the server\'s own answer, with the tool name, instead of the standard one', async () => {
@@ -103,9 +105,9 @@ describe('createToolMaker', () => {
     });
 });
 
-test('toolFailingWith answers a failure with its own words and the message, and logs nothing', async () => {
+test('toolFailingWith answers a failure with its own words and the error\'s fullest text, and logs nothing', async () => {
     mockLogger.warn.mockClear();
-    handler.mockReset().mockRejectedValueOnce(new Error('disk full')).mockRejectedValueOnce('plain').mockResolvedValueOnce(OK);
+    handler.mockReset().mockRejectedValueOnce(withReaderText(new Error('short'), 'disk full')).mockRejectedValueOnce('plain').mockResolvedValueOnce(OK);
     const maker = toolFailingWith('Error viewing memory');
 
     expect(await run(maker)).toEqual(refusal('Error viewing memory: disk full'));

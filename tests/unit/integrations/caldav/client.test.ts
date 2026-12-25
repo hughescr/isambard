@@ -1,6 +1,7 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest, spyOn } from 'bun:test';
+import { printedCalls } from '../../../helpers/printed-log';
 import { mockLogger } from '../../../setup';
-import { CaldavAuthError, CaldavTimeoutError } from '@/errors';
+import { CaldavAuthError, CaldavTimeoutError, readerText, withReaderText } from '@/errors';
 import { createCalendarServerId, type CalendarServerEntry } from '@/integrations/caldav/calendar-registry/types';
 import { CalDAVClient, type CalDAVClientDependencies } from '@/integrations/caldav/client';
 import type { CalendarEventsResult } from '@/integrations/caldav/types';
@@ -204,45 +205,10 @@ describe('CalDAVClient.discoverCalendars', () => {
         ).rejects.toBeInstanceOf(CaldavAuthError);
     });
 
-    test('includes serverUrl in CaldavAuthError context', async () => {
+    test('a failed connection keeps its cause, and leaves the URL and the user name out of its message and context', async () => {
+        const failure = new Error('Connection refused');
         mockCreateDAVClient.mockImplementation(async (): Promise<never> => {
-            throw new Error('Connection refused');
-        });
-
-        const client = createClient();
-        let thrown: unknown;
-        try {
-            await client.discoverCalendars('https://bad.example.com', 'user', 'pass');
-        } catch (e) {
-            thrown = e;
-        }
-
-        expect(thrown).toBeInstanceOf(CaldavAuthError);
-        const err = thrown as CaldavAuthError;
-        expect(err.context).toMatchObject({ serverUrl: 'https://bad.example.com' });
-    });
-
-    test('originalError context carries the actual failure, not a blank string', async () => {
-        mockCreateDAVClient.mockImplementation(async (): Promise<never> => {
-            throw new Error('Connection refused');
-        });
-
-        const client = createClient();
-        let thrown: unknown;
-        try {
-            await client.discoverCalendars('https://bad.example.com', 'user', 'pass');
-        } catch (e) {
-            thrown = e;
-        }
-
-        expect(thrown).toBeInstanceOf(CaldavAuthError);
-        const err = thrown as CaldavAuthError;
-        expect(err.context?.originalError).toBe(String(new Error('Connection refused')));
-    });
-
-    test('does not leak the username into CaldavAuthError context', async () => {
-        mockCreateDAVClient.mockImplementation(async (): Promise<never> => {
-            throw new Error('Connection refused');
+            throw failure;
         });
 
         const client = createClient();
@@ -255,7 +221,10 @@ describe('CalDAVClient.discoverCalendars', () => {
 
         expect(thrown).toBeInstanceOf(CaldavAuthError);
         const err = thrown as CaldavAuthError;
-        expect(Object.keys(err.context ?? {}).toSorted((a, b) => a.localeCompare(b))).toEqual(['originalError', 'serverUrl']);
+        expect(err.message).toBe('Failed to connect to CalDAV server');
+        expect(err.context).toBeUndefined();
+        expect(err.cause).toBe(failure);
+        expect(readerText(err)).toBe('Failed to connect to CalDAV server: https://bad.example.com');
     });
 
     test('labels discover-calendar timeouts as fetchCalendars', async () => {
@@ -269,16 +238,6 @@ describe('CalDAVClient.discoverCalendars', () => {
         jest.advanceTimersByTime(50);
         await expect(pending)
             .rejects.toMatchObject({ context: { operation: 'fetchCalendars' } });
-    });
-
-    test('includes the CalDAV server URL in authentication errors', async () => {
-        mockCreateDAVClient.mockImplementation(async (): Promise<never> => {
-            throw new Error('Connection refused');
-        });
-
-        const client = createClient();
-        await expect(client.discoverCalendars('https://bad.example.com', 'user', 'pass'))
-            .rejects.toThrow('Failed to connect to CalDAV server: https://bad.example.com');
     });
 });
 
@@ -643,7 +602,7 @@ describe('CalDAVClient.getEvents', () => {
             unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: 'the server does not list this calendar at its registered path' }],
         });
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { serverUrl: 'https://caldav.example.com', calendars: ['Personal'] },
+            { serverId: '00000000-0000-0000-0000-000000000001', calendars: 1 },
             'Registered calendars are not listed by the CalDAV server; reporting them as unavailable'
         );
     });
@@ -665,7 +624,7 @@ describe('CalDAVClient.getEvents', () => {
         expect(result.events.map(event => event.calendarLabel)).toEqual(['Listed']);
         expect(result.unavailable.map(entry => entry.calendar)).toEqual(['Gone', 'Also gone']);
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { serverUrl: 'https://caldav.example.com', calendars: ['Gone', 'Also gone'] },
+            { serverId: '00000000-0000-0000-0000-000000000001', calendars: 2 },
             'Registered calendars are not listed by the CalDAV server; reporting them as unavailable'
         );
     });
@@ -819,9 +778,28 @@ describe('CalDAVClient.getEvents', () => {
         expect(told).not.toContain('s3cr3t-token');
         expect(told).not.toContain('caldav.example.com');
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { error, serverUrl: 'https://alice:s3cr3t-token@caldav.example.com' },
+            { error, serverId: '00000000-0000-0000-0000-000000000001' },
             'Failed to fetch events from CalDAV server, continuing with partial results'
         );
+    });
+
+    test('prints neither the server URL nor a calendar name when a server cannot be read or does not list a calendar', async () => {
+        const server = makeServer({ serverUrl: 'https://caldav.example.com/?token=s3cr3t-token', calendars: [{ calendarPath: '/gone/', label: 'Dear Alice' }] });
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockCreateDAVClient.mockImplementationOnce(async (): Promise<never> => {
+            throw new TypeError('no answer from https://caldav.example.com/?token=s3cr3t-token');
+        });
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => []);
+
+        const client = createClient();
+        await client.getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+        await client.getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(printedCalls('warn')).toEqual([
+            '[WARN] Failed to fetch events from CalDAV server, continuing with partial results '
+            + '{"error":{"name":"CaldavAuthError","code":"CALDAV_AUTH_ERROR","cause":{"name":"TypeError"},"message":"Failed to connect to CalDAV server"},"serverId":"00000000-0000-0000-0000-000000000001"}',
+            '[WARN] {"serverId":"00000000-0000-0000-0000-000000000001","calendars":1} {"0":"Registered calendars are not listed by the CalDAV server; reporting them as unavailable"}',
+        ]);
     });
 
     test('calls fetchCalendarObjects with correct timeRange', async () => {
@@ -846,7 +824,7 @@ describe('CalDAVClient.getEvents', () => {
     test('returns empty results on network error (partial failure)', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<never> => {
-            throw new Error('Network error');
+            throw withReaderText(new Error('own words'), 'Network error');
         });
 
         const client = createClient();
@@ -854,7 +832,7 @@ describe('CalDAVClient.getEvents', () => {
         expect(events).toEqual([]);
         expect(unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason: REASON_OTHER }]);
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            expect.objectContaining({ serverUrl: expect.any(String) }),
+            { error: expect.any(Error), serverId: '00000000-0000-0000-0000-000000000001' },
             expect.stringContaining('Failed to fetch')
         );
     });
@@ -921,7 +899,7 @@ describe('CalDAVClient.getEvents', () => {
     test('no health events emitted when registry not configured', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<never> => {
-            throw new Error('Network error');
+            throw withReaderText(new Error('own words'), 'Network error');
         });
 
         // Should not crash when no health registry: getEvents swallows the
@@ -934,7 +912,7 @@ describe('CalDAVClient.getEvents', () => {
     test('no CONNECTION_LOST until 3 consecutive server failures', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<never> => {
-            throw new Error('Network error');
+            throw withReaderText(new Error('own words'), 'Network error');
         });
 
         const { registry, sendEvent } = makeHealthRegistry();
@@ -952,7 +930,7 @@ describe('CalDAVClient.getEvents', () => {
     test('emits CONNECTION_LOST after 3 consecutive server failures', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<never> => {
-            throw new Error('Network error');
+            throw withReaderText(new Error('own words'), 'Network error');
         });
 
         const { registry, sendEvent } = makeHealthRegistry();
@@ -977,7 +955,7 @@ describe('CalDAVClient.getEvents', () => {
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => {
             fetchCalendarsCallCount++;
             if(fetchCalendarsCallCount <= 3) {
-                throw new Error('Network error');
+                throw withReaderText(new Error('own words'), 'Network error');
             }
             return [makeDAVCalendar()];
         });
@@ -1002,7 +980,7 @@ describe('CalDAVClient.getEvents', () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => {
             if(shouldFail) {
-                throw new Error('Network error');
+                throw withReaderText(new Error('own words'), 'Network error');
             }
             return [];
         });
@@ -1130,7 +1108,7 @@ describe('CalDAVClient cache', () => {
     test('unavailable calendars keep server order across fresh, cached and failed servers', async () => {
         const unlisted = async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar({ url: '/calendars/testuser/OTHER/' })];
         const failure = async (): Promise<never> => {
-            throw new Error('Network error');
+            throw withReaderText(new Error('own words'), 'Network error');
         };
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars
@@ -1500,7 +1478,7 @@ describe('CalDAVClient timeout', () => {
         expect(signal?.aborted).toBe(true);
         expect(result).toEqual({ events: [], failed: [], unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: REASON_TIMEOUT }] });
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { error: expect.any(CaldavTimeoutError), serverUrl: server.serverUrl },
+            { error: expect.any(CaldavTimeoutError), serverId: server.serverId },
             'Failed to fetch events from CalDAV server, continuing with partial results'
         );
         const loggedError = (mockLogger.warn.mock.calls[0][0] as { error: CaldavTimeoutError }).error;

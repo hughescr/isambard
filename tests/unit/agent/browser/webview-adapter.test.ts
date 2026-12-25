@@ -564,9 +564,9 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         // Navigate once + exactly 2 reloads = 3 total attempts
         expect(fakeView.navigate).toHaveBeenCalledTimes(1);
         expect(fakeView.reload).toHaveBeenCalledTimes(2);
-        expect(mockLogger.warn).toHaveBeenCalledWith('navigate(https://example.com) timed out on attempt 1, retrying with reload()…');
-        expect(mockLogger.warn).toHaveBeenCalledWith('navigate(https://example.com) timed out on attempt 2, retrying with reload()…');
-        expect(mockLogger.warn).toHaveBeenCalledWith('navigate(https://example.com) timed out 3 times; closing view for lazy-reinit');
+        expect(mockLogger.warn).toHaveBeenCalledWith('navigate() timed out on attempt 1, retrying with reload()…');
+        expect(mockLogger.warn).toHaveBeenCalledWith('navigate() timed out on attempt 2, retrying with reload()…');
+        expect(mockLogger.warn).toHaveBeenCalledWith('navigate() timed out 3 times; closing view for lazy-reinit');
     });
 
     test('attaches a rejection handler to a timed-out navigation promise', async () => {
@@ -600,7 +600,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         }
         expect(caughtErr).toBeInstanceOf(BrowserNavigateTimeoutError);
         const err = caughtErr as BrowserNavigateTimeoutError;
-        expect(err.context.url).toBe('https://example.com');
+        expect(err.context.host).toBe('example.com');
         expect(err.context.attempts).toBe(3);
     });
 
@@ -660,7 +660,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         expect(closeTestErr).toBeInstanceOf(BrowserNavigateTimeoutError);
         // view = null was set despite close() throwing, so isClosed is true
         expect(adapter.isClosed).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith('v.close() threw during navigate timeout recovery: close failed');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ error: new Error('close failed'), msg: 'v.close() threw during navigate timeout recovery' });
     });
 
     test('navigate: close() throws a non-Error during timeout recovery — its string form is logged', async () => {
@@ -675,7 +675,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         });
 
         await expect(adapter.navigate('https://example.com')).rejects.toBeInstanceOf(BrowserNavigateTimeoutError);
-        expect(mockLogger.warn).toHaveBeenCalledWith('v.close() threw during navigate timeout recovery: socket gone');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ error: 'socket gone', msg: 'v.close() threw during navigate timeout recovery' });
     });
 
     test('navigate: reload() throws /pending/ error — falls back to close+reinit+navigate', async () => {

@@ -251,7 +251,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 return { status: 'sent', message };
             } catch (err) {
                 const error = err instanceof Error ? err.message : String(err);
-                this.deps.logger.warn({ error, channelId }, 'Discord send failed, attempting outbox queue');
+                this.deps.logger.warn({ error: err, channelId }, 'Discord send failed, attempting outbox queue');
                 outboxItem.progress.outcome = 'unknown';
                 outboxItem.progress.lastError = error;
                 outboxItem.progress.lastAttemptAt = new Date().toISOString();
@@ -293,7 +293,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 mayBePosted = err instanceof OutboxVerificationPendingError;
                 const failure = err instanceof OutboxVerificationPendingError ? err.cause : err;
                 const error = failure instanceof Error ? failure.message : String(failure);
-                this.deps.logger.warn({ error, channelId, sentParts: sentMessageIds.length }, 'Discord text send failed');
+                this.deps.logger.warn({ error: failure, channelId, sentParts: sentMessageIds.length }, 'Discord text send failed');
                 if(!shouldQueueTextFailure(err, options)) {
                     return { status: 'failed', error, sentMessageIds, chunkCount };
                 }
@@ -328,7 +328,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 throw err;
             }
             this.deps.logger.warn(
-                { error: err instanceof Error ? err.message : String(err), channelId },
+                { error: err, channelId },
                 'Discord fetchChannel failed, returning null'
             );
             return null;

@@ -25,9 +25,6 @@ export const EMAIL_TOOL_ERROR_SENTENCES: Readonly<Record<EmailToolErrorCode, str
     invalid_request: 'The request was refused before it reached the mail server: a mailbox or attachment reference in it is not one the mail server can have. Check the reference and try again.',
 };
 
-/** The most characters of a failure's own text the log keeps (the tool result carries none of it). */
-export const EMAIL_ERROR_LOG_DETAIL_MAX_CHARS = 500;
-
 /** A classified failure and the reference that ties its tool text to its log line. */
 export interface EmailToolFailure {
     code:      EmailToolErrorCode
@@ -75,12 +72,12 @@ export function classifyEmailToolError(error: unknown): EmailToolErrorCode {
  * What to log about a failed WildDuck call: its HTTP status, else its error's name — never its
  * message, which can carry WildDuck's response body.
  */
-export function failureDetail(err: unknown): { status: number } | { error: string } {
+export function failureDetail(err: unknown): { status: number } | { errorName: string } {
     const status = err instanceof WildDuckError ? err.context?.status : undefined;
     if(typeof status === 'number') {
         return { status };
     }
-    return { error: err instanceof Error ? err.name : typeof err };
+    return { errorName: err instanceof Error ? err.name : typeof err };
 }
 
 /**
@@ -96,15 +93,10 @@ export function newErrorReference(): string {
     return randomBytes(4).toString('hex');
 }
 
-/** `text` cut to {@link EMAIL_ERROR_LOG_DETAIL_MAX_CHARS}, ending with an ellipsis when cut. */
-function boundedDetail(text: string): string {
-    return text.length > EMAIL_ERROR_LOG_DETAIL_MAX_CHARS ? `${text.slice(0, EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)}…` : text;
-}
-
 /**
  * Classifies a failure and logs it — the tool, code and reference, a WildDuckError's status and
- * kind when it has them, the error's name and its text (bounded) — and returns the code and the
- * reference for the tool text. The log line never carries request headers or the access token.
+ * kind when it has them, and the error — and returns the code and the reference for the tool text.
+ * The log line never carries request headers or the access token.
  */
 export function recordEmailToolFailure(toolName: string, error: unknown, newReference: () => string = newErrorReference): EmailToolFailure {
     const failure: EmailToolFailure = { code: classifyEmailToolError(error), reference: newReference() };
@@ -115,8 +107,7 @@ export function recordEmailToolFailure(toolName: string, error: unknown, newRefe
         reference: failure.reference,
         ...(context?.status === undefined ? {} : { status: context.status }),
         ...(context?.kind === undefined ? {} : { kind: context.kind }),
-        error:     error instanceof Error ? error.name : typeof error,
-        detail:    boundedDetail(error instanceof Error ? error.message : String(error)),
+        error,
         msg:       'Email tool failed',
     });
     return failure;
@@ -134,8 +125,7 @@ export function emailToolErrorText(toolName: string, failure: EmailToolFailure):
  */
 export function answerEmailToolFailure(toolName: string, error: unknown, newReference: () => string = newErrorReference): CallToolResult {
     if(error instanceof EmailProcessingError) {
-        logger.warn({ tool: toolName, error: error.message, msg: 'Email tool failed' });
-        // Stryker disable next-line LlmProperty: mcpErrorResult reads an Error's message, and String() of that string-typed message is itself, so passing error or error.message gives the same "Error: <message>" text.
+        logger.warn({ tool: toolName, error, msg: 'Email tool failed' });
         return mcpErrorResult(error);
     }
     return mcpRefusal(emailToolErrorText(toolName, recordEmailToolFailure(toolName, error, newReference)));

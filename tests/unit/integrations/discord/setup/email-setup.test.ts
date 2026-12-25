@@ -10,7 +10,7 @@ import { getToolHandler } from '../../../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
-import { ChannelNotAccessibleError } from '@/errors';
+import { ChannelNotAccessibleError, WildDuckError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
@@ -512,7 +512,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         await getToolHandler(result.createEmailMcpServerInstance(), 'getEmailContent')({ message: 'Quarantine:20' });
 
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'outbox unavailable',
+            error: new Error('outbox unavailable'),
             msg:   'Failed to send restricted mailbox notification to admin channel',
         });
     });
@@ -650,7 +650,7 @@ describe('prepareInboundCard', () => {
         expect(sleep).toHaveBeenCalledTimes(2);
         expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'wildduck down', msg: 'Inbound card findings could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: new Error('wildduck down'), msg: 'Inbound card findings could not be computed' });
         expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
@@ -662,10 +662,10 @@ describe('prepareInboundCard', () => {
         expect(getFullMessage).toHaveBeenCalledTimes(3);
         expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: 'Message Quarantine:4 was not found', msg: 'Inbound card findings could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: new WildDuckError('Message Quarantine:4 was not found'), msg: 'Inbound card findings could not be computed' });
     });
 
-    it('logs a non-Error failure as text', async () => {
+    it('logs a failure that is not an Error', async () => {
         const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => {
             throw 'plain string failure';
         });
@@ -726,7 +726,7 @@ describe('prepareInboundCard', () => {
         expect(inboundPreviewUrlFor).not.toHaveBeenCalled();
         expect(result).toStrictEqual({ findingsLine: 'No findings' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'write refused', msg: 'Inbound card preview link could not be prepared' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: new Error('write refused'), msg: 'Inbound card preview link could not be prepared' });
         const logged = JSON.stringify(mockLogger.warn.mock.calls);
         for(const call of updateMessageMetadata.mock.calls) {
             expect(logged).not.toContain(storedToken(call[2]));
@@ -743,7 +743,7 @@ describe('prepareInboundCard', () => {
         expect(updateMessageMetadata).not.toHaveBeenCalled();
         expect(result).toStrictEqual({ findingsLine: 'No findings' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: 'Message Quarantine:4 was not found', msg: 'Inbound card preview link could not be prepared' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: new WildDuckError('Message Quarantine:4 was not found'), msg: 'Inbound card preview link could not be prepared' });
     });
 
     it('gives no preview URL, without a log line or a retry, when the URL function answers undefined', async () => {
@@ -765,7 +765,7 @@ describe('prepareInboundCard', () => {
 
         expect(inboundPreviewUrlFor).toHaveBeenCalledTimes(3);
         expect(result).toStrictEqual({ findingsLine: 'No findings' });
-        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'url broke', msg: 'Inbound card preview link could not be prepared' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: new Error('url broke'), msg: 'Inbound card preview link could not be prepared' });
     });
 
     it('still prepares the token when the findings fail', async () => {
@@ -1003,7 +1003,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
         await invoke(callbacks);
 
-        expect(mockLogger.error).toHaveBeenCalledWith({ error: 'offline', msg: expectedMessage });
+        expect(mockLogger.error).toHaveBeenCalledWith({ error: new Error('offline'), msg: expectedMessage });
     });
 
     it.each(['sent', 'queued', 'unavailable'] as const)('logs an admin notice only when it is neither sent nor queued: %s', async (status) => {
@@ -1019,7 +1019,7 @@ describe('buildEmailProcessorCallbacks', () => {
         await callbacks.onSafe?.(makeEmail(), makeVerdict());
 
         expect(mockLogger.error.mock.calls).toEqual(status === 'unavailable'
-            ? [[{ error: new ChannelNotAccessibleError(adminDiscordChannelId).message, msg: 'Failed to send safe-but-not-allowlisted notification to admin channel' }]]
+            ? [[{ error: new ChannelNotAccessibleError(adminDiscordChannelId), msg: 'Failed to send safe-but-not-allowlisted notification to admin channel' }]]
             : []);
         // The notice for Izzy does not depend on the one for the admin channel.
         expect(notify).toHaveBeenCalledTimes(1);

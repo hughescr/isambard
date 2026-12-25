@@ -172,7 +172,7 @@ describe('openCalendarRegistry', () => {
         expect(decrypted()).toEqual(['first-password']);
         expect(progress()).toEqual(progressRow(REMAINS_LEFT));
         expect(mockLogger.warn.mock.calls).toEqual([[{
-            error: { code: 'STORAGE_ERROR', message: 'StorageError: another connection still uses the database' },
+            error: failure,
             msg:   'Could not rewrite the database file; old plain-text calendar passwords can remain in it until a later start succeeds',
         }]]);
 

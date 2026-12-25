@@ -8,6 +8,7 @@ import {
     MAX_IMAGE_SIZE_BYTES,
     isSupportedImageType
 } from './types';
+import { readerText } from '@/errors';
 
 export const FETCH_TIMEOUT_MS = 30_000;
 
@@ -50,7 +51,7 @@ export async function fetchImage(
                 filename:    metadata.filename,
                 contentType: metadata.contentType,
                 size:        metadata.size,
-                error:       errorMessage,
+                status:      response.status,
                 msg:         `Failed to fetch image: ${metadata.filename}`,
             });
             return {
@@ -91,12 +92,11 @@ export async function fetchImage(
             },
         };
     } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
         logger.error({
             filename:    metadata.filename,
             contentType: metadata.contentType,
             size:        metadata.size,
-            error:       errorMessage,
+            error,
             msg:         `Failed to fetch/convert image: ${metadata.filename}`,
         });
         return {
@@ -105,7 +105,7 @@ export async function fetchImage(
                 filename:    metadata.filename,
                 contentType: metadata.contentType,
                 size:        metadata.size,
-                error:       errorMessage,
+                error:       readerText(error),
             },
         };
     } finally {

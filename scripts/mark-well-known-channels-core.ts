@@ -13,7 +13,7 @@ import type { Database } from 'bun:sqlite';
 import { ChannelRegistryBackend } from '../src/integrations/discord/channel-registry/backend';
 import { type WellKnownChannel, WELL_KNOWN_CHANNELS } from '../src/integrations/discord/channel-registry/types';
 import { channelIdSchema, guildIdSchema, type ChannelId, type GuildId } from '../src/integrations/discord/types';
-import { DatabaseOpenRefusedError } from '@/errors';
+import { DatabaseOpenRefusedError, readerString, readerText } from '@/errors';
 
 /** The machine bindings the script needs. */
 export interface MarkWellKnownDeps {
@@ -86,7 +86,7 @@ export async function run(argv: readonly string[], deps: MarkWellKnownDeps): Pro
         db = deps.openExistingDatabase(dbPath);
         await new ChannelRegistryBackend(db).assignWellKnownChannel(request.channelId, request.guildId, request.type);
     } catch (error) {
-        deps.log(error instanceof DatabaseOpenRefusedError ? error.message : `Unexpected error: ${String(error)}`);
+        deps.log(error instanceof DatabaseOpenRefusedError ? readerText(error) : `Unexpected error: ${readerString(error)}`);
         return EXIT_FAILED;
     } finally {
         db?.close();

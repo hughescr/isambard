@@ -15,7 +15,7 @@
 import type { Database } from 'bun:sqlite';
 import path from 'node:path';
 import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, memoryPathControlError, readUserVersion } from '../src/storage';
-import { DatabaseOpenRefusedError } from '@/errors';
+import { DatabaseOpenRefusedError, readerString, readerText } from '@/errors';
 
 /** The machine bindings the script needs. */
 export interface RestoreMemoryDeps {
@@ -170,7 +170,7 @@ function copyMemory(live: Database, memoryPath: string, row: SourceRow, tags: re
 }
 
 function describeError(error: unknown): string {
-    return error instanceof DatabaseOpenRefusedError ? error.message : `Unexpected error: ${String(error)}`;
+    return error instanceof DatabaseOpenRefusedError ? readerText(error) : `Unexpected error: ${readerString(error)}`;
 }
 
 /**

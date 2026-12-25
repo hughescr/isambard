@@ -2,6 +2,7 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import * as errorsBarrel from '@/errors';
 import { IsambardError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
+import { readerText } from '@/errors/reader-text';
 import {
     StorageError,
     ItemNotFoundError,
@@ -68,12 +69,27 @@ describe('DatabaseOpenRefusedError', () => {
         const cause = new RangeError('foreign key mismatch');
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'foreign-key-check-failed', 'PRAGMA foreign_key_check failed', cause);
         expect(error.cause).toBe(cause);
+        const refusal = 'Refusing to open the database /db/isambard.sqlite (foreign-key-check-failed): PRAGMA foreign_key_check failed';
+        const guidance = '. Follow the restore procedure in docs/storage-operations.md.';
+        expect(error.message).toBe(`${refusal}${guidance}`);
+        expect(readerText(error)).toBe(`${refusal}: RangeError: foreign key mismatch${guidance}`);
+        expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'foreign-key-check-failed', detail: 'PRAGMA foreign_key_check failed' });
     });
 
     test('keeps a null cause, since only an undefined cause means there is none', () => {
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'foreign-key-check-failed', 'PRAGMA foreign_key_check failed', null);
         expect(Object.hasOwn(error, 'cause')).toBe(true);
         expect(error.cause).toBeNull();
+        expect(readerText(error)).toContain('PRAGMA foreign_key_check failed: null.');
+    });
+
+    test('keeps the damage report of SQLite for the reader only', () => {
+        const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'quick-check-failed', 'PRAGMA quick_check reported damage', undefined, 'row 3 missing from index x');
+        const guidance = '. See "When Izzy refuses to start" in docs/storage-operations.md.';
+        expect(error.message).toBe(`Refusing to open the database /db/isambard.sqlite (quick-check-failed): PRAGMA quick_check reported damage${guidance}`);
+        expect(readerText(error)).toBe(`Refusing to open the database /db/isambard.sqlite (quick-check-failed): PRAGMA quick_check reported damage: row 3 missing from index x${guidance}`);
+        expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'quick-check-failed', detail: 'PRAGMA quick_check reported damage' });
+        expect(Object.hasOwn(error, 'cause')).toBe(false);
     });
 
     test('is exported from the errors barrel', () => {
@@ -90,12 +106,19 @@ describe('TransactionRollbackFailedError', () => {
         expect(error).toBeInstanceOf(StorageError);
         expect(error.name).toBe('TransactionRollbackFailedError');
         expect(error.code).toBe(ErrorCode.TRANSACTION_ROLLBACK_FAILED);
-        expect(error.message).toBe(
+        expect(error.message).toBe('A write transaction failed and rolling it back failed too; the cause is the transaction failure');
+        expect(readerText(error)).toBe(
             'A write transaction failed (RangeError: UNIQUE constraint failed) and rolling it back failed too (TypeError: disk I/O error); '
             + 'the cause is the transaction failure'
         );
         expect(error.cause).toBe(failure);
-        expect(error.context).toEqual({ rollbackError: rollbackFailure });
+        expect(error.context.rollbackError).toBe(rollbackFailure);
+    });
+
+    test('holds only the type of a rollback failure that is not an error, since the log shows the context', () => {
+        const error = new TransactionRollbackFailedError(new RangeError('full'), 'private text');
+        expect(error.context).toEqual({ rollbackError: '[non-Error string]' });
+        expect(readerText(error)).toContain('rolling it back failed too (private text)');
     });
 });
 
