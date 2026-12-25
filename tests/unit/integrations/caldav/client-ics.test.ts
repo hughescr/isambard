@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
+import { printedCalls } from '../../../helpers/printed-log';
 import { mockLogger } from '../../../setup';
+import { CaldavError } from '@/errors';
 import type { CalendarServerEntry } from '@/integrations/caldav/calendar-registry/types';
 import { CalDAVClient, type CalDAVClientDependencies } from '@/integrations/caldav/client';
 import { createCalendarTimeRange, type CalendarEventsResult } from '@/integrations/caldav/types';
@@ -82,17 +84,19 @@ describe('CalDAVClient reading real calendar text', () => {
         });
 
         test.each([
-            ['UTC times that end before they start', ['DTSTART:20250615T150000Z', 'DTEND:20250615T140000Z'], 'RangeError: Invalid timed calendar endpoints'],
-            ['times without a zone that end before they start', ['DTSTART:20250615T100000', 'DTEND:20250615T090000'], 'RangeError: Floating end 2025-06-15T09:00:00 precedes start 2025-06-15T10:00:00'],
-            ['dates that end before they start', ['DTSTART;VALUE=DATE:20250616', 'DTEND;VALUE=DATE:20250615'], 'RangeError: All-day end 2025-06-15 must be after start 2025-06-16'],
-            ['missing', [], 'RangeError: Invalid timed calendar endpoints'],
-            ['text that is no time', ['DTSTART:garbage', 'DTEND:garbage'], 'RangeError: Invalid timed calendar endpoints'],
+            ['UTC times that end before they start', ['DTSTART:20250615T150000Z', 'DTEND:20250615T140000Z'], 'CaldavError: Invalid timed calendar endpoints'],
+            ['times without a zone that end before they start', ['DTSTART:20250615T100000', 'DTEND:20250615T090000'], 'CaldavError: Floating end 2025-06-15T09:00:00 precedes start 2025-06-15T10:00:00'],
+            ['dates that end before they start', ['DTSTART;VALUE=DATE:20250616', 'DTEND;VALUE=DATE:20250615'], 'CaldavError: All-day end 2025-06-15 must be after start 2025-06-16'],
+            ['missing', [], 'CaldavError: Invalid timed calendar endpoints'],
+            ['text that is no time', ['DTSTART:garbage', 'DTEND:garbage'], 'CaldavError: Invalid timed calendar endpoints'],
         ])('that is %s fails alone', async (_name, lines, reason) => {
             const { events, failed } = await read(JUNE, vevent('UID:bad', ...lines), vevent('UID:good', START, END));
 
             expect(events.map(event => event.uid)).toEqual(['good']);
             expect(failed).toEqual([{ uid: 'bad', recurrenceId: undefined, reason }]);
-            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 'bad', error: expect.any(RangeError) }, 'Failed to decode calendar event time; it will appear in failed[] for caller visibility']]);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 'bad', error: expect.any(CaldavError) }, 'Failed to decode calendar event time; it will appear in failed[] for caller visibility']]);
+            // The log prints everything an own error holds, so the times of the event must not be in it.
+            expect(printedCalls('warn').join('\n')).not.toMatch(/2025|garbage/);
         });
     });
 
@@ -204,7 +208,7 @@ describe('CalDAVClient reading real calendar text', () => {
 
         test('names an edited occurrence that cannot be decoded, and else fails as a whole', async () => {
             const backwards = ['DTSTART:20250616T150000Z', 'DTEND:20250616T140000Z'];
-            const reason = 'RangeError: Invalid timed calendar endpoints';
+            const reason = 'CaldavError: Invalid timed calendar endpoints';
             const { events, failed } = await read(
                 JUNE,
                 vevent('UID:daily', START, END, 'RRULE:FREQ=DAILY;COUNT=2'),

@@ -43,7 +43,7 @@ import { createSessionAmbience as importedCreateSessionAmbience } from '@/app/se
 import * as staticSessionsModule from '@/app/sessions';
 import type { SessionConfig } from '@/config';
 import * as staticConfigModule from '@/config/loader';
-import { WildDuckError, withReaderText } from '@/errors';
+import { EmailError, ShutdownError, WildDuckError, withReaderText } from '@/errors';
 import type { App } from '@/index';
 import * as staticIndexModule from '@/index';
 import * as staticBskyModule from '@/integrations/bsky';
@@ -472,6 +472,53 @@ describe('createApp', () => {
             error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
+    });
+
+    test('names each step when more than one fails fatally, with what it threw as the cause', async () => {
+        wireHappyPath(spies);
+        const browserError = new RangeError('PRIVATE browser words');
+        spies.push(
+            spyOn(staticAppModule, 'createBrowserIntegration').mockReturnValue({ browserAdapter: { close: mock().mockRejectedValue(browserError) } as never, browserPolicy: {} }),
+            spyOn(staticServicesModule.ServiceHealthRegistryImpl.prototype, 'stop').mockImplementation(() => {
+                throw 'no error object';
+            })
+        );
+        const app = await staticIndexModule.createApp();
+
+        const failure = await app.stop().catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(ShutdownError);
+        const { message, context } = failure as ShutdownError;
+        expect(message).toBe('Application shutdown failed');
+        const failures = context?.failures as ShutdownError[];
+        expect(failures.map(step => [step.name, step.message, step.cause])).toEqual([
+            ['ShutdownError', 'browser adapter shutdown failed', browserError],
+            ['ShutdownError', 'health registry shutdown failed', 'no error object'],
+        ]);
+    });
+
+    test('gives the only fatal failure an error that names its step when what it threw is no error', async () => {
+        wireHappyPath(spies);
+        spies.push(spyOn(staticServicesModule.ServiceHealthRegistryImpl.prototype, 'stop').mockImplementation(() => {
+            throw 'no error object';
+        }));
+        const app = await staticIndexModule.createApp();
+
+        const failure = await app.stop().catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(ShutdownError);
+        expect(failure).toMatchObject({ message: 'health registry shutdown failed', cause: 'no error object' });
+    });
+
+    test('refuses an email login that starts after the stop', async () => {
+        wireHappyPath(spies);
+        const reconnect = spyOn(staticServicesModule, 'createReconnectionLoop');
+        spies.push(reconnect);
+        const app = await staticIndexModule.createApp();
+        const connect = reconnect.mock.calls.find(([options]) => options.service === 'email')![0].connectFn;
+        await app.stop();
+
+        await expect(connect()).rejects.toEqual(new EmailError('Email integration is stopping'));
     });
 
     test.each(['email', 'bsky'] as const)('a failed first login to %s shows its full text in the health state, not in the log', async (service) => {

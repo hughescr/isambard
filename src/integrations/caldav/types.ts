@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { CaldavError, withReaderText } from '@/errors';
 
 /**
  * Calendar info returned from CalDAV server discovery.
@@ -28,10 +29,15 @@ function isExactLocalValue(value: string, format: string): boolean {
     return parsed.isValid && parsed.toFormat(format) === value;
 }
 
+/*
+ * The values come from a calendar, so the errors below have them only in the text for the reader
+ * ({@link withReaderText}), because the log must not hold them.
+ */
+
 /** Checked constructor for {@link LocalDate}: rejects impossible dates (`2026-02-29`) and any other shape. */
 export function createLocalDate(value: string): LocalDate {
     if(!isExactLocalValue(value, LOCAL_DATE_FORMAT)) {
-        throw new RangeError(`Invalid calendar date: ${value}`);
+        throw withReaderText(new CaldavError('Invalid calendar date'), `Invalid calendar date: ${value}`);
     }
     return value as LocalDate;
 }
@@ -39,7 +45,7 @@ export function createLocalDate(value: string): LocalDate {
 /** Checked constructor for {@link LocalDateTime}: rejects offsets, `Z`, fractional seconds and impossible times. */
 export function createLocalDateTime(value: string): LocalDateTime {
     if(!isExactLocalValue(value, LOCAL_DATE_TIME_FORMAT)) {
-        throw new RangeError(`Invalid floating calendar time: ${value}`);
+        throw withReaderText(new CaldavError('Invalid floating calendar time'), `Invalid floating calendar time: ${value}`);
     }
     return value as LocalDateTime;
 }
@@ -62,7 +68,7 @@ export type CalendarTimeRangeInput
       | { kind: 'timed', start: Date, end: Date, timezone?: string };
 
 /**
- * The one checked constructor for {@link CalendarTimeRange}. Throws `RangeError` for a malformed
+ * The one checked constructor for {@link CalendarTimeRange}. Throws `CaldavError` for a malformed
  * endpoint, an invalid `Date`, or an end before its start (an all-day range must cover at least
  * one date). Timed endpoints are copied so the range never shares a mutable `Date` with its source.
  */
@@ -72,7 +78,7 @@ export function createCalendarTimeRange(input: CalendarTimeRangeInput): Calendar
             const start = createLocalDate(input.start);
             const endExclusive = createLocalDate(input.endExclusive);
             if(endExclusive <= start) {
-                throw new RangeError(`All-day end ${endExclusive} must be after start ${start}`);
+                throw withReaderText(new CaldavError('All-day end must be after start'), `All-day end ${endExclusive} must be after start ${start}`);
             }
             return { kind: 'all_day', start, endExclusive };
         }
@@ -80,7 +86,7 @@ export function createCalendarTimeRange(input: CalendarTimeRangeInput): Calendar
             const start = createLocalDateTime(input.start);
             const end = createLocalDateTime(input.end);
             if(end < start) {
-                throw new RangeError(`Floating end ${end} precedes start ${start}`);
+                throw withReaderText(new CaldavError('Floating end precedes start'), `Floating end ${end} precedes start ${start}`);
             }
             return { kind: 'floating', start, end };
         }
@@ -88,7 +94,7 @@ export function createCalendarTimeRange(input: CalendarTimeRangeInput): Calendar
             const startMs = input.start.getTime();
             const endMs = input.end.getTime();
             if(Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
-                throw new RangeError('Invalid timed calendar endpoints');
+                throw new CaldavError('Invalid timed calendar endpoints');
             }
             return { kind: 'timed', start: new Date(startMs), end: new Date(endMs), timezone: input.timezone };
         }

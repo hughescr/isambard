@@ -372,7 +372,7 @@ describe('ZoteroRequester error mapping', () => {
 
         expect(error).toBeInstanceOf(ZoteroServerError);
         expect(readerText(error)).toBe('Zotero server error on /items (HTTP 502): bad gateway');
-        expect(error.idempotent).toBe(true);
+        expect(error.context.idempotent).toBe(true);
         expect(calls).toHaveLength(3);
         expect(clock.sleeps).toHaveLength(2);
         expect(clock.sleeps[0]).toBeGreaterThanOrEqual(900);
@@ -570,7 +570,7 @@ describe('ZoteroRequester rate limits and the shared deadline', () => {
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
 
         expect(error.overBudget).toBe(true);
-        expect(error.retryAfterMs).toBe(120_000);
+        expect(error.context.retryAfterMs).toBe(120_000);
         expect(calls).toHaveLength(1);
         expect(clock.sleeps).toEqual([]);
 
@@ -578,7 +578,7 @@ describe('ZoteroRequester rate limits and the shared deadline', () => {
         const again = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
         expect(again).toBeInstanceOf(ZoteroRateLimitError);
         expect(again.overBudget).toBe(true);
-        expect(again.retryAfterMs).toBe(118_500);
+        expect(again.context.retryAfterMs).toBe(118_500);
         expect(again.message).toBe('Zotero asked us to wait ~119s before the next request to /items; try again later');
         expect(calls).toHaveLength(1);
     });

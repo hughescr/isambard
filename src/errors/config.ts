@@ -6,7 +6,6 @@
  */
 
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 
 // ============================================================================
 // Config Validation Error
@@ -20,11 +19,6 @@ export class ConfigValidationError extends IsambardError {
     declare public readonly context: { validationErrors: { path: string, message: string }[] };
 
     constructor(prefix: string, validationErrors: { path: string, message: string }[]) {
-        super(
-            `${prefix}: ${JSON.stringify(validationErrors)}`,
-            ErrorCode.CONFIG_VALIDATION_ERROR,
-            { validationErrors }
-        );
-        this.name = 'ConfigValidationError';
+        super(`${prefix}: ${JSON.stringify(validationErrors)}`, { validationErrors });
     }
 }

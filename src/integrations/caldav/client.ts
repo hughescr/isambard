@@ -6,7 +6,7 @@ import { createDAVClient, type DAVCalendar } from 'tsdav';
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
 import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange, type UnavailableCalendar } from './types';
-import { CaldavAuthError, CaldavError, CaldavTimeoutError, readerText, withCause, withReaderText } from '@/errors';
+import { CaldavAuthError, CaldavError, CaldavTimeoutError, readerString, readerText, withCause, withReaderText } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 import { mapBounded, raceDeadline } from '@/utils';
 
@@ -41,7 +41,7 @@ function hostLocal(date: Date, format: string): string {
  *   time is the series DTSTART's wall time advanced by the instance's elapsed offset from it, and it
  *   keeps the series' wall-clock span (DTSTART to DTEND), not node-ical's elapsed duration.
  *
- * Throws `RangeError` (from {@link createCalendarTimeRange}) when the values do not form a valid range.
+ * Throws `CaldavError` (from {@link createCalendarTimeRange}) when the values do not form a valid range.
  */
 function buildTimeRange({ start, end, isAllDay, seriesStart }: IcalTimeSource): CalendarTimeRange {
     if(!(start instanceof Date) || !(end instanceof Date)) {
@@ -591,7 +591,7 @@ export class CalDAVClient {
         } catch (error) {
             logger.warn({ uid: vevent.uid, error }, 'Failed to decode calendar event time; it will appear in failed[] for caller visibility');
             // Without an overrideId the whole event fails: generated occurrences all have the series' own times.
-            failed.push({ ...identity, recurrenceId: overrideId, reason: String(error) });
+            failed.push({ ...identity, recurrenceId: overrideId, reason: readerString(error) });
             return;
         }
         const recurrenceId = overrideId ?? (source.seriesStart && occurrenceStart(time));

@@ -19,6 +19,7 @@
 import { describe, expect, test, mock, beforeEach } from 'bun:test';
 import { mockLogger } from '../../../setup';
 import type { MCPMessageSearchService, ChannelId, HistoryFetchParams } from '@/agent';
+import { DiscordError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { DiscordHistoryProvider } from '@/integrations/discord/history-provider';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
@@ -285,7 +286,7 @@ describe('DiscordHistoryProvider', () => {
                 entries:   [],
                 coverage,
                 truncated: false,
-                failures:  [{ source: 'dm', category: 'transient', error: new Error('Discord DM participant ID is unavailable') }],
+                failures:  [{ source: 'dm', category: 'transient', error: new DiscordError('Discord DM participant ID is unavailable') }],
             });
             expect(mockLogger.warn.mock.calls).toEqual([[{ channelId: DM_CHANNEL_ID }, 'DiscordHistoryProvider: DM participant ID is unavailable']]);
         });

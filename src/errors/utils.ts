@@ -5,7 +5,6 @@
  */
 
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 import { withReaderText } from './reader-text';
 
 /**
@@ -23,8 +22,7 @@ export class PathSecurityError extends IsambardError {
     declare public readonly context: { path: string, reason: PathSecurityReason };
 
     constructor(message: string, path: string, reason: PathSecurityReason) {
-        super(message, ErrorCode.PATH_SECURITY_ERROR, { path, reason });
-        this.name = 'PathSecurityError';
+        super(message, { path, reason });
     }
 }
 
@@ -44,8 +42,7 @@ export class MediaProcessingError extends IsambardError {
      * @param cause - The caught error, if any
      */
     constructor(message: string, operation: string, detail?: string, cause?: unknown) {
-        super(message, ErrorCode.MEDIA_PROCESSING_ERROR, { operation });
-        this.name = 'MediaProcessingError';
+        super(message, { operation });
         this.#detail = detail;
         if(detail !== undefined) {
             withReaderText(this, `${message}: ${detail}`);

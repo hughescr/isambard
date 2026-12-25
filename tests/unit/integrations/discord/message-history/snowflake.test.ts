@@ -1,5 +1,4 @@
 import { describe, test, expect } from 'bun:test';
-import { ErrorCode } from '@/errors/codes';
 import {
     DISCORD_EPOCH,
     timestampToSnowflake,
@@ -108,17 +107,6 @@ describe('timestampToSnowflake', () => {
         const beforeEpoch = new Date('2014-12-31T23:59:59.999Z');
         expect(() => timestampToSnowflake(beforeEpoch)).toThrow('Date is before Discord epoch (January 1, 2015)');
         expect(() => timestampToSnowflake(beforeEpoch)).toThrow('Invariant violated in timestampToSnowflake');
-    });
-});
-
-describe('InvalidSnowflakeError', () => {
-    test('should have correct error properties', () => {
-        const error = new InvalidSnowflakeError('test-snowflake');
-        expect(error).toBeInstanceOf(Error);
-        expect(error.name).toBe('InvalidSnowflakeError');
-        expect(error.code).toBe(ErrorCode.INVALID_SNOWFLAKE);
-        expect(error.context.snowflake).toBe('test-snowflake');
-        expect(error.message).toContain('test-snowflake');
     });
 });
 

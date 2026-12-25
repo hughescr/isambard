@@ -679,7 +679,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             ['email-allow', 'INBOX'],
             ['email-allowlist', 'Review'],
         ])('%s says so on the card and logs it at info when WildDuck answers 404', async (prefix, folder) => {
-            const { handler, startFromApproval } = failingHandler(new WildDuckError('no', undefined, GONE));
+            const { handler, startFromApproval } = failingHandler(new WildDuckError('no', GONE));
             const { interaction, editReply } = makeInteraction(`${prefix}:42:${folder}`);
 
             await handler.handleButton(interaction);
@@ -709,7 +709,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test.each(['move', 'read'] as const)('waits for the gone-card edit after a missing message on %s', async (action) => {
             const wildDuckClient = {
                 moveMessage: mock(async () => {
-                    throw new WildDuckError('no', undefined, GONE);
+                    throw new WildDuckError('no', GONE);
                 }),
                 getFullMessage: mock(async () => null),
             } as unknown as WildDuckClient;
@@ -734,7 +734,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         });
 
         test('logs an error when the card cannot be edited to say so', async () => {
-            const { handler } = failingHandler(new WildDuckError('no', undefined, GONE));
+            const { handler } = failingHandler(new WildDuckError('no', GONE));
             const { interaction, editReply } = makeInteraction('email-trash:42:Review');
             const failure = new Error('editReply failure');
             editReply.mockRejectedValue(failure);
@@ -746,10 +746,10 @@ describe('EmailReviewHandler.handleButton()', () => {
         });
 
         test.each([
-            ['another status', new WildDuckError('WildDuck API error: 500 (was 404)', undefined, { status: 500, kind: 'http' })],
-            ['a 404 from logging in', new WildDuckError('no', undefined, { status: 404, kind: 'auth' })],
+            ['another status', new WildDuckError('WildDuck API error: 500 (was 404)', { status: 500, kind: 'http' })],
+            ['a 404 from logging in', new WildDuckError('no', { status: 404, kind: 'auth' })],
             ['no status', new WildDuckError('WildDuck API error: 404 Not Found')],
-            ['a 404 that is not WildDuck\'s', new EmailError('404', undefined, GONE)],
+            ['a 404 that is not WildDuck\'s', new EmailError('404', GONE)],
         ])('keeps the card and tells the admin privately for a failure with %s', async (_label, failure) => {
             const { handler } = failingHandler(failure);
             const { interaction, editReply, followUp } = makeInteraction('email-trash:42:Review');

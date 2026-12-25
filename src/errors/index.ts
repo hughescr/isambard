@@ -5,8 +5,7 @@
  * Import errors from '@/errors' or '@/errors/<module>'.
  */
 
-export { ErrorCode } from './codes';
-export { IsambardError, InvariantViolationError } from './base';
+export { IsambardError, InvariantViolationError, ShutdownError } from './base';
 export { caughtForLog, showErrorTextsOnlyOf, type ErrorLog } from './error-log';
 export { readerString, readerText, withCause, withReaderText } from './reader-text';
 export { ConfigValidationError } from './config';
@@ -32,12 +31,9 @@ export {
     ResponseUnavailableError,
     ChannelRegistryError,
     ChannelNotFoundByNameError,
-    AmbiguousChannelError,
     MessageFetchError,
     InvalidSnowflakeError,
     WellKnownChannelNotFoundError,
-    PresenceError,
-    StatusGenerationError,
     InvalidDeliveryTokenError
 } from './discord';
 
@@ -67,7 +63,6 @@ export {
 export {
     CaldavError,
     CaldavAuthError,
-    CaldavFetchError,
     CaldavTimeoutError,
     AmbiguousCalendarMatchError
 } from './caldav';

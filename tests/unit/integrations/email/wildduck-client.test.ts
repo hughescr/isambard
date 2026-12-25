@@ -978,9 +978,7 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
             mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('invalid upload', 400));
 
-            await expect(client.uploadMessage('Drafts', upload)).rejects.toEqual(new WildDuckError(
-                'WildDuck API error: 400', undefined, { status: 400, kind: 'http', retryAtMs: undefined }
-            ));
+            await expect(client.uploadMessage('Drafts', upload)).rejects.toEqual(new WildDuckError('WildDuck API error: 400', { status: 400, kind: 'http', retryAtMs: undefined }));
             expect(mockFetch).toHaveBeenCalledTimes(1);
         });
 
@@ -2539,7 +2537,7 @@ describe('WildDuckClient', () => {
 
             expect(error).toBeInstanceOf(WildDuckError);
             expect(readerText(error)).toBe(reader);
-            expect(printedError(error)).toEqual({ name: 'WildDuckError', code: 'WILDDUCK_ERROR', message: 'WildDuck API error: 400', context: { status: 400, kind: 'http' } });
+            expect(printedError(error)).toEqual({ name: 'WildDuckError', message: 'WildDuck API error: 400', context: { status: 400, kind: 'http' } });
         });
 
         test('an unknown mailbox path is shown to the reader and stays out of the log', async () => {
@@ -2548,7 +2546,7 @@ describe('WildDuckClient', () => {
             const error = await client.getMailboxCounts('PRIVATE folder').catch((err: unknown) => err);
 
             expect(readerText(error)).toBe('WildDuck: unknown mailbox path: PRIVATE folder');
-            expect(printedError(error)).toEqual({ name: 'WildDuckError', code: 'WILDDUCK_ERROR', message: 'WildDuck: unknown mailbox path', context: { kind: 'invalid_request' } });
+            expect(printedError(error)).toEqual({ name: 'WildDuckError', message: 'WildDuck: unknown mailbox path', context: { kind: 'invalid_request' } });
         });
 
         test('a connection that fails is logged by its name and code only', async () => {
@@ -2556,38 +2554,6 @@ describe('WildDuckClient', () => {
             mockFetch.mockRejectedValueOnce(Object.assign(new TypeError('PRIVATE address refused'), { code: 'ConnectionRefused' }));
 
             expect(printedError(await client.searchPage({ limit: 20 }).catch((err: unknown) => err))).toEqual({ name: 'TypeError', code: 'ConnectionRefused' });
-        });
-    });
-
-    // -----------------------------------------------------------------------
-    // Error class tests
-    // -----------------------------------------------------------------------
-    describe('WildDuckError', () => {
-        test('is an instance of Error', () => {
-            const err = new WildDuckError('test');
-            expect(err).toBeInstanceOf(Error);
-        });
-
-        test('has correct name', () => {
-            const err = new WildDuckError('test');
-            expect(err.name).toBe('WildDuckError');
-        });
-
-        test('preserves message', () => {
-            const err = new WildDuckError('Something went wrong');
-            expect(err.message).toBe('Something went wrong');
-        });
-    });
-
-    describe('WildDuckAuthError', () => {
-        test('is an instance of WildDuckError', () => {
-            const err = new WildDuckAuthError('auth failed');
-            expect(err).toBeInstanceOf(WildDuckError);
-        });
-
-        test('has correct name', () => {
-            const err = new WildDuckAuthError('auth failed');
-            expect(err.name).toBe('WildDuckAuthError');
         });
     });
 

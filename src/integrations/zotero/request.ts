@@ -377,21 +377,21 @@ export class ZoteroRequester {
             );
         }
         const rejection = `Zotero rejected the request to ${path} (HTTP ${status})`;
-        return withReaderText(new ZoteroError(rejection, undefined, { status, path }), `${rejection}: ${text}`);
+        return withReaderText(new ZoteroError(rejection, { status, path }), `${rejection}: ${text}`);
     }
 
     async #parse<T>(response: Response, path: string, schema: z.ZodType<T> | undefined): Promise<T> {
         const text = await response.text();
         const parsed = tryParseJson(text);
         if(parsed === undefined && text !== '') {
-            throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, undefined, { path });
+            throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, { path });
         }
         if(schema === undefined) {
             return parsed as T;
         }
         const result = schema.safeParse(parsed);
         if(!result.success) {
-            throw new ZoteroError(`unexpected Zotero response shape from ${path}`, undefined, { path });
+            throw new ZoteroError(`unexpected Zotero response shape from ${path}`, { path });
         }
         return result.data;
     }

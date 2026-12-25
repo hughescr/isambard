@@ -1435,7 +1435,7 @@ describe('createEmailMCPServer', () => {
                 attachmentMeta: [{ id: 'ATT1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 1 }],
             }));
             mockWildDuck.getAttachment = mock(async () => {
-                throw new WildDuckError('WildDuck API error: 502 Bad Gateway: <html>upstream page</html>', undefined, { status: 502, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 502 Bad Gateway: <html>upstream page</html>', { status: 502, kind: 'http' });
             });
             mockFsPromises.access.mockRejectedValueOnce(new Error('ENOENT'));
             mockFsPromises.mkdir.mockResolvedValueOnce(undefined);
@@ -1754,7 +1754,7 @@ describe('createEmailMCPServer', () => {
 
         test('should handle a move WildDuck answers 404 as not found', async () => {
             mockWildDuck.moveMessage = mock(async () => {
-                throw new WildDuckError('WildDuck API error: 404 Not Found: {"error":"Message not found"}', undefined, { status: 404, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 404 Not Found: {"error":"Message not found"}', { status: 404, kind: 'http' });
             });
 
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuck });
@@ -2067,7 +2067,7 @@ describe('createEmailMCPServer', () => {
 
         test('reports an unknown mailbox as an invalid request, never searching more widely', async () => {
             const searchPage: SearchPageMock = mock(async () => {
-                throw new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' });
+                throw new WildDuckError('WildDuck: unknown mailbox path: Drafts', { kind: 'invalid_request' });
             });
 
             const result = await searchHandler(searchPage)({ mailbox: 'Drafts' });
@@ -2078,7 +2078,7 @@ describe('createEmailMCPServer', () => {
 
         test('should handle a WildDuck search refusal gracefully, never echoing WildDuck\'s text', async () => {
             const searchPage: SearchPageMock = mock(async () => {
-                throw new WildDuckError('WildDuck API error: 400 Bad Request: {"error":"invalid query"}', undefined, { status: 400, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 400 Bad Request: {"error":"invalid query"}', { status: 400, kind: 'http' });
             });
 
             const result: CallToolResult = await searchHandler(searchPage)({});
@@ -3636,7 +3636,7 @@ describe('createEmailMCPServer', () => {
         test('treats an old draft already gone (404) as deleted', async () => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 404 Not Found', { status: 404, kind: 'http' });
             });
             const markSuperseded = mock(async (_oldUid: number, _newUid: number) => true);
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest, { markSuperseded }) });
@@ -3653,7 +3653,7 @@ describe('createEmailMCPServer', () => {
         ])('does not take a 404 from logging in again for an old draft already gone: %s', async (_name, marked, lead) => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'auth' });
+                throw new WildDuckError('WildDuck API error: 404 Not Found', { status: 404, kind: 'auth' });
             });
             const markSuperseded = mock(async (_oldUid: number, _newUid: number) => marked);
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest, { markSuperseded }) });
@@ -3667,7 +3667,7 @@ describe('createEmailMCPServer', () => {
 
         test('marks the old draft superseded when it cannot be deleted', async () => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
-            const failure = new WildDuckError('WildDuck API error: 500', undefined, { status: 500 });
+            const failure = new WildDuckError('WildDuck API error: 500', { status: 500 });
             mockDeleteMessageAmend.mockImplementation(async () => {
                 throw failure;
             });
@@ -4536,7 +4536,7 @@ describe('createEmailMCPServer', () => {
                     original = { ...originalDraft, attachments: [REPORT, PHOTO] };
                     mockOpenStream.mockImplementation(async (_mailbox: string, _uid: number, id: string) => {
                         if(id === 'ATT00002') {
-                            throw new WildDuckError('WildDuck API error: 500 Error: secret body', undefined, { status: 500 });
+                            throw new WildDuckError('WildDuck API error: 500 Error: secret body', { status: 500 });
                         }
                         return streamOf([Buffer.from('ok')]);
                     });
@@ -5014,7 +5014,7 @@ describe('createEmailMCPServer', () => {
                     original = { ...originalDraft, cc: [{ address: 'cc@example.com' }], attachments: [REPORT], references: [] };
                     mockGetMessageAmend.mockImplementation(async (_folder: string, uid: number) => {
                         if(uid === 55) {
-                            throw new WildDuckError('WildDuck API error: 502 Bad Gateway: secret body', undefined, { status: 502 });
+                            throw new WildDuckError('WildDuck API error: 502 Bad Gateway: secret body', { status: 502 });
                         }
                         return original;
                     });
@@ -5246,7 +5246,7 @@ describe('createEmailMCPServer', () => {
                     ])('changes nothing when reading %s fails before the upload', async (_label, which) => {
                         original = { ...originalDraft, references: REFERENCES, reference: REPLY_REFERENCE };
                         referenced = null;
-                        const failure = new WildDuckError('WildDuck API error: 503: secret body', undefined, { status: 503 });
+                        const failure = new WildDuckError('WildDuck API error: 503: secret body', { status: 503 });
                         if(which === 'referenced') {
                             mockGetMessageAmend.mockImplementation(async (folder: string) => {
                                 if(folder !== 'Drafts') {
@@ -5762,7 +5762,7 @@ describe('createEmailMCPServer', () => {
 
         describe('against a concurrent admin approval on the shared gate (#161)', () => {
             const CARD_REF = { channelId: 'admin-ch', messageId: 'card-1' };
-            const notFoundError = (): WildDuckError => new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'http' });
+            const notFoundError = (): WildDuckError => new WildDuckError('WildDuck API error: 404 Not Found', { status: 404, kind: 'http' });
 
             let events: string[];
             let drafts: Map<number, WildDuckMessage>;
@@ -6080,7 +6080,7 @@ describe('createEmailMCPServer', () => {
         test('reports a WildDuck failure by its classified code', async () => {
             const client = threadClient({ results: [] });
             client.searchPage.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', undefined, { kind: 'bad_response' });
+                throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', { kind: 'bad_response' });
             });
 
             const result = await threadHandler(client)({ message: 'CleanInbox:1' });
@@ -6358,7 +6358,7 @@ describe('createEmailMCPServer', () => {
             const server = createEmailMCPServer({ wildDuckClient: client as unknown as WildDuckClient, allowlist, rateLimiter: rateLimiter as unknown as TokenBucketRateLimiter });
             return getToolHandler(server, 'sendEmail')({ to: 'alice@example.com', subject: 'Hi', body: 'Hello' });
         };
-        const refusal = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream says no`, undefined, { status, kind: 'http' });
+        const refusal = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream says no`, { status, kind: 'http' });
         const timeout = (): DOMException => new DOMException('The operation timed out.', 'TimeoutError');
         /** A WildDuck call that fails with `error`. */
         const throwing = (error: unknown) => async (): Promise<never> => {
@@ -6412,7 +6412,7 @@ describe('createEmailMCPServer', () => {
             ['a 4xx refusal', async () => { throw refusal(400); }, 'refused'],
             ['a 499 refusal', async () => { throw refusal(499); }, 'refused'],
             ['a refused login', async () => { throw new WildDuckAuthError('WildDuck authentication failed (401)', { kind: 'auth' }); }, 'auth'],
-            ['a request refused before it was sent', async () => { throw new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' }); }, 'invalid_request'],
+            ['a request refused before it was sent', async () => { throw new WildDuckError('WildDuck: unknown mailbox path: Drafts', { kind: 'invalid_request' }); }, 'invalid_request'],
         ] as const)('%s with the draft untouched in Drafts is reported not sent, kept as its draft, and not charged', async (_label, submit, code) => {
             client.submitMessage.mockImplementation(submit);
 
