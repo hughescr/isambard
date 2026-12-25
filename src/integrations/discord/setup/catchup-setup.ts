@@ -7,9 +7,9 @@ import type { IngressGate } from '../ingress-gate';
 import { sendEnvelopeResponse } from '../response-sender';
 import { createChannelId, createUserId, isDmScope, type ChannelId, type ChannelScope } from '../types';
 import {
-    type PerchConfig, type Conductor, type QueryEnvelope, type UndeliveredEnvelope, type ContextPolicy,
-    type TimeHeaderProvider, type BootRecoveryRuntime, type TurnResult,
-    buildDiscordEnvelope, buildCatchupEnvelope, formatTimeHeader
+    type PerchConfig, type ConversationSession, type QueryEnvelope, type UndeliveredEnvelope,
+    type BootRecoveryRuntime, type TurnResult,
+    buildDiscordEnvelope, buildCatchupEnvelope
 } from '@/agent';
 import { InvariantViolationError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
@@ -73,16 +73,15 @@ function logUnhandledInboxInitializationError(error: unknown): void {
  * after a new connection (`setup/reconnect-catchup.ts`), so both paths submit and deliver through
  * the exact same code rather than two independently-maintained copies.
  */
-export interface SubmitConductorEnvelopeDeps {
-    conversationConductor: Conductor
-    responseRouter:        ResponseRouter
+export interface SubmitConductorEnvelopeDeps extends Pick<ConversationSession, 'conductor'> {
+    responseRouter:    ResponseRouter
     /** Forwarded verbatim to {@link sendEnvelopeResponse}, so a Discord outage queues the response in the outbox. */
-    discordCapability:     DiscordCapability
+    discordCapability: DiscordCapability
 }
 
 /**
- * Submits `envelope` to `deps.conversationConductor` and, when it produced a response, delivers
- * that response exactly once via `conversationConductor.deliver` + {@link sendEnvelopeResponse} —
+ * Submits `envelope` to `deps.conductor` and, when it produced a response, delivers
+ * that response exactly once via `conductor.deliver` + {@link sendEnvelopeResponse} —
  * the same idempotent path the live coordinator uses (`setup/coordinator-setup.ts`), so this
  * submission and a live one can never double-deliver the same envelope id. A delivery failure
  * (no well-known channel, or a send that neither sent nor queued) is logged and swallowed; only a
@@ -93,14 +92,14 @@ export interface SubmitConductorEnvelopeDeps {
  * resolves too, so a caller that records the work as done must check for `status: 'completed'`.
  */
 export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope, deps: SubmitConductorEnvelopeDeps): Promise<TurnResult> {
-    const { conversationConductor, responseRouter, discordCapability } = deps;
+    const { conductor, responseRouter, discordCapability } = deps;
 
-    const result = await conversationConductor.submit(envelope, { priority: 'normal' });
+    const result = await conductor.submit(envelope, { priority: 'normal' });
     if(!result.response) {
         return result;
     }
     try {
-        await conversationConductor.deliver(envelope.id, () => sendEnvelopeResponse({
+        await conductor.deliver(envelope.id, () => sendEnvelopeResponse({
             envelopeId: envelope.id,
             kind:       envelope.kind,
             channelId:  envelope.channelId,
@@ -114,16 +113,9 @@ export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope,
     return result;
 }
 
-/** Parameters for {@link submitConductorCatchUp}. */
-export interface SubmitConductorCatchUpParams extends SubmitConductorEnvelopeDeps {
+/** Parameters for {@link submitConductorCatchUp}. `timeHeader` gets no timezone: a catch-up has no single user whose zone to render. */
+export interface SubmitConductorCatchUpParams extends SubmitConductorEnvelopeDeps, Pick<ConversationSession, 'timeHeader'> {
     inboxManager: InboxManager
-    /**
-     * Session-peers block 4: renders the catch-up envelope's time header. The composition root
-     * supplies the conversation role's provider (which appends the ambient other-session/quota
-     * lines); omitted, this falls back to the bare `formatTimeHeader`, exactly as before that
-     * block. Called with no argument — a catch-up has no single user whose zone to render.
-     */
-    timeHeader?:  TimeHeaderProvider
 }
 
 /**
@@ -132,7 +124,7 @@ export interface SubmitConductorCatchUpParams extends SubmitConductorEnvelopeDep
  * @param params See {@link SubmitConductorCatchUpParams}.
  */
 export async function submitConductorCatchUp(params: SubmitConductorCatchUpParams): Promise<void> {
-    const { inboxManager, timeHeader = formatTimeHeader, ...envelopeDeps } = params;
+    const { inboxManager, timeHeader, ...envelopeDeps } = params;
     const overview = inboxManager.getUnreadOverview();
     // What the overview counts: a message that becomes unread during the turn is not reported by it.
     const told = inboxManager.listUnread();
@@ -156,43 +148,24 @@ export async function submitConductorCatchUp(params: SubmitConductorCatchUpParam
     }
 }
 
-/** Parameters for {@link runConductorInboxInit}. */
-export interface RunConductorInboxInitParams {
-    inboxManager:          InboxManager
-    readyClient:           Client
-    perchConfig:           PerchConfig | undefined
-    ingressGate:           IngressGate<Message>
-    conversationConductor: Conductor
+/** Parameters for {@link runConductorInboxInit}: the opened conversation session, and what the bot adds. */
+export interface RunConductorInboxInitParams extends SubmitConductorCatchUpParams, Pick<ConversationSession, 'contextPolicy'> {
+    readyClient:         Client
+    perchConfig:         PerchConfig | undefined
+    ingressGate:         IngressGate<Message>
     /**
      * The session supervisor's half of boot recovery (`src/app/runtime.ts`): the journal read and
      * recovery computation ({@link BootRecoveryRuntime.loadRecovery}) and the boot sequence itself
      * ({@link BootRecoveryRuntime.runBoot}). This adapter decides when each runs.
      */
-    recoveryRuntime:       BootRecoveryRuntime
-    responseRouter:        ResponseRouter
-    /** Forwarded to every {@link sendEnvelopeResponse} call this boot sequence makes. */
-    discordCapability:     DiscordCapability
-    /**
-     * R1: drives the merged boot envelope's events-since-mark section. Seeded here from the
-     * journal-derived `lastKnownAt` boundary (or the `bootEventsWindowMs` fallback) before
-     * `eventsDelta()` is read, then advanced to the time of that read via `markEventsSeen()` once
-     * the envelope has submitted. Optional — when omitted, the merged envelope carries no events
-     * section, exactly like omitting `healthRegistry` leaves `ContextPolicy.healthNote()` permanently disabled.
-     */
-    contextPolicy?:        ContextPolicy
+    recoveryRuntime:     BootRecoveryRuntime
     /**
      * Fallback lookback window for seeding the events mark when the journal carries no
      * `turn_completed`/`turn_failed` entry to derive `lastKnownAt` from. Defaults to
      * {@link DEFAULT_BOOT_EVENTS_WINDOW_MS} (24h, matching `sessionConfigSchema`'s own
      * `bootEventsWindowMs` default).
      */
-    bootEventsWindowMs?:   number
-    /**
-     * Session-peers block 4: renders the time header of both boot-time envelopes this sequence
-     * builds (each replayed channel's Discord envelope and the merged boot envelope). See
-     * {@link SubmitConductorCatchUpParams.timeHeader}.
-     */
-    timeHeader?:           TimeHeaderProvider
+    bootEventsWindowMs?: number
 }
 
 /**
@@ -221,8 +194,8 @@ export interface RunConductorInboxInitParams {
  *
  * `submitReplay` (composed here, since the boot sequence itself never builds an envelope — see
  * `agent/session/boot-sequence.ts`'s module doc) and the merged boot envelope both submit through
- * `conversationConductor.submit` and then deliver any response through the SAME
- * `conversationConductor.deliver` + {@link sendEnvelopeResponse} idempotency path the live
+ * `conductor.submit` and then deliver any response through the SAME
+ * `conductor.deliver` + {@link sendEnvelopeResponse} idempotency path the live
  * coordinator uses (`setup/coordinator-setup.ts`), so a boot-time submission and a live one can
  * never double-deliver the same envelope id.
  * @param params See {@link RunConductorInboxInitParams}.
@@ -230,11 +203,11 @@ export interface RunConductorInboxInitParams {
 export async function runConductorInboxInit(params: RunConductorInboxInitParams): Promise<void> {
     const {
         inboxManager, readyClient, perchConfig, ingressGate,
-        conversationConductor, recoveryRuntime, responseRouter, discordCapability,
-        contextPolicy, bootEventsWindowMs, timeHeader = formatTimeHeader,
+        conductor, contextPolicy, timeHeader, recoveryRuntime, responseRouter, discordCapability,
+        bootEventsWindowMs,
     } = params;
 
-    const envelopeDeps: SubmitConductorEnvelopeDeps = { conversationConductor, responseRouter, discordCapability };
+    const envelopeDeps: SubmitConductorEnvelopeDeps = { conductor, responseRouter, discordCapability };
 
     // Report only committed outcomes, separating replies posted to Discord from those in the outbox.
     const redeliveredTexts: string[] = [];
@@ -242,7 +215,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
 
     async function deliverUndelivered(item: UndeliveredEnvelope): Promise<void> {
         try {
-            const deliverResult = await conversationConductor.deliver(item.envelopeId, async () => {
+            const deliverResult = await conductor.deliver(item.envelopeId, async () => {
                 const target = responseRouter.resolveDeliveryTarget({ kind: item.envelopeKind, channelId: item.channelId === undefined ? undefined : createChannelId(item.channelId) });
                 let channelId: ChannelId | undefined;
                 switch(target.kind) {
@@ -357,11 +330,10 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * function's own doc for the concurrency hazard seeding here, after the gate is open, used to
      * create); submits with a turn (`submitAndDeliverConductorEnvelope`, `{ priority: 'normal' }`)
      * when the envelope is a query envelope (unread mail or a lost task), or appends it
-     * without opening one (`conversationConductor.appendWithoutTurn`) otherwise; advances the
+     * without opening one (`conductor.appendWithoutTurn`) otherwise; advances the
      * mark to the time of the read via `markEventsSeen()` only AFTER submission, so neither a
      * failure partway through, a withdrawn turn nor a refused append marks events seen that were
-     * never actually surfaced. A no-op for the events section (and the mark call) when
-     * `contextPolicy` was not supplied.
+     * never actually surfaced.
      *
      * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
      * genuinely nothing to report (no unread mail, no lost task, no events delta, and no reply
@@ -374,7 +346,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * the next boot then looks for the same mail again.
      */
     async function submitMergedBootEnvelope(lostTasks: string[]): Promise<void> {
-        const eventsRead = await contextPolicy?.eventsDelta();
+        const eventsRead = await contextPolicy.eventsDelta();
         let isMailReported = true;
         let areEventsSurfaced = true;
 
@@ -384,7 +356,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         // Stryker disable next-line llm: InboxManager.getUnreadOverview sums filter(...).length values from zero, so totalUnread is never negative and `<= 0` is unreachable.
         const hasNothingToReport = overview.totalUnread === 0
           && lostTasks.length === 0
-          && (eventsRead?.events.length ?? 0) === 0
+          && eventsRead.events.length === 0
           && redeliveredTexts.length === 0
           && queuedTexts.length === 0;
 
@@ -395,7 +367,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 now:          new Date(),
                 timezone,
                 timeHeader:   timeHeader(),
-                eventsDelta:  eventsRead?.events,
+                eventsDelta:  eventsRead.events,
                 lostTasks,
                 redelivered:  redeliveredTexts,
                 queued:       queuedTexts,
@@ -407,12 +379,12 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 areEventsSurfaced = status !== 'withdrawn';
             } else {
                 // Without a turn there is no unread mail to report, so a refusal concerns only the events.
-                areEventsSurfaced = conversationConductor.appendWithoutTurn(envelope);
+                areEventsSurfaced = conductor.appendWithoutTurn(envelope);
             }
         }
 
-        if(eventsRead && areEventsSurfaced) {
-            contextPolicy?.markEventsSeen(eventsRead.readAtMs);
+        if(areEventsSurfaced) {
+            contextPolicy.markEventsSeen(eventsRead.readAtMs);
         }
         if(isMailReported) {
             await inboxManager.recordUnreadReported(told);
@@ -432,9 +404,6 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * entirely: by the time the gate opens, the mark already holds its boot-time value.
      */
     function seedEventsMark(knownAt: Date | undefined): void {
-        if(!contextPolicy) {
-            return;
-        }
         const seedMs = knownAt?.getTime() ?? (Date.now() - (bootEventsWindowMs ?? DEFAULT_BOOT_EVENTS_WINDOW_MS));
         contextPolicy.markEventsSeenAt(seedMs);
     }

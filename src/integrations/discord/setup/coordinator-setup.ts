@@ -8,14 +8,17 @@ import { sendEnvelopeResponse } from '../response-sender';
 import { createChannelId, type ChannelId, type ExchangeSpeaker } from '../types';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from './conductor-processor';
 import {
-    type ActivityLogger, type Conductor, type ContextPolicy, type ContextBuilder, type TimeHeaderProvider, generateText
+    type ActivityLogger, type ContextBuilder, type ConversationSession, generateText
 } from '@/agent';
 import { resolveTimezone } from '@/utils';
 
 /**
- * Parameters for setting up coordinator integration.
+ * Parameters for setting up coordinator integration: the opened conversation session, and what the
+ * bot adds. `createConductorProcessor` makes the coordinator's processor from the session, and
+ * `onResponse` delivers through its `conductor.deliver`, which refuses a second delivery of the same
+ * envelope, also across a restart.
  */
-interface SetupCoordinatorParams {
+interface SetupCoordinatorParams extends Pick<ConversationSession, 'conductor' | 'contextPolicy' | 'timeHeader'> {
     responseRouter:    ResponseRouter
     setLastSessionId?: (sessionId: string | undefined) => void
     addRecentMessage?: (content: string, author: ExchangeSpeaker) => void
@@ -28,24 +31,9 @@ interface SetupCoordinatorParams {
      * finished being handled (sent, `@@NO_RESPONSE@@` skip, or outbox-queued).
      */
     inboxManager?:     InboxManager
-
-    /**
-     * The long-lived conversation conductor: the coordinator's processor is always
-     * `createConductorProcessor(...)`, and `onResponse` delivers exactly once via
-     * `conversationConductor.deliver` (keyed on the conductor's own envelope id, idempotent
-     * against the same guard `open()` seeds from crash recovery at boot). Presence/activity-phase
-     * transitions are driven entirely by the conductor's own ledger (composed by
-     * `presence-setup.ts`'s `setupConductorPresence`), not by this coordinator.
-     * `conversationConductor`/`contextPolicy`/`envelopeProvider`/
-     * `contextBuilder` travel together; bot.ts's own wiring always supplies all four.
-     */
-    conversationConductor: Conductor
-    contextPolicy:         ContextPolicy
-    envelopeProvider:      DiscordEnvelopeDeps
-    /** `createConductorProcessor`'s own timezone dependency. */
-    contextBuilder?:       Pick<ContextBuilder, 'loadUserTimezone' | 'loadUserMemories'>
-    /** Session-peers block 4: forwarded verbatim into `createConductorProcessor` — see its own `CreateConductorProcessorParams.timeHeader` doc. */
-    timeHeader?:           TimeHeaderProvider
+    envelopeProvider:  DiscordEnvelopeDeps
+    /** `createConductorProcessor`'s own dependency. */
+    contextBuilder?:   Pick<ContextBuilder, 'loadUserTimezone' | 'loadUserMemories'>
 }
 
 /**
@@ -73,7 +61,7 @@ function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
 /**
  * Sets up the message coordinator integration with the long-lived conversation conductor: the
  * processor is always `createConductorProcessor(...)`, and `onResponse` delivers exactly once
- * through `conversationConductor.deliver` — keyed on
+ * through `conductor.deliver` — keyed on
  * `result.envelopeId`, the CONDUCTOR's own envelope id (`conductor-processor.ts` passes it
  * through on every `ProcessResult`), not the triggering Discord message id: a merged
  * multi-message batch has one envelope id and potentially several Discord message ids.
@@ -93,8 +81,8 @@ function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
  */
 export function setupCoordinatorIntegration(params: SetupCoordinatorParams): MessageCoordinator {
     const {
-        responseRouter, discordCapability,
-        conversationConductor, contextPolicy, envelopeProvider, contextBuilder, inboxManager,
+        conductor, contextPolicy, timeHeader,
+        responseRouter, discordCapability, envelopeProvider, contextBuilder, inboxManager,
     } = params;
 
     async function deliverAndMark(
@@ -110,7 +98,7 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         }
 
         try {
-            const deliverResult = await conversationConductor.deliver(envelopeId, () => sendEnvelopeResponse({
+            const deliverResult = await conductor.deliver(envelopeId, () => sendEnvelopeResponse({
                 envelopeId,
                 kind:      'discord',
                 channelId: createChannelId(discordMessage.channelId),
@@ -163,13 +151,13 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
 
     return new MessageCoordinator({
         processor: createConductorProcessor({
-            conductor:      conversationConductor,
+            conductor,
             contextPolicy,
+            timeHeader,
             envelopeProvider,
             contextBuilder: contextBuilder!,
             resolveTimezone,
             logger,
-            timeHeader:     params.timeHeader,
         }),
         debounceMs: 250,
         onResponse: async (result, discordMessage, batch) => {

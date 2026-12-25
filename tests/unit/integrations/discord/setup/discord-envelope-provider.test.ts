@@ -1,7 +1,6 @@
 /**
  * Behavioural tests for discord-envelope-provider.ts (P9): the channel-list builder lifted from
- * coordinator-setup.ts, per-message name resolution, and the pure `DiscordEnvelopeInput`
- * assembler.
+ * coordinator-setup.ts, and per-message name resolution.
  */
 import { describe, expect, it, mock } from 'bun:test';
 import type { Client } from 'discord.js';
@@ -10,8 +9,7 @@ import type { ChannelRegistryManager } from '@/integrations/discord/channel-regi
 import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
 import {
     channelListProvider,
-    resolveNames,
-    toEnvelopeInput
+    resolveNames
 } from '@/integrations/discord/setup/discord-envelope-provider';
 import { DM_SCOPE, createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
 
@@ -135,66 +133,5 @@ describe('resolveNames', () => {
 
         expect(names.channelName).toBe('chan-unknown');
         expect(names.authorName).toBe('user-1');
-    });
-});
-
-describe('toEnvelopeInput', () => {
-    it('joins every batched context\'s content and carries through names/images/channelList', () => {
-        const contexts = [
-            makeContext({ messageId: 'msg-1', content: 'first', timestamp: new Date(0).toISOString() }),
-            makeContext({ messageId: 'msg-2', content: 'second', timestamp: new Date(1000).toISOString() }),
-        ];
-        const names = {
-            channelName: 'general', guildName: 'My Guild', authorName: 'Craig', isDM: false,
-        };
-        const images = [{
-            filename: 'a.png', mediaType: 'image/png' as const, base64Data: 'AA==', originalSize: 2,
-        }];
-
-        const input = toEnvelopeInput(contexts, names, images, ['general', 'random']);
-
-        expect(input).toEqual({
-            messageId:   'msg-1',
-            channelId:   createChannelId('chan-1'),
-            channelName: 'general',
-            guildName:   'My Guild',
-            authorId:    createUserId('user-1'),
-            authorName:  'Craig',
-            content:     'first\n\nsecond',
-            images,
-            isDM:        false,
-            channelList: ['general', 'random'],
-        });
-    });
-
-    it('attributes the batch to its first context\'s author and keeps each content verbatim', () => {
-        const contexts = [
-            makeContext({ userId: createUserId('user-first'), content: '  padded first \n' }),
-            makeContext({ userId: createUserId('user-second'), content: ' second  ' }),
-        ];
-        const names = { channelName: 'general', authorName: 'Craig', isDM: false };
-
-        const input = toEnvelopeInput(contexts, names, [], []);
-
-        expect(input.authorId).toBe(createUserId('user-first'));
-        expect(input.content).toBe('  padded first \n\n\n second  ');
-    });
-
-    it('omits images when none were fetched', () => {
-        const names = {
-            channelName: 'general', authorName: 'Craig', isDM: false,
-        };
-        const input = toEnvelopeInput([makeContext()], names, [], []);
-
-        expect(input.images).toBeUndefined();
-    });
-
-    it('throws an InvariantViolationError for an empty contexts array', () => {
-        const names = {
-            channelName: 'general', authorName: 'Craig', isDM: false,
-        };
-        expect(() => toEnvelopeInput([], names, [], [])).toThrow(
-            'Invariant violated in toEnvelopeInput: contexts must be non-empty'
-        );
     });
 });

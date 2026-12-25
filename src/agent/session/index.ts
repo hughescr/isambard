@@ -132,7 +132,7 @@ export { buildCatchupText, type CatchupSummary } from './catchup-text';
 
 export type { SessionJournal, ResumeStore, SessionOpenOutcome } from './ports';
 
-export type { DiscordEnvelopeInput } from './discord-envelope-input';
+export type { BuiltSession, ConversationSession, PerchSession, WakeTurnDelivery } from './built-session';
 
 export { createSessionJournal, type CreateSessionJournalParams } from './journal';
 

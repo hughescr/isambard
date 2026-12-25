@@ -1,8 +1,7 @@
 /**
- * Builds the platform-agnostic `DiscordEnvelopeInput` a Discord turn hands to the conductor
- * (P9, design section 3.1/6): the channel list shown to every turn and boot bundle (unmuted
- * only, `(guild)` suffix, `[well-known: type]` annotation), per-message name resolution for the envelope header, and the final, pure assembly of one batch of
- * `DiscordMessageContext`s + already-fetched images into a `DiscordEnvelopeInput`.
+ * Two parts of the envelope of a Discord turn that need the Discord client: the channel list shown
+ * to every turn and boot bundle (unmuted only, `(guild)` suffix, `[well-known: type]` annotation),
+ * and the names in the envelope header.
  *
  * @module integrations/discord/setup/discord-envelope-provider
  */
@@ -11,8 +10,6 @@ import type { Client } from 'discord.js';
 import type { ChannelRegistryManager } from '../channel-registry/manager';
 import type { ChannelMetadata } from '../channel-registry/types';
 import { createChannelId, isDmScope, type DiscordMessageContext } from '../types';
-import type { DiscordEnvelopeInput, PlatformImage } from '@/agent';
-import { InvariantViolationError } from '@/errors';
 
 /**
  * `channelName (guildName) [well-known: type]`, with no leading `#`; the guild suffix is omitted
@@ -97,46 +94,5 @@ export function resolveNames(registry: ChannelRegistryManager, client: Client): 
             // Stryker disable next-line llm: username is discord.js author.username stamped by the sole DiscordMessageContext producer (handlers.ts) and can never be the empty string, so ?? and || pick the same value.
             channelName, guildName, authorName: context.username ?? context.userId, isDM,
         };
-    };
-}
-
-/**
- * Assembles one batch's {@link DiscordEnvelopeInput}. Pure and synchronous: `names`/`images`/
- * `channelList` are already resolved by the caller (conductor-processor.ts, via
- * {@link resolveNames}, attachment processing, and {@link channelListProvider}). The envelope's
- * `content` joins every batched context's text — multiple contexts arrive together only after
- * the coordinator's debounce merges a channel's pending messages into one turn — and
- * `messageId`/`channelId` are the batch's FIRST context's, the same
- * single-message-representative convention `EnvelopeMeta` uses elsewhere in this codebase.
- * @param contexts One channel's batched Discord message contexts (non-empty).
- * @param names This batch's resolved display names, from {@link resolveNames}.
- * @param images Already-fetched image attachments, converted to `PlatformImage[]`.
- * @param channelList The channel list visible to this turn, from {@link channelListProvider}.
- * @returns A `DiscordEnvelopeInput` ready for `./envelope`'s `buildDiscordEnvelope`.
- * @throws {InvariantViolationError} If `contexts` is empty — the coordinator never calls a
- * processor with an empty batch, so this guards a caller invariant rather than a reachable state.
- */
-export function toEnvelopeInput(
-    contexts: DiscordMessageContext[],
-    names: ResolvedDiscordNames,
-    images: PlatformImage[],
-    channelList: string[]
-): DiscordEnvelopeInput {
-    const first = contexts[0];
-    if(first === undefined) {
-        throw new InvariantViolationError('toEnvelopeInput', 'contexts must be non-empty');
-    }
-
-    return {
-        messageId:   first.messageId,
-        channelId:   first.channelId,
-        channelName: names.channelName,
-        guildName:   names.guildName,
-        authorId:    first.userId,
-        authorName:  names.authorName,
-        content:     contexts.map(ctx => ctx.content).join('\n\n'),
-        images:      images.length > 0 ? images : undefined,
-        isDM:        names.isDM,
-        channelList,
     };
 }

@@ -11,8 +11,8 @@ export { createDiscordInfrastructure } from './discord-infrastructure';
 export { createMcpSharedDeps, createMcpServerInstances } from './mcp-servers';
 export type { McpSharedDeps, CreateMcpServerInstancesOptions } from './mcp-servers';
 export {
-    createConversationConductor, type CreateConversationConductorParams, type ConversationConductorResult,
-    createPerchConductor, type CreatePerchConductorParams, type PerchConductorResult,
+    createConversationConductor, type CreateConversationConductorParams,
+    createPerchConductor, type CreatePerchConductorParams,
     createSessionAmbience, type CreateSessionAmbienceParams, type SessionAmbience
 } from './sessions';
 export {
