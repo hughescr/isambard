@@ -9,7 +9,7 @@ import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
-import { ChannelNotAccessibleError, DiscordError, ResponseUnavailableError } from '@/errors';
+import { ChannelNotAccessibleError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
@@ -397,8 +397,7 @@ describe('setupEmail', () => {
 
 describe('buildEmailApprovalCardTransport', () => {
     const CARD: EmailApprovalCard = { embeds: [], components: [] };
-    const COMPLETION = { kind: 'email_approval_card', draftUid: 41, edits: 0 } as const;
-    const REF = { channelId: 'admin-ch', messageId: 'card-1' };
+    const COMPLETION = { kind: 'email_approval_card', draftUid: 41 } as const;
 
     function transport(discordCapability: unknown): ReturnType<typeof buildEmailApprovalCardTransport> {
         return buildEmailApprovalCardTransport({
@@ -414,61 +413,20 @@ describe('buildEmailApprovalCardTransport', () => {
         expect(sendToChannel.mock.calls).toEqual([[ADMIN_REVIEW_CHANNEL_ID, CARD, { type: 'email_approval', completion: COMPLETION }]]);
     });
 
-    it('reads a card\'s channel through the capability, keeping only a text channel', async () => {
-        const textChannel = { isTextBased: () => true };
-        const fetchChannel = mock(async (_channelId: string) => textChannel);
+    it('reads the bot\'s own recent messages in the admin channel', async () => {
+        const own = { id: 'card-1', author: { id: 'bot' } };
+        const fetch = mock(async (_options: { limit: number }) => new Map([['m0', { id: 'm0', author: { id: 'admin' } }], ['card-1', own]]));
+        const fetchChannel = mock(async (_channelId: string) => ({ client: { user: { id: 'bot' } }, messages: { fetch } }));
 
-        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBe(textChannel as never);
-        expect(fetchChannel.mock.calls).toEqual([['admin-ch']]);
+        const messages: unknown = await transport({ fetchChannel }).recentMessages();
 
-        fetchChannel.mockImplementation(async () => ({ isTextBased: () => false }));
-        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBeNull();
-
-        fetchChannel.mockImplementation(async () => null as never);
-        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBeNull();
+        expect(messages).toEqual([own]);
+        expect(fetchChannel.mock.calls).toEqual([[ADMIN_REVIEW_CHANNEL_ID]]);
+        expect(fetch.mock.calls).toEqual([[{ limit: 100 }]]);
     });
 
-    it('replies under a card through the capability, as a notification', async () => {
-        const sendText = mock(async (_channelId: string, _text: string, _options: unknown) => ({ status: 'sent' }));
-
-        await transport({ sendText }).reply(REF, 'Edited');
-
-        expect(sendText.mock.calls).toEqual([['admin-ch', 'Edited', { replyToMessageId: 'card-1', type: 'email_notification' }]]);
-    });
-
-    it('takes a queued reply as done', async () => {
-        const sendText = mock(async () => ({ status: 'queued', outboxId: 'o1' }));
-
-        expect(await transport({ sendText }).reply(REF, 'Edited')).toBeUndefined();
-    });
-
-    it('rejects when the reply failed, with the reason that Discord gave', async () => {
-        const sendText = mock(async () => ({ status: 'failed', error: 'Missing Permissions' }));
-
-        await expect(transport({ sendText }).reply(REF, 'Edited')).rejects.toStrictEqual(new DiscordError('Missing Permissions'));
-    });
-
-    it('rejects when the reply was neither sent nor queued', async () => {
-        const sendText = mock(async () => ({ status: 'unavailable' }));
-
-        await expect(transport({ sendText }).reply(REF, 'Edited')).rejects.toBeInstanceOf(ResponseUnavailableError);
-    });
-
-    it('does not finish a reply until Discord has taken it', async () => {
-        const gate = makeDeferred();
-        const started = makeDeferred();
-        const send = mock(async () => {
-            started.resolve();
-            await gate.promise;
-            return { status: 'sent' };
-        });
-        const operation = transport({ sendText: send }).reply(REF, 'Edited');
-
-        await Promise.race([started.promise, operation]);
-        await drainMicrotasks();
-        expect(Bun.peek.status(operation)).toBe('pending');
-        gate.resolve();
-        expect(await operation).toBeUndefined();
+    it('rejects when the admin channel cannot be reached', async () => {
+        await expect(transport({ fetchChannel: async () => null }).recentMessages()).rejects.toStrictEqual(new ChannelNotAccessibleError(ADMIN_REVIEW_CHANNEL_ID));
     });
 });
 

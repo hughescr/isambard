@@ -24,6 +24,9 @@ import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
 /** A draft preview token: 32 random bytes as base64url (#158). */
 const PREVIEW_TOKEN_RE = /^[\w-]{43}$/u;
 
+/** The amend result when Drafts:42 could be neither deleted nor marked replaced, so Drafts:55 got no card; it ends with what the amend carried. */
+const OLD_VERSION_LEFT = 'The new version is saved as Drafts:55, but the previous version Drafts:42 could be neither deleted nor marked as replaced. No approval card was posted for Drafts:55, so that only one version can be approved. Delete Drafts:42 with deleteDraft, then call amendAndResubmitDraft on Drafts:55 with the same senderProfile and no other change to post its card. If Drafts:42 has been approved meanwhile, delete Drafts:55 instead.';
+
 /** Minimal offline-state ServiceHealthRegistry double for the getRejectedDrafts health-guard test. */
 function makeOfflineHealthRegistry(): ServiceHealthRegistry {
     const offlineEntry: ServiceHealthEntry = { state: 'offline', epoch: 0, failureCount: 1 };
@@ -56,7 +59,7 @@ interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTo
 function cardPort(present: ReturnType<typeof mock>, overrides: Partial<EmailApprovalCardPort> = {}): EmailApprovalCardPort {
     return {
         present,
-        markDeleted:    mock(async () => undefined),
+        markDeleted:    mock(async () => false),
         markSuperseded: mock(async () => true),
         ...overrides,
     };
@@ -3550,11 +3553,11 @@ describe('createEmailMCPServer', () => {
         let mockWildDuckDelete:   WildDuckClient;
         let mockDeleteMessage:    ReturnType<typeof mock>;
         let mockGetMessageDelete: ReturnType<typeof mock>;
-        const LINKED_META = { approvalCard: { channelId: 'admin-ch', messageId: 'card-1', edits: 0 } };
+        const META = { previewToken: 'tok' };
 
         beforeEach(() => {
             mockDeleteMessage = mock(async () => { /* intentionally empty */ });
-            mockGetMessageDelete = mock(async (_folder: string, uid: number) => ({ id: uid, draft: true, subject: 'Hi', metaData: LINKED_META }));
+            mockGetMessageDelete = mock(async (_folder: string, uid: number) => ({ id: uid, draft: true, subject: 'Hi', metaData: META }));
             mockWildDuckDelete = {
                 deleteMessage: mockDeleteMessage,
                 getMessage:    mockGetMessageDelete,
@@ -3574,20 +3577,21 @@ describe('createEmailMCPServer', () => {
             expect(mockGetMessageDelete.mock.invocationCallOrder[0]).toBeLessThan(mockDeleteMessage.mock.invocationCallOrder[0]);
         });
 
-        test('marks the linked approval card deleted, from the pre-delete read, after the delete', async () => {
+        test('marks the approval card deleted, from the pre-delete read, after the delete', async () => {
             const markDeleted = mock(async (_draft: unknown, _uid: number) => {
                 expect(mockDeleteMessage).toHaveBeenCalledTimes(1);
+                return true;
             });
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, approvalCards: cardPort(mock(async () => 'posted'), { markDeleted }) });
 
             const result = await getToolHandler(server, 'deleteDraft')({ message: 'Drafts:42' });
 
-            expect(markDeleted.mock.calls).toEqual([[{ id: 42, draft: true, subject: 'Hi', metaData: LINKED_META }, 42]]);
+            expect(markDeleted.mock.calls).toEqual([[{ id: 42, draft: true, subject: 'Hi', metaData: META }, 42]]);
             expect(getText(result)).toBe('Draft Drafts:42 deleted. The admin\'s approval card was marked deleted.');
         });
 
         test('does not report the delete until the approval card has been marked', async () => {
-            const marking = Promise.withResolvers<undefined>();
+            const marking = Promise.withResolvers<boolean>();
             const markDeleted = mock(async () => marking.promise);
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, approvalCards: cardPort(mock(async () => 'posted'), { markDeleted }) });
             let settled = false;
@@ -3603,25 +3607,23 @@ describe('createEmailMCPServer', () => {
 
             expect(markDeleted).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);
-            marking.resolve(undefined);
+            marking.resolve(true);
             expect(getText(await pending)).toBe('Draft Drafts:42 deleted. The admin\'s approval card was marked deleted.');
         });
 
-        test.each([
-            ['no card link', {}],
-            ['a rejection', { ...LINKED_META, rejectedAt: 'then' }],
-        ])('does not claim a card was marked for a draft with %s', async (_label, metaData) => {
-            mockGetMessageDelete.mockImplementation(async () => ({ id: 42, draft: true, metaData }));
-            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, approvalCards: cardPort(mock(async () => 'posted')) });
+        test('does not claim a card was marked when none was', async () => {
+            const markDeleted = mock(async () => false);
+            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, approvalCards: cardPort(mock(async () => 'posted'), { markDeleted }) });
 
             const result = await getToolHandler(server, 'deleteDraft')({ message: 'Drafts:42' });
 
+            expect(markDeleted).toHaveBeenCalledTimes(1);
             expect(getText(result)).toBe('Draft Drafts:42 deleted.');
         });
 
         test('refuses to delete a draft with an admin approval recorded', async () => {
             mockGetMessageDelete.mockImplementation(async () => ({ id: 42, draft: true, metaData: { approval: { actionId: 'a', at: 'b' } } }));
-            const markDeleted = mock(async () => undefined);
+            const markDeleted = mock(async () => false);
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, approvalCards: cardPort(mock(async () => 'posted'), { markDeleted }) });
 
             const result = await getToolHandler(server, 'deleteDraft')({ message: 'Drafts:42' });
@@ -3681,7 +3683,7 @@ describe('createEmailMCPServer', () => {
                 };
                 mockGetMessageDelete.mockImplementation(async (_folder: string, uid: number) => {
                     events.push('read');
-                    return { id: uid, draft: true, metaData: LINKED_META };
+                    return { id: uid, draft: true, metaData: META };
                 });
                 mockDeleteMessage.mockImplementation(async () => {
                     events.push('delete');
@@ -3691,6 +3693,7 @@ describe('createEmailMCPServer', () => {
             test('reads, checks and deletes holding email-draft:<uid>, releasing it before the card is marked', async () => {
                 const markDeleted = mock(async () => {
                     events.push('markDeleted');
+                    return true;
                 });
                 const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, draftLocks, approvalCards: cardPort(mock(async () => 'posted'), { markDeleted }) });
 
@@ -3727,7 +3730,7 @@ describe('createEmailMCPServer', () => {
             });
 
             test('an approval recorded while the delete waited for the lock is seen, and the draft is kept', async () => {
-                let metaData: Record<string, unknown> = { ...LINKED_META };
+                let metaData: Record<string, unknown> = META;
                 mockGetMessageDelete.mockImplementation(async () => ({ id: 42, draft: true, metaData }));
                 let releaseApprove!: () => void;
                 const approveHeld = new Promise<void>((resolve) => {
@@ -3743,7 +3746,7 @@ describe('createEmailMCPServer', () => {
                 await drainMicrotasks(50);
                 expect(draftLocks.acquire.mock.calls).toEqual([['email-draft:42']]);
                 expect(mockGetMessageDelete).not.toHaveBeenCalled();
-                metaData = { ...LINKED_META, approval: { actionId: 'act', at: 'now' } };
+                metaData = { ...META, approval: { actionId: 'act', at: 'now' } };
                 releaseApprove();
                 const result = await deleting;
 
@@ -3767,7 +3770,6 @@ describe('createEmailMCPServer', () => {
         let mockSendApprovalRequest: ReturnType<typeof mock>;
         let mockDeleteMessageAmend:  ReturnType<typeof mock>;
 
-        const LINK = { channelId: 'admin-ch', messageId: 'card-1', edits: 1 };
         /** The pending-approval result for the amended Drafts:55. */
         const PENDING = 'Message saved to Drafts, pending admin approval (draft UID: 55).';
         /** What an amend of a draft with no Cc and no attachments says it carried. */
@@ -3776,7 +3778,6 @@ describe('createEmailMCPServer', () => {
         const THREAD_KEPT_VIA_HEADERS = ' Its References header matches the original draft\'s, so it stays in the same conversation. It was threaded from the original draft\'s own reply headers, so sending it will not mark the message it replies to as answered.';
         const THREAD_LOST = ' Warning: the amended draft is no longer threaded as a reply to the original conversation; the recipient will see it as a new message. To keep the thread, delete this draft and reply to the original message again with replyToEmail.';
         const THREAD_UNVERIFIED = ' Warning: could not confirm whether the amended draft is still threaded as a reply; check the draft before it is approved.';
-        const OLD_UID_LEFT = ' Warning: the previous version Drafts:42 could not be removed; delete it with deleteDraft.';
         /** WildDuck's ids for the mailboxes a reply may reference (CleanInbox and Archive), and one it may not. */
         const MAILBOX_IDS: Record<string, string> = { CleanInbox: 'a'.repeat(24), Archive: 'c'.repeat(24), Quarantine: 'q'.repeat(24) };
         const originalDraft = {
@@ -3961,49 +3962,21 @@ describe('createEmailMCPServer', () => {
             });
         });
 
-        test('uploads the new version carrying the card link with one more edit, and nothing else of the old metaData', async () => {
+        test('uploads the new version with a fresh preview token and nothing of the old metaData, and asks for its card', async () => {
+            const oldToken = 'o'.repeat(43);
             mockGetMessageAmend.mockImplementation(async () => ({
                 ...originalDraft,
-                metaData: { approvalCard: LINK, rejectedAt: 'then', reason: 'too long', previewToken: 'old', other: 'x' },
+                metaData: { approvalCard: { channelId: 'admin-ch', messageId: 'card-1', edits: 1 }, rejectedAt: 'then', reason: 'too long', previewToken: oldToken, other: 'x' },
             }));
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest) });
 
             await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
-            const [payload, previousUid] = mockUploadMessageAmend.mock.calls[0] as [Record<string, unknown>, number];
+            const [payload, previousUid] = mockUploadMessageAmend.mock.calls[0] as [{ metaData: { previewToken: string } }, number];
             expect(previousUid).toBe(42);
-            expect(payload.metaData).toEqual({ approvalCard: { ...LINK, edits: 2 }, previewToken: expect.stringMatching(PREVIEW_TOKEN_RE) });
-            expect(mockSendApprovalRequest.mock.calls).toEqual([[55, 42]]);
-        });
-
-        test('uploads only a fresh preview token for a draft without a card link, never the old token', async () => {
-            const oldToken = 'o'.repeat(43);
-            mockGetMessageAmend.mockImplementation(async () => ({ ...originalDraft, metaData: { previewToken: oldToken } }));
-            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest) });
-
-            await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-
-            const [payload] = mockUploadMessageAmend.mock.calls[0] as [{ metaData: { previewToken: string } }, number];
             expect(payload.metaData).toEqual({ previewToken: expect.stringMatching(PREVIEW_TOKEN_RE) });
             expect(payload.metaData.previewToken).not.toBe(oldToken);
-        });
-
-        test('reports an in-place card update with its edit number', async () => {
-            mockGetMessageAmend.mockImplementation(async () => ({ ...originalDraft, metaData: { approvalCard: LINK } }));
-            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mock(async () => 'updated')) });
-
-            const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-
-            expect(result.isError).toBeUndefined();
-            expect(getText(result)).toBe(`Draft saved as Drafts:55; the admin's approval card was updated in place (edit 2).${NOTHING_CARRIED}`);
-        });
-
-        test('reports an in-place update of an unlinked draft as its first edit', async () => {
-            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mock(async () => 'updated')) });
-
-            const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-
-            expect(getText(result)).toBe(`Draft saved as Drafts:55; the admin's approval card was updated in place (edit 1).${NOTHING_CARRIED}`);
+            expect(mockSendApprovalRequest.mock.calls).toEqual([[55, 42]]);
         });
 
         test('refuses a draft with an admin approval recorded, uploading nothing', async () => {
@@ -4062,9 +4035,9 @@ describe('createEmailMCPServer', () => {
         });
 
         test.each([
-            ['marks the old draft superseded', true, ''],
-            ['warns when it cannot mark it either', false, OLD_UID_LEFT],
-        ])('does not take a 404 from logging in again for an old draft already gone: %s', async (_name, marked, warning) => {
+            ['marks the old draft superseded', true, PENDING],
+            ['posts no card when it cannot mark it either', false, OLD_VERSION_LEFT],
+        ])('does not take a 404 from logging in again for an old draft already gone: %s', async (_name, marked, lead) => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
                 throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'auth' });
@@ -4075,7 +4048,8 @@ describe('createEmailMCPServer', () => {
             const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
             expect(markSuperseded.mock.calls).toEqual([[42, 55]]);
-            expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}${warning}`);
+            expect(getText(result)).toBe(`${lead}${NOTHING_CARRIED}`);
+            expect(mockSendApprovalRequest).toHaveBeenCalledTimes(marked ? 1 : 0);
         });
 
         test('marks the old draft superseded when it cannot be deleted', async () => {
@@ -4094,16 +4068,19 @@ describe('createEmailMCPServer', () => {
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, oldUid: 42, newUid: 55, msg: 'Could not delete the amended draft’s previous version — marking it superseded' });
         });
 
-        test('warns in the tool text when the old draft can be neither deleted nor marked superseded', async () => {
+        test('posts no card, and names both drafts, when the old draft can be neither deleted nor marked superseded', async () => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
                 throw new Error('network down');
             });
-            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest, { markSuperseded: mock(async () => false) }) });
+            const cards = cardPort(mockSendApprovalRequest, { markSuperseded: mock(async () => false) });
+            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cards });
 
             const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
-            expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}${OLD_UID_LEFT}`);
+            expect(result).toEqual({ content: [{ type: 'text', text: `${OLD_VERSION_LEFT}${NOTHING_CARRIED}` }], isError: true });
+            expect(mockSendApprovalRequest).not.toHaveBeenCalled();
+            expect(cards.markDeleted).not.toHaveBeenCalled();
         });
 
         test('without approval cards, marks the old draft superseded through the fallback', async () => {
@@ -4120,7 +4097,7 @@ describe('createEmailMCPServer', () => {
             expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}`);
         });
 
-        test('without approval cards or a fallback, warns that the old draft remains', async () => {
+        test('without approval cards or a fallback, says that the old draft remains', async () => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
                 throw new Error('network down');
@@ -4129,7 +4106,7 @@ describe('createEmailMCPServer', () => {
 
             const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
-            expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}${OLD_UID_LEFT}`);
+            expect(getText(result)).toBe(`${OLD_VERSION_LEFT}${NOTHING_CARRIED}`);
         });
 
         test('amend schema accepts multiple recipients and either identity', async () => {
@@ -5861,9 +5838,9 @@ describe('createEmailMCPServer', () => {
             test.each([
                 ['posted', PENDING, undefined],
                 ['queued', PENDING, undefined],
-                ['updated', 'Draft saved as Drafts:55; the admin\'s approval card was updated in place (edit 1).', undefined],
                 ['failed', 'Draft saved as Drafts:55 but failed to notify admin. Please check pending drafts manually.', undefined],
                 ['missing', 'Draft Drafts:55 not found after upload.', true],
+                ['not posted, as the old version is left', OLD_VERSION_LEFT, true],
             ])('keeps what was carried and every warning when the card is %s', async (presentation, lead, isError) => {
                 original = { ...originalDraft, cc: [{ address: 'cc@example.com' }], attachments: [REPORT], references: REFERENCES };
                 mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
@@ -5871,10 +5848,10 @@ describe('createEmailMCPServer', () => {
                     throw new Error('network down');
                 });
 
-                const result = await amend({}, cardPort(mock(async () => presentation), { markSuperseded: mock(async () => false) }));
+                const result = await amend({}, cardPort(mock(async () => presentation), { markSuperseded: mock(async () => lead !== OLD_VERSION_LEFT) }));
 
                 expect(result.isError).toBe(isError);
-                expect(getText(result)).toBe(`${lead} Cc: 1 address (kept from the original draft). Attachments: 1 kept from the original draft, 0 removed, 0 added.${THREAD_LOST}${OLD_UID_LEFT}`);
+                expect(getText(result)).toBe(`${lead} Cc: 1 address (kept from the original draft). Attachments: 1 kept from the original draft, 0 removed, 0 added.${THREAD_LOST}`);
             });
 
             test('schema takes Cc in the To shapes plus an empty array, and removeAttachments as "all" or filenames', async () => {
@@ -5894,7 +5871,7 @@ describe('createEmailMCPServer', () => {
             test('the tool description says what an amend carries and adds, and how it keeps a reply threaded', () => {
                 const registered = (createEmailMCPServer({ wildDuckClient: mockWildDuck }).instance as unknown as RegisteredToolInstance)._registeredTools.amendAndResubmitDraft;
 
-                expect(registered.description).toBe('Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft\'s Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most 50 attachments, 25.0 MB in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft\'s text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. An amended reply stays in its conversation: it is threaded from the message it replies to while that is still in the inbox or archive and the subject is not empty, and otherwise from the original draft\'s own In-Reply-To and References headers; the result says whether that was confirmed. A pending draft\'s approval card is updated in place; a rejected draft gets a new card. A draft the admin has approved cannot be amended.');
+                expect(registered.description).toBe('Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft\'s Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most 50 attachments, 25.0 MB in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft\'s text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. An amended reply stays in its conversation: it is threaded from the message it replies to while that is still in the inbox or archive and the subject is not empty, and otherwise from the original draft\'s own In-Reply-To and References headers; the result says whether that was confirmed. The new version gets its own approval card, and the old version can no longer be approved. If the old version could not be removed, no card is posted and the result says what to do. A draft the admin has approved cannot be amended.');
                 expect(registered.description).not.toContain('cannot attach');
             });
 
@@ -6145,7 +6122,7 @@ describe('createEmailMCPServer', () => {
             });
 
             test('builds the upload from the read taken inside the lock, not from the draft as it was before', async () => {
-                let stored: Record<string, unknown> = { ...originalDraft, metaData: { approvalCard: LINK } };
+                let stored: Record<string, unknown> = originalDraft;
                 mockGetMessageAmend.mockImplementation(async () => stored);
                 const held = Promise.withResolvers<undefined>();
                 draftLocks.acquire.mockImplementation(async () => {
@@ -6158,12 +6135,12 @@ describe('createEmailMCPServer', () => {
                 await drainMicrotasks(50);
                 expect(draftLocks.acquire.mock.calls).toEqual([['email-draft:42']]);
                 expect(mockGetMessageAmend).not.toHaveBeenCalled();
-                stored = { id: 42, draft: true, subject: 'Fresh Subject', text: 'Fresh body', to: [{ address: 'fresh@example.com' }], references: [], metaData: { approvalCard: { ...LINK, edits: 4 } } };
+                stored = { id: 42, draft: true, subject: 'Fresh Subject', text: 'Fresh body', to: [{ address: 'fresh@example.com' }], references: [], metaData: {} };
                 held.resolve(undefined);
                 const result = await amending;
 
                 const [payload] = mockUploadMessageAmend.mock.calls[0] as [Record<string, unknown>, number];
-                expect(payload).toMatchObject({ subject: 'Fresh Subject', text: 'Fresh body', to: [{ address: 'fresh@example.com' }], metaData: { approvalCard: { ...LINK, edits: 5 } } });
+                expect(payload).toMatchObject({ subject: 'Fresh Subject', text: 'Fresh body', to: [{ address: 'fresh@example.com' }] });
                 expect(mockGetMessageAmend.mock.calls).toEqual([['Drafts', 42, expect.any(AbortSignal)], ['Drafts', 55, expect.any(AbortSignal)]]);
                 expect(present.mock.calls).toEqual([[55, 42]]);
                 expect(result.isError).toBeUndefined();
@@ -6204,7 +6181,7 @@ describe('createEmailMCPServer', () => {
                     to:         [{ address: 'original-to@example.com' }],
                     text:       'Original body text',
                     references: [],
-                    metaData:   { approvalCard: LINK },
+                    metaData:   { previewToken: 'tok' },
                 }]]);
                 rows = new Map();
                 gate = new ApprovalCardEditGate();
@@ -6322,7 +6299,7 @@ describe('createEmailMCPServer', () => {
 
                 expect(approved).toEqual({ status: 'refused', reason: 'gone', detail: 'The draft was replaced by Drafts:55' });
                 expect(rows.size).toBe(0);
-                expect(drafts.get(42)?.metaData).toEqual({ approvalCard: LINK, supersededBy: 55 });
+                expect(drafts.get(42)?.metaData).toEqual({ previewToken: 'tok', supersededBy: 55 });
                 expect(getText(amended)).toBe(`${PENDING}${NOTHING_CARRIED}`);
                 expect(events).toEqual(['read 42', 'upload', 'delete 42', 'read 42', 'metadata 42', 'read 55', 'read 42']);
             });
@@ -6347,15 +6324,17 @@ describe('createEmailMCPServer', () => {
                 expect(drafts.has(55)).toBe(false);
             });
 
-            test('when the old draft can be neither deleted nor marked superseded, warns and releases the key', async () => {
+            test('when the old draft can be neither deleted nor marked superseded, says so and releases the key, and only the old draft can be approved', async () => {
                 previousDeleted = false;
                 deleteFailure = new Error('network down');
                 metadataFailure = new Error('wildduck down');
 
                 const amended = await getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
-                expect(getText(amended)).toBe(`${PENDING}${NOTHING_CARRIED}${OLD_UID_LEFT}`);
+                expect(getText(amended)).toBe(`${OLD_VERSION_LEFT}${NOTHING_CARRIED}`);
                 expect(inspectCardEditGate(gate).pendingEdit('email-draft:42')).toBeUndefined();
+                metadataFailure = undefined;
+                expect(await approvals.approveSend(42, 'direct', CARD_REF)).toEqual({ status: 'recorded' });
             });
         });
     });
@@ -6737,16 +6716,18 @@ describe('createEmailMCPServer', () => {
             test('a budget spent after the upload still reports the new draft and what could not be completed', async () => {
                 jest.useFakeTimers();
                 client.deleteMessage.mockImplementation(async (_folder: string, _uid: number, signal?: AbortSignal) => untilAborted(signal));
-                const markSuperseded = mock(async () => false);
-                const server = createEmailMCPServer({ wildDuckClient: client as unknown as WildDuckClient, draftLocks, approvalCards: cardPort(mock(async () => 'posted'), { markSuperseded }) });
+                const markSuperseded = mock(async (_oldUid: number, _newUid: number) => false);
+                const present = mock(async () => 'posted');
+                const server = createEmailMCPServer({ wildDuckClient: client as unknown as WildDuckClient, draftLocks, approvalCards: cardPort(present, { markSuperseded }) });
 
                 const amending = getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42', body: 'new body' });
                 await drainMicrotasks(100);
                 jest.advanceTimersByTime(120_000);
                 const result = await amending;
 
-                expect(result.isError).toBeUndefined();
-                expect(getText(result)).toBe(`${PENDING} Cc and attachments were sent to WildDuck (0 Cc, 1 attachment kept, 0 removed, 0 added) but could not be confirmed on the stored draft. Warning: the previous version Drafts:42 could not be removed; delete it with deleteDraft.`);
+                expect(result.isError).toBe(true);
+                expect(getText(result)).toBe(`${OLD_VERSION_LEFT} Cc and attachments were sent to WildDuck (0 Cc, 1 attachment kept, 0 removed, 0 added) but could not be confirmed on the stored draft.`);
+                expect(present).not.toHaveBeenCalled();
                 expect(markSuperseded).toHaveBeenCalledWith(42, 55);
                 expect(client.deleteMessage).toHaveBeenCalledTimes(1);
                 expect(events).toEqual(['acquire email-draft:42', 'release email-draft:42']);

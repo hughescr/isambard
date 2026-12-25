@@ -1,7 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
-    amendedDraftMeta,
     draftLockKey,
     hasDecisionMarker,
     htmlDigest,
@@ -15,7 +14,7 @@ import {
 } from '@/integrations/email/draft-approval-meta';
 
 describe('readDraftApprovalMeta', () => {
-    test('reads every known key from a full metaData object', () => {
+    test('reads every known key from a full metaData object, and no other (such as a card link that an older version stored)', () => {
         expect(readDraftApprovalMeta({
             approvalCard: { channelId: 'ch', messageId: 'msg', edits: 2 },
             approval:     { actionId: 'act-1', at: '2026-09-27T00:00:00.000Z' },
@@ -25,7 +24,6 @@ describe('readDraftApprovalMeta', () => {
             previewToken: 'tok',
             unrelated:    'kept elsewhere',
         })).toEqual({
-            card:         { channelId: 'ch', messageId: 'msg', edits: 2 },
             approval:     { actionId: 'act-1', at: '2026-09-27T00:00:00.000Z' },
             rejectedAt:   '2026-09-27T01:00:00.000Z',
             reason:       'Too blunt',
@@ -46,25 +44,13 @@ describe('readDraftApprovalMeta', () => {
 
     test('drops each malformed key on its own, keeping the well-formed ones', () => {
         expect(readDraftApprovalMeta({
-            approvalCard: { channelId: 'ch', messageId: 'msg', edits: -1 },
             approval:     { actionId: '', at: 'x' },
             rejectedAt:   5,
             reason:       ['r'],
             supersededBy: 1.5,
             previewToken: 9,
         })).toEqual({});
-        expect(readDraftApprovalMeta({ approvalCard: { channelId: '', messageId: 'msg', edits: 0 } })).toEqual({});
-        expect(readDraftApprovalMeta({ approvalCard: { channelId: 'ch', messageId: '', edits: 0 } })).toEqual({});
-        expect(readDraftApprovalMeta({ approvalCard: { channelId: 'ch', messageId: 'msg', edits: 0.5 } })).toEqual({});
-        expect(readDraftApprovalMeta({ approvalCard: { channelId: 'ch', messageId: 'msg', edits: 0 }, rejectedAt: 5 })).toEqual({
-            card: { channelId: 'ch', messageId: 'msg', edits: 0 },
-        });
-    });
-
-    test('keeps a card link whose channel and message ids are a single character', () => {
-        expect(readDraftApprovalMeta({ approvalCard: { channelId: 'c', messageId: 'm', edits: 0 } })).toEqual({
-            card: { channelId: 'c', messageId: 'm', edits: 0 },
-        });
+        expect(readDraftApprovalMeta({ supersededBy: 55, rejectedAt: 5 })).toEqual({ supersededBy: 55 });
     });
 });
 
@@ -157,26 +143,7 @@ describe('hasDecisionMarker', () => {
     test('is true for an approval marker, true for a rejection, and false otherwise', () => {
         expect(hasDecisionMarker({ approval: { actionId: 'a', at: 'b' } })).toBe(true);
         expect(hasDecisionMarker({ rejectedAt: 'now' })).toBe(true);
-        expect(hasDecisionMarker({ card: { channelId: 'c', messageId: 'm', edits: 0 }, reason: 'r', supersededBy: 3 })).toBe(false);
-    });
-});
-
-describe('amendedDraftMeta', () => {
-    test('carries only the card link, with its edit count bumped', () => {
-        expect(amendedDraftMeta({
-            approvalCard: { channelId: 'ch', messageId: 'msg', edits: 2 },
-            approval:     { actionId: 'a', at: 'b' },
-            rejectedAt:   'then',
-            reason:       'nope',
-            supersededBy: 9,
-            previewToken: 'old-token',
-            other:        'x',
-        })).toEqual({ approvalCard: { channelId: 'ch', messageId: 'msg', edits: 3 } });
-    });
-
-    test('is empty when the draft has no card link', () => {
-        expect(amendedDraftMeta({ rejectedAt: 'then', reason: 'nope' })).toStrictEqual({});
-        expect(amendedDraftMeta(undefined)).toStrictEqual({});
+        expect(hasDecisionMarker({ reason: 'r', supersededBy: 3 })).toBe(false);
     });
 });
 
@@ -302,10 +269,6 @@ describe('the HTML part marker (htmlSha256)', () => {
     test('a malformed marker is unverified, never ignored', () => {
         expect(readDraftHtmlPart({ htmlSha256: DIGEST.toUpperCase() }, [HTML])).toEqual({ state: 'unverified' });
         expect(readDraftHtmlPart({ htmlSha256: null }, [HTML])).toEqual({ state: 'unverified' });
-    });
-
-    test('an amend never carries the marker over from the old metaData', () => {
-        expect(amendedDraftMeta({ approvalCard: { channelId: 'ch', messageId: 'msg', edits: 0 }, htmlSha256: DIGEST })).toStrictEqual({ approvalCard: { channelId: 'ch', messageId: 'msg', edits: 1 } });
     });
 
     test('a metaData merge keeps the marker', () => {

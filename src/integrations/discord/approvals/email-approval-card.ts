@@ -10,7 +10,8 @@ export const DRAFT_GONE_GREY = 0x99_AA_B5;
 
 const PENDING_TITLE = 'Outbound Email Approval Required';
 const DELETED_TITLE = 'Draft deleted — nothing will be sent';
-const GONE_TITLE = 'Draft no longer exists — nothing was sent';
+/** Says nothing about sending: a later version of the draft may have been sent. */
+const GONE_TITLE = 'Draft no longer exists — nothing was approved or rejected';
 const SUPERSEDED_TITLE = 'Superseded by a newer card';
 const SUPERSEDED_TEXT = 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.';
 
@@ -26,8 +27,6 @@ const DRAFT_CONTROL_PREFIXES: ReadonlySet<string> = new Set(['email-send-approve
 export interface EmailApprovalCardInput {
     uid:         number
     summary:     DraftSummary
-    /** How many times the draft has been edited under this card; shown when above 0. */
-    edits:       number
     state:       'pending' | 'deleted'
     /** The draft's preview page (#158); a pending card links to it. */
     previewUrl?: string
@@ -122,10 +121,6 @@ function htmlFields(summary: DraftSummary, previewUrl: string | undefined): Fiel
     return [{ name: 'Body', value: previewUrl === undefined ? 'Has an HTML version (not shown here)' : 'Has an HTML version — open the preview to see it' }];
 }
 
-function pendingTitle(edits: number): string {
-    return edits > 0 ? `${PENDING_TITLE} · Edited (${edits})` : PENDING_TITLE;
-}
-
 function embedLength(title: string, description: string, fields: Field[]): number {
     return fields.reduce((sum, field) => sum + field.name.length + field.value.length, title.length + description.length);
 }
@@ -163,21 +158,18 @@ function approvalButtons(uid: number, rejectOnly: boolean, previewUrl: string | 
  * attachment lines go first, and if the recipients still do not fit the card shows only their
  * counts and a warning — and, while pending, only the Reject button. A pending card's buttons
  * act on `uid`, followed by an "Open full preview" link when `previewUrl` is given; a deleted
- * card has none. A `retired` or `superseded` card is a bare grey notice with no controls (the
- * latter says a newer card replaced an amended draft's).
+ * card has none. A `superseded` card is a bare grey notice with no controls: a newer card
+ * replaced an amended draft's.
  */
-export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'retired' } | { state: 'superseded' }): EmailApprovalCard {
-    if(input.state === 'retired') {
-        return { embeds: [new EmbedBuilder().setTitle('Approval no longer active').setColor(DRAFT_GONE_GREY)], components: [] };
-    }
+export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'superseded' }): EmailApprovalCard {
     if(input.state === 'superseded') {
         return { embeds: [new EmbedBuilder().setTitle(SUPERSEDED_TITLE).setDescription(SUPERSEDED_TEXT).setColor(DRAFT_GONE_GREY)], components: [] };
     }
-    const { uid, summary, edits, state } = input;
+    const { uid, summary, state } = input;
     const pending = state === 'pending';
     const previewUrl = pending ? input.previewUrl : undefined;
     const omissions = omissionsFor(previewUrl);
-    const title = pending ? pendingTitle(edits) : DELETED_TITLE;
+    const title = pending ? PENDING_TITLE : DELETED_TITLE;
     const attachmentCount = summary.attachments.length;
     const recipientLists: [string, Address[], boolean][] = [['To', summary.to, true], ['Cc', summary.cc, false], ['Bcc', summary.bcc, false]];
 

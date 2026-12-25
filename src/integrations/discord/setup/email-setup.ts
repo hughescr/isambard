@@ -2,16 +2,17 @@ import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import { createEmailMCPServer, generateTextWithSystemPrompt, type ActivityLogger, type NotifyFn } from '@/agent';
 import type { EmailConfig } from '@/config';
-import { ChannelNotAccessibleError, DiscordError, ResponseUnavailableError, WildDuckError } from '@/errors';
+import { ChannelNotAccessibleError, WildDuckError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { EmailApprovalInteractionAdapter } from '@/integrations/discord/approvals/email-adapter';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
-import { EmailApprovalCardPresenter, type ApprovalCardChannel, type EmailApprovalCardPresenterDeps } from '@/integrations/discord/approvals/email-approval-cards';
+import { EmailApprovalCardPresenter, type ApprovalCardMessage, type EmailApprovalCardPresenterDeps } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert, buildRestrictedAccessEmbed, type InboundCardExtras } from '@/integrations/discord/approvals/email-embeds';
 import { EmailReviewHandler } from '@/integrations/discord/approvals/email-review-handler';
 import type { ChannelContent, DiscordCapability, SendResult } from '@/integrations/discord/capability';
-import { createChannelId, type ChannelId } from '@/integrations/discord/types';
+import { fetchOwnMessages } from '@/integrations/discord/outbox-replay';
+import type { ChannelId } from '@/integrations/discord/types';
 import {
     EmailClassifier,
     EmailProcessor,
@@ -376,7 +377,7 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         allowlist: options.allowlistInteractionHandler,
     });
 
-    // The approval cards the email tools present, edit in place and mark deleted (#158).
+    // The approval cards the email tools present and mark superseded or deleted (#158).
     const approvalCards = new EmailApprovalCardPresenter({
         wildDuckClient,
         draftMeta:     outboundApprovals,
@@ -426,31 +427,25 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
 /** Dependencies for {@link buildEmailApprovalCardTransport}. */
 export interface EmailApprovalCardTransportDeps {
     adminDiscordChannelId: ChannelId
-    discordCapability:     Pick<DiscordCapability, 'sendToChannel' | 'sendText' | 'fetchChannel'>
+    discordCapability:     Pick<DiscordCapability, 'sendToChannel' | 'fetchChannel'>
 }
 
 /**
  * How the approval card presenter reaches Discord: post a card to the admin channel (the outbox
- * queues it while Discord is offline), read a card's channel (null when unreachable or not a text
- * channel, rejects when deleted), and reply under a card (rejects when the reply was neither sent
- * nor queued). Exported so the transport is unit-tested directly.
+ * queues it while Discord is offline), and read the bot's own messages among the newest 100 there
+ * (rejects when the channel or its history cannot be read). Exported so the transport is
+ * unit-tested directly.
  */
-export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransportDeps): Pick<EmailApprovalCardPresenterDeps, 'postCard' | 'fetchChannel' | 'reply'> {
+export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransportDeps): Pick<EmailApprovalCardPresenterDeps, 'postCard' | 'recentMessages'> {
     const { adminDiscordChannelId, discordCapability } = deps;
     return {
-        postCard:     (card: EmailApprovalCard, completion): Promise<SendResult> => discordCapability.sendToChannel(adminDiscordChannelId, card, { type: 'email_approval', completion }),
-        fetchChannel: async (channelId: string): Promise<ApprovalCardChannel | null> => {
-            const channel = await discordCapability.fetchChannel(createChannelId(channelId));
-            return channel?.isTextBased() === true ? channel : null;
-        },
-        reply: async (card, text): Promise<void> => {
-            const result = await discordCapability.sendText(createChannelId(card.channelId), text, { replyToMessageId: card.messageId, type: 'email_notification' });
-            if(result.status === 'failed') {
-                throw new DiscordError(result.error);
+        postCard:       (card: EmailApprovalCard, completion): Promise<SendResult> => discordCapability.sendToChannel(adminDiscordChannelId, card, { type: 'email_approval', completion }),
+        recentMessages: async (): Promise<readonly ApprovalCardMessage[]> => {
+            const channel = await discordCapability.fetchChannel(adminDiscordChannelId);
+            if(channel === null) {
+                throw new ChannelNotAccessibleError(adminDiscordChannelId);
             }
-            if(result.status === 'unavailable') {
-                throw new ResponseUnavailableError();
-            }
+            return fetchOwnMessages(channel);
         },
     };
 }

@@ -88,7 +88,7 @@ function messageCard() {
 }
 
 function emailCard() {
-    const { embeds: [embed], components: [row] } = buildEmailApprovalCard({ uid: DRAFT.id, summary: buildDraftSummary(DRAFT), edits: 0, state: 'pending' });
+    const { embeds: [embed], components: [row] } = buildEmailApprovalCard({ uid: DRAFT.id, summary: buildDraftSummary(DRAFT), state: 'pending' });
     return posted(embed, row);
 }
 
