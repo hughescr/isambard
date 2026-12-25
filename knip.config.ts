@@ -22,8 +22,9 @@ const config: KnipConfig = {
         '@typescript/native',
         // The lint scripts run it by path (`bun node_modules/eslint/bin/eslint.js`, faster than the node shebang) on package.json only.
         'eslint',
+        // stryker.conf.mjs loads it by name, and the mutation run needs it.
+        '@stryker-mutator/typescript-checker',
     ],
-    tags:    ['internal'],
     bun:     true,
     // Parse the config as an entry point, but don't execute its credential-dependent LLM setup.
     stryker: false,

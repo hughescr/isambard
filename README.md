@@ -155,7 +155,7 @@ See [.claude/CLAUDE.md](.claude/CLAUDE.md) for the development rules (test-first
 | `bun run test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
-| `bun run lint` | Lint gate: Oxlint, ESLint on `package.json` only, the ast-grep scan and the Stryker directive checker |
+| `bun run lint` | Lint gate: Oxlint, ESLint on `package.json` only, the ast-grep scan, the Stryker directive checker and the check for unused exports |
 | `bun run check:ast-grep` | The ast-grep scan alone |
 | `bun run typecheck` | TypeScript validation (root `tsconfig.json`, then `src/tsconfig.json`) |
 

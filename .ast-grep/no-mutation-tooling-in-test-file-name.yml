@@ -19,9 +19,7 @@ ignores:
   - 'tests/unit/tools/stryker-directive-check.test.ts'
   # Present exceptions:
   - 'tests/unit/agent/context-builder-final-mutant-gaps.test.ts'
-  - 'tests/unit/integrations/discord/channel-registry/manager-mutant-gaps.test.ts'
   - 'tests/unit/integrations/discord/inbox/checkpoint-manager-mutant-gaps.test.ts'
-  - 'tests/unit/integrations/discord/inbox/inbox-manager-mutant-gaps.test.ts'
   - 'tests/unit/integrations/discord/task-board/render-mutant-gaps.test.ts'
 
 rule:

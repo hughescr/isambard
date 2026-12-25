@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: |
   Production code must throw typed IsambardError subclasses from src/errors/ so callers can
-  pattern-match on .code for programmatic handling, telemetry, and recovery.
+  use the class and its context for programmatic handling, telemetry, and recovery.
 
   Each subsystem has its own error file:
     - src/errors/utils.ts      — path security, media processing

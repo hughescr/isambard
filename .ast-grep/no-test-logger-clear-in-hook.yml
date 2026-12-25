@@ -1,0 +1,20 @@
+id: no-test-logger-clear-in-hook
+language: typescript
+severity: error
+message: |
+  tests/setup.ts empties the shared `mockLogger` before every test, so a hook need not do it. Delete
+  this line. A clear in the middle of a test, to look only at what is logged afterwards, is fine.
+
+files:
+  - 'tests/**/*.ts'
+
+rule:
+  any:
+    - pattern: mockLogger.$LEVEL.mockClear()
+    - pattern: mockLogger.$LEVEL.mockReset()
+  inside:
+    kind: call_expression
+    has:
+      field: function
+      regex: '^(beforeEach|afterEach)$'
+    stopBy: end

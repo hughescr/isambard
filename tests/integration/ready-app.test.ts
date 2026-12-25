@@ -67,6 +67,7 @@ const CONFIG = {
 
 /** Runs pending promise steps until `condition` holds, and now and then moves the clock by `stepMs` and lets the event loop turn once. A missing step fails instead of waiting for ever. */
 async function until(what: string, condition: () => boolean, stepMs = 25): Promise<void> {
+    // ast-grep-ignore: no-test-counted-wait -- it stops when the condition holds, but also moves the clock, which `waitFor` does not; the number only limits a failure
     for(let turn = 0; turn < 3000; turn += 1) {
         if(condition()) {
             return;
