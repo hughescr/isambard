@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
 import type { Message, TextChannel } from 'discord.js';
+import { printedCalls } from '../helpers/printed-log';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger } from '../setup';
 // Static (file-scope) imports used throughout this file's tests instead of per-test
@@ -42,6 +43,7 @@ import { createSessionAmbience as importedCreateSessionAmbience } from '@/app/se
 import * as staticSessionsModule from '@/app/sessions';
 import type { SessionConfig } from '@/config';
 import * as staticConfigModule from '@/config/loader';
+import { WildDuckError, withReaderText } from '@/errors';
 import type { App } from '@/index';
 import * as staticIndexModule from '@/index';
 import * as staticBskyModule from '@/integrations/bsky';
@@ -470,6 +472,30 @@ describe('createApp', () => {
             error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
+    });
+
+    test.each(['email', 'bsky'] as const)('a failed first login to %s shows its full text in the health state, not in the log', async (service) => {
+        wireHappyPath(spies, {}, {}, service === 'bsky');
+        const events = spyOn(staticServicesModule.ServiceHealthRegistryImpl.prototype, 'sendEvent');
+        const login = mock(async () => {
+            throw withReaderText(new WildDuckError('own words'), 'PRIVATE answer');
+        });
+        const wildDuck = { init: service === 'email' ? login : mock(async () => undefined), shutdown: mock(async () => undefined) };
+        spies.unshift(
+            events,
+            // @ts-expect-error - Test replaces the constructor with a client whose login fails
+            spyOn(staticWildDuckClientModule, 'WildDuckClient').mockImplementation(() => wildDuck),
+            // @ts-expect-error - Test replaces the constructor with a client whose login fails
+            spyOn(staticBskyModule, 'BlueskyClient').mockImplementation(() => ({ login }))
+        );
+        mockLogger.error.mockClear();
+
+        await staticIndexModule.createApp();
+
+        expect(events.mock.calls).toContainEqual([service, { type: 'CONNECT_FAIL', error: 'PRIVATE answer' }]);
+        const lines = printedCalls('error').join('\n');
+        expect(lines).toContain('own words');
+        expect(lines).not.toContain('PRIVATE');
     });
 
     test('closes the eager WildDuck client after setupEmail fails', async () => {

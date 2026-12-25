@@ -77,8 +77,8 @@ export class EmailPreviewError extends EmailError {
 // ============================================================================
 
 /**
- * What a WildDuck failure was, so a caller can classify it without reading its message (which
- * can carry WildDuck's response body): `http` (WildDuck answered with a non-2xx status, in
+ * What a WildDuck failure was, so a caller can classify it without reading its text (WildDuck's
+ * answer is only in the text for the reader, `readerText`): `http` (WildDuck answered with a non-2xx status, in
  * `status`), `auth` (the login was refused or failed, with the login's own non-2xx status in
  * `status` when it was not a 401), `invalid_request` (refused before any request: an unknown
  * mailbox or an attachment id WildDuck could not have issued), `bad_response` (a 2xx answer this
@@ -88,7 +88,7 @@ export type WildDuckErrorKind = 'http' | 'auth' | 'invalid_request' | 'bad_respo
 
 /**
  * A WildDuckError's context: its kind and HTTP status when known, when WildDuck takes requests
- * again (`retryAtMs`, epoch milliseconds) if its answer said so, plus any detail for the log.
+ * again (`retryAtMs`, epoch milliseconds) if its answer said so. The log prints it.
  */
 export interface WildDuckErrorContext {
     [key: string]: unknown

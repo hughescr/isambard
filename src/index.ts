@@ -7,7 +7,7 @@ import env from 'env-var';
 import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, createDiscordRecoveryHandler, launchApp, createStartupChain, logOnlyOwnErrorTexts, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
-import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError } from '@/errors';
+import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError, readerText } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
@@ -479,7 +479,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('email', { type: 'CONNECT_SUCCESS' });
                 logger.info('WildDuck client initialized');
             } catch (err) {
-                healthRegistry.sendEvent('email', { type: 'CONNECT_FAIL', error: err instanceof Error ? err.message : String(err) });
+                healthRegistry.sendEvent('email', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.error({
                     error: err,
                     msg:   'WildDuck init failed, starting reconnection loop',
@@ -535,7 +535,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('bsky', { type: 'CONNECT_SUCCESS' });
                 logger.info('Bluesky login successful');
             } catch (err) {
-                healthRegistry.sendEvent('bsky', { type: 'CONNECT_FAIL', error: err instanceof Error ? err.message : String(err) });
+                healthRegistry.sendEvent('bsky', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.error({
                     error: err,
                     msg:   'Bluesky login failed, starting reconnection loop',
@@ -1189,10 +1189,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('discord', { type: 'CONNECT_SUCCESS' });
                 logger.info('Discord connected');
             } catch (err) {
-                healthRegistry.sendEvent('discord', {
-                    type:  'CONNECT_FAIL',
-                    error: err instanceof Error ? err.message : String(err),
-                });
+                healthRegistry.sendEvent('discord', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.warn({
                     error: err,
                     msg:   'Discord unavailable at startup, starting reconnection loop',
