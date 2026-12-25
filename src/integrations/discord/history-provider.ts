@@ -48,11 +48,13 @@ interface ChannelSearch {
     failure:   HistoryFetchFailure | undefined
 }
 
-/** The person whose messages are read; when the id is known, the user name does not count. */
+/** The person whose history is read; when the id is known, the user name does not count. */
 interface Author { username: string, id?: string }
 
+type AuthorFilter = NonNullable<Parameters<MCPMessageSearchService['searchMessages']>[0]['author']>;
+
 /**
- * Search one channel for the newest messages that the person wrote, retaining messages collected
+ * Search one channel for the newest messages by the given authors, retaining messages collected
  * before a malformed response fails. A thrown search is logged and reported as this
  * channel's failure without discarding the valid prefix. `truncated` is set when the search
  * hit its fetch cap or returned only a page of the matches.
@@ -61,7 +63,7 @@ async function searchChannel(
     searchService: MCPMessageSearchService,
     channelId:     string,
     source:        string,
-    author:        Author,
+    author:        AuthorFilter,
     { startTime, endTime, maxMessages: limit }: HistoryFetchParams
 ): Promise<ChannelSearch> {
     const messages: SearchedMessage[] = [];
@@ -82,10 +84,10 @@ async function searchChannel(
     }
 }
 
-/** Search one channel under the caller's author, window and limit, labelling any failure with `source`. */
-type SearchOne = (channelId: ChannelId, source: string) => Promise<ChannelSearch>;
+/** Search one channel under the caller's window and limit, labelling any failure with `source`. */
+type SearchOne = (channelId: ChannelId, source: string, author?: AuthorFilter) => Promise<ChannelSearch>;
 
-/** A source whose channel lookup threw before any search: no messages, one transient failure. */
+/** A source whose channel or participants could not be resolved before a search. */
 function lookupFailure(source: string, err: unknown): ChannelSearch {
     return { messages: [], truncated: false, failure: { source, category: 'transient', error: err } };
 }
@@ -93,22 +95,36 @@ function lookupFailure(source: string, err: unknown): ChannelSearch {
 /**
  * Search the existing DM channel with the person: the one whose recipient has their id, or, when
  * no id is known, the one that the registry names `@username`. It is searched muted or not, and
- * never created. A lookup that throws becomes a `dm` failure so the server channels are still
- * searched; without a DM channel nothing is searched.
+ * never created. Only the recipient and this bot are included, by ID. If a matched channel lacks
+ * either participant ID, or the lookup throws, report a `dm` failure and still search the server
+ * channels. With no matching DM channel there is nothing to search.
  */
-async function searchDM(channels: HistoryChannels, author: Author, search: SearchOne): Promise<ChannelSearch[]> {
+async function searchDM(
+    channels:     HistoryChannels,
+    author:       Author,
+    getBotUserId: () => string | undefined,
+    search:       SearchOne
+): Promise<ChannelSearch[]> {
     const dmName = `@${normalizeIdentifierValue(author.username)}`;
-    let dmChannelId: ChannelId | undefined;
+    let dmChannel: Awaited<ReturnType<HistoryChannels['getChannelsByScope']>>[number] | undefined;
     try {
         const directChannels = await channels.getChannelsByScope(DM_SCOPE);
-        dmChannelId = directChannels.find(channel => (author.id === undefined
+        dmChannel = directChannels.find(channel => (author.id === undefined
             ? normalizeIdentifierValue(channel.channelName) === dmName
-            : channel.recipientId === author.id))?.channelId;
+            : channel.recipientId === author.id));
     } catch (err) {
         logger.warn({ err }, 'DiscordHistoryProvider: DM channel lookup failed');
         return [lookupFailure(DM_SOURCE, err)];
     }
-    return dmChannelId === undefined ? [] : [await search(dmChannelId, DM_SOURCE)];
+
+    if(dmChannel === undefined) {
+        return [];
+    }
+    const botUserId = getBotUserId();
+    if(dmChannel.recipientId === undefined || botUserId === undefined) {
+        return [lookupFailure(DM_SOURCE, new Error('Discord DM participant ID is unavailable'))];
+    }
+    return [await search(dmChannel.channelId, DM_SOURCE, { ids: [dmChannel.recipientId, botUserId] })];
 }
 
 /**
@@ -156,11 +172,11 @@ function toHistoryEntry(msg: RawDiscordMessage): HistoryEntry {
 /**
  * Discord-specific history provider.
  *
- * Fetches the newest messages that a person wrote, found by their Discord user id (when the
- * scope carries one) or else by their exact user name, from:
- * - The existing DM channel with that person
- * - Up to 3 unmuted server channels, never the DM channel of someone else; when more are
- *   unmuted, the unsearched ones mark the result truncated
+ * Fetches the newest messages from:
+ * - The existing DM channel with that person: messages from both participants, by Discord ID.
+ * - Up to 3 unmuted server channels: messages from the person only, by ID when known or exact
+ *   username otherwise. When more channels are unmuted, the unsearched ones mark the result
+ *   truncated. Other people's DMs are never searched.
  *
  * Results are deduplicated by message ID before returning. Each failed DM lookup,
  * channel listing or channel search is reported as a failure without discarding the
@@ -172,15 +188,17 @@ export class DiscordHistoryProvider implements PlatformHistoryProvider {
 
     constructor(
         private readonly searchService:   MCPMessageSearchService,
-        private readonly channelRegistry: HistoryChannels
+        private readonly channelRegistry: HistoryChannels,
+        private readonly getBotUserId:    () => string | undefined
     ) {}
 
     async fetchHistory(params: HistoryFetchParams): Promise<HistoryFetchResult> {
         const { identifier: username, scope } = params;
         const author: Author = { username, ...(scope?.platform === 'discord' && { id: scope.discordUserId }) };
-        const search: SearchOne = async (channelId, source) => searchChannel(this.searchService, channelId, source, author, params);
+        const search: SearchOne = async (channelId, source, authorFilter = author) =>
+            searchChannel(this.searchService, channelId, source, authorFilter, params);
         // Step 1: search the existing DM channel with the person
-        const searches = await searchDM(this.channelRegistry, author, search);
+        const searches = await searchDM(this.channelRegistry, author, this.getBotUserId, search);
 
         // Step 2: search up to MAX_CHANNELS unmuted server channels
         const guild = await this.searchGuildChannels(search);

@@ -98,8 +98,8 @@ interface MCPMessageSearchResponse {
 
 /** Discord message search service port. */
 export interface MCPMessageSearchService {
-    /** `author` keeps only that user's messages; `keep: 'newest'` returns the newest matches, not the oldest, and makes no summaries. */
-    searchMessages(params: { channelId?: string, query?: string, author?: { username: string, id?: string }, startTime?: Date, endTime?: Date, limit?: number, keep?: 'oldest' | 'newest' }): Promise<MCPMessageSearchResponse>
+    /** `author` filters by author IDs or by an exact username if no ID is known. `keep: 'newest'` returns the newest matches without summaries. */
+    searchMessages(params: { channelId?: string, query?: string, author?: { username: string, id?: string } | { ids: string[] }, startTime?: Date, endTime?: Date, limit?: number, keep?: 'oldest' | 'newest' }): Promise<MCPMessageSearchResponse>
     getRecentMessages(channelId: string, limit?: number): Promise<MCPMessageSearchResponse>
     getMessageById(channelId: string, messageId: string): Promise<{ localTimestamp?: string, timestamp: string, [key: string]: unknown } | null>
     getMessagesById(channelId: string, messageIds: string[]): Promise<{ localTimestamp?: string, timestamp: string, [key: string]: unknown }[]>

@@ -59,6 +59,7 @@ const ALICE_DM = { ...channel(DM_CHANNEL_ID, '@alice', DM_SCOPE), recipientId: '
 const BOB_DM = channel(createChannelId('2002'), '@bob', DM_SCOPE);
 
 const DISCORD_SCOPE: HistoryFetchParams['scope'] = { platform: 'discord', discordUserId: 'user-123' };
+const BOT_USER_ID = 'bot-123';
 
 function makeMessage(id: string, authorId: string, authorName: string, content: string, timestamp: string) {
     return {
@@ -115,7 +116,7 @@ describe('DiscordHistoryProvider', () => {
     beforeEach(() => {
         searchService   = createMockSearchService();
         channelRegistry = createMockChannelRegistry();
-        provider        = new DiscordHistoryProvider(searchService, channelRegistry);
+        provider        = new DiscordHistoryProvider(searchService, channelRegistry, () => BOT_USER_ID);
         mockLogger.warn.mockReset();
     });
 
@@ -141,12 +142,18 @@ describe('DiscordHistoryProvider', () => {
             expect(result).toEqual({ platform: 'discord', entries: [], coverage: 'complete', truncated: false, failures: [] });
         });
 
-        test('finds what the person wrote, not what mentions them', async () => {
+        test('reads both DM participants by id and only the person in server channels', async () => {
             const written = {
-                [DM_CHANNEL_ID]: [makeMessage('1', 'user-123', 'alice', 'hello Izzy', '2026-01-01T10:00:00.000Z')],
-                [CHANNEL_1_ID]:  [
-                    makeMessage('2', 'user-456', 'bob', 'where is alice?', '2026-01-01T11:00:00.000Z'),
-                    makeMessage('3', 'user-123', 'alice', 'on my way', '2026-01-01T12:00:00.000Z'),
+                [DM_CHANNEL_ID]: [
+                    makeMessage('4', 'other-bot', 'Izzy', 'not this bot', '2026-01-01T10:03:00.000Z'),
+                    makeMessage('3', 'other-user', 'alice', 'not the recipient', '2026-01-01T10:02:00.000Z'),
+                    makeMessage('2', BOT_USER_ID, 'Izzy', 'hello Alice', '2026-01-01T10:01:00.000Z'),
+                    makeMessage('1', 'user-123', 'alice.new', 'hello Izzy', '2026-01-01T10:00:00.000Z'),
+                ],
+                [CHANNEL_1_ID]: [
+                    makeMessage('5', 'user-456', 'bob', 'where is alice?', '2026-01-01T11:00:00.000Z'),
+                    makeMessage('6', BOT_USER_ID, 'Izzy', 'welcome', '2026-01-01T11:01:00.000Z'),
+                    makeMessage('7', 'user-123', 'alice', 'on my way', '2026-01-01T12:00:00.000Z'),
                 ],
             } as Record<string, unknown[]>;
             const summarizeMessageBatch = mock(async () => []);
@@ -157,9 +164,39 @@ describe('DiscordHistoryProvider', () => {
             channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
 
-            const result = await new DiscordHistoryProvider(realSearch, channelRegistry).fetchHistory({ identifier: 'Alice' });
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry, () => BOT_USER_ID).fetchHistory({ identifier: 'Alice' });
 
-            expect(result.entries.map(entry => entry.summary)).toEqual(['alice: hello Izzy', 'alice: on my way']);
+            expect(result.entries.map(entry => entry.summary)).toEqual(['alice.new: hello Izzy', 'Izzy: hello Alice', 'alice: on my way']);
+        });
+
+        test('keeps the newest bot-only DM replies in time order when the recipient did not write', async () => {
+            const written = [
+                makeMessage('4', 'other-bot', 'Izzy', 'not this bot', '2026-01-01T10:03:00.000Z'),
+                makeMessage('3', BOT_USER_ID, 'Izzy', 'newest', '2026-01-01T10:02:00.000Z'),
+                makeMessage('2', BOT_USER_ID, 'Izzy', 'next', '2026-01-01T10:01:00.000Z'),
+                makeMessage('1', BOT_USER_ID, 'Izzy', 'oldest', '2026-01-01T10:00:00.000Z'),
+            ];
+            const summarizeMessageBatch = mock(async () => []);
+            const realSearch = createMessageSearchService({
+                fetcher:    { fetchMessages: async () => ({ messages: written, limitReached: false }) },
+                summarizer: { summarizeMessageBatch },
+            } as unknown as Parameters<typeof createMessageSearchService>[0]);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
+
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry, () => BOT_USER_ID)
+                .fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE, maxMessages: 2 });
+
+            expect(result).toEqual({
+                platform: 'discord',
+                entries:  [
+                    { platform: 'discord', timestamp: '2026-01-01T10:01:00.000Z', summary: 'Izzy: next' },
+                    { platform: 'discord', timestamp: '2026-01-01T10:02:00.000Z', summary: 'Izzy: newest' },
+                ],
+                coverage:  'complete',
+                truncated: true,
+                failures:  [],
+            });
+            expect(summarizeMessageBatch).not.toHaveBeenCalled();
         });
 
         test('keeps the newest messages of the person when a channel has more than the limit', async () => {
@@ -171,7 +208,8 @@ describe('DiscordHistoryProvider', () => {
             } as unknown as Parameters<typeof createMessageSearchService>[0]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
 
-            const result = await new DiscordHistoryProvider(realSearch, channelRegistry).fetchHistory({ identifier: 'alice', maxMessages: 20 });
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry, () => BOT_USER_ID)
+                .fetchHistory({ identifier: 'alice', maxMessages: 20 });
 
             expect(result.entries.map(entry => entry.summary)).toEqual(Array.from({ length: 20 }, (_, i) => `alice: message ${i + 2}`));
             expect(result.truncated).toBe(true);
@@ -195,18 +233,38 @@ describe('DiscordHistoryProvider', () => {
             expect(searchService.searchMessages).not.toHaveBeenCalled();
         });
 
-        test('searches the direct channel, then the server channels, by user name and for the newest page', async () => {
+        test('searches the direct channel by participant ids, then server channels by username when the person is known only by name', async () => {
             channelRegistry.getChannelsByScope.mockResolvedValue([BOB_DM, { ...ALICE_DM, channelName: '@ALICE', isMuted: true }]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
 
             await provider.fetchHistory({ identifier: ' Alice', maxMessages: 7 });
 
-            const common = { author: { username: ' Alice' }, startTime: undefined, endTime: undefined, limit: 7, keep: 'newest' };
+            const common = { startTime: undefined, endTime: undefined, limit: 7, keep: 'newest' };
             expect(channelRegistry.getChannelsByScope.mock.calls).toEqual([[DM_SCOPE]]);
             expect(searchService.searchMessages.mock.calls).toEqual([
-                [{ channelId: DM_CHANNEL_ID, ...common }],
-                [{ channelId: CHANNEL_1_ID, ...common }],
+                [{ channelId: DM_CHANNEL_ID, author: { ids: ['user-123', BOT_USER_ID] }, ...common }],
+                [{ channelId: CHANNEL_1_ID, author: { username: ' Alice' }, ...common }],
             ]);
+        });
+
+        test.each([
+            { missing: 'recipient', recipientId: undefined, botUserId: BOT_USER_ID, hasGuild: true, coverage: 'partial' },
+            { missing: 'bot', recipientId: 'user-123', botUserId: undefined, hasGuild: false, coverage: 'unavailable' },
+        ])('reports $coverage coverage without reading the DM when the $missing id is unknown', async ({ recipientId, botUserId, hasGuild, coverage }) => {
+            channelRegistry.getChannelsByScope.mockResolvedValue([{ ...ALICE_DM, recipientId }]);
+            channelRegistry.getUnmutedChannels.mockResolvedValue(hasGuild ? UNMUTED_CHANNELS.slice(0, 1) : []);
+            const withIdentity = new DiscordHistoryProvider(searchService, channelRegistry, () => botUserId);
+
+            const result = await withIdentity.fetchHistory({ identifier: 'alice' });
+
+            expect(searchService.searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual(hasGuild ? [CHANNEL_1_ID] : []);
+            expect(result).toEqual({
+                platform:  'discord',
+                entries:   [],
+                coverage,
+                truncated: false,
+                failures:  [{ source: 'dm', category: 'transient', error: new Error('Discord DM participant ID is unavailable') }],
+            });
         });
 
         test('adds the Discord user id to the author when the scope has it', async () => {

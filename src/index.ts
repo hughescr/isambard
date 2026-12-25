@@ -692,7 +692,11 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     function createHistoryCoordinator(): PersonHistoryCoordinator {
         // History providers
         const historyProviders = [
-            new DiscordHistoryProvider(discordInfra.messageSearchService, discordInfra.channelRegistry),
+            new DiscordHistoryProvider(
+                discordInfra.messageSearchService,
+                discordInfra.channelRegistry,
+                () => discordInfra.discordClient.user?.id
+            ),
         ] as PlatformHistoryProvider[];
 
         // Add email history provider if wildDuckClient available

@@ -188,11 +188,14 @@ export type SearchResponse = z.infer<typeof searchResponseSchema>;
 export const searchParamsSchema = z
     .object({
         /** Channel ID to search in */
-        channelId:         channelIdSchema,
+        channelId: channelIdSchema,
         /** Text query to filter messages (optional) */
-        query:             z.string().optional(),
-        /** Keep only the messages written by this user: the same id, or the exact user name if there is no id (optional) */
-        author:            z.object({ username: z.string(), id: z.string().optional() }).optional(),
+        query:     z.string().optional(),
+        /** Keep only messages from the given author IDs or the exact username if there is no ID (optional). */
+        author:    z.union([
+            z.object({ username: z.string(), id: z.string().optional() }),
+            z.object({ ids: z.array(z.string()) }),
+        ]).optional(),
         /** Start time for the search range (optional) */
         startTime:         z.date().optional(),
         /** End time for the search range (optional) */
