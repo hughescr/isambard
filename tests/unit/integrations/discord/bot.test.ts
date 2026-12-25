@@ -2936,7 +2936,7 @@ describe('createDiscordBot', () => {
     });
 
     describe('Channel Cleanup Events', () => {
-        test('should call coordinator.removeChannel() on channelDelete event', async () => {
+        test('removes a deleted channel, and the channels of a deleted guild, from the coordinator', async () => {
             const mockRemoveChannel = mock(() => undefined);
             let channelDeleteHandler: ((channel: { id: string }) => void) | undefined;
 
