@@ -587,8 +587,11 @@ describe('createConversationConductor', () => {
         expect(contextPolicy.shouldInjectUserMemory('user-1', 'block text')).toBe(false);
 
         const options = h.instances[0].receivedParams?.options;
-        const preCompact = options?.hooks?.PreCompact?.[0]?.hooks[0];
-        const postCompact = options?.hooks?.PostCompact?.[0]?.hooks[0];
+        const hooks = options?.hooks;
+        expect(hooks).not.toHaveProperty('TaskCreated');
+        expect(hooks).not.toHaveProperty('TaskCompleted');
+        const preCompact = hooks?.PreCompact?.[0]?.hooks[0];
+        const postCompact = hooks?.PostCompact?.[0]?.hooks[0];
         expect(preCompact).toBeDefined();
         expect(postCompact).toBeDefined();
 
@@ -2190,8 +2193,11 @@ describe('createPerchConductor', () => {
         await openPromise;
 
         const options = h.instances[0].receivedParams?.options;
-        const preCompact = options?.hooks?.PreCompact?.[0]?.hooks[0];
-        const postCompact = options?.hooks?.PostCompact?.[0]?.hooks[0];
+        const hooks = options?.hooks;
+        expect(hooks).not.toHaveProperty('TaskCreated');
+        expect(hooks).not.toHaveProperty('TaskCompleted');
+        const preCompact = hooks?.PreCompact?.[0]?.hooks[0];
+        const postCompact = hooks?.PostCompact?.[0]?.hooks[0];
         expect(preCompact).toBeDefined();
         expect(postCompact).toBeDefined();
 

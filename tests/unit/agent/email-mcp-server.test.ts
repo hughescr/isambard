@@ -16,6 +16,7 @@ import type { TokenBucketRateLimiter } from '../../../src/services/rate-limiters
 import type { ServiceHealthEntry } from '../../../src/services/types';
 import type { PersonAllowlist } from '../../../src/storage';
 import * as utils from '../../../src/utils';
+import { inspectCardEditGate } from '../../helpers/card-edit-gate';
 import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
 import { callSdkTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
@@ -117,16 +118,13 @@ describe('createEmailMCPServer', () => {
             listMessages:     mock(async () => []),
             getFullMessage:   mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { name: 'Sender', address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Test Subject',
                 date:           new Date('2025-01-01T10:00:00.000Z'),
                 bodyText:       'Hello world',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             })),
             updateMessageFlags: mock(async () => { /* intentionally empty */ }),
@@ -518,16 +516,13 @@ describe('createEmailMCPServer', () => {
         test('should fetch email and return formatted content using Mailbox:UID format', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<msg42@example.com>',
                 from:           { name: 'Alice Smith', address: 'alice@example.com' },
                 to:             [{ name: 'Bob', address: 'bob@example.com' }],
                 cc:             [],
                 subject:        'Meeting tomorrow',
                 date:           new Date('2025-01-15T09:00:00.000Z'),
                 bodyText:       'Let us meet at noon.  ',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -548,16 +543,13 @@ describe('createEmailMCPServer', () => {
         test('ends with the body\'s truncation note when the body was cut', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<msg42@example.com>',
                 from:           { address: 'alice@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        'Digest',
                 date:           new Date('2025-01-15T09:00:00.000Z'),
                 bodyText:       'See [https://example.com/p]\n[body truncated: showing the first 28 of 90000 bytes]',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -578,15 +570,12 @@ describe('createEmailMCPServer', () => {
             const message = (bodyText: string, overrides: Partial<FullMessage> = {}): FullMessage => ({
                 bodyText,
                 uid:            61,
-                messageId:      '<cut@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Long',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
                 ...overrides,
             });
@@ -803,16 +792,13 @@ describe('createEmailMCPServer', () => {
         test('should include date in formatted output', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        'Test',
                 date:           new Date('2025-06-15T14:30:00.000Z'),
                 bodyText:       'Body text',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -829,16 +815,13 @@ describe('createEmailMCPServer', () => {
         test('should format From without name when name is absent', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'noname@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        'Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -856,16 +839,13 @@ describe('createEmailMCPServer', () => {
         test('should format From with name when name is present', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { name: 'Alice Smith', address: 'alice@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        'Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -880,10 +860,9 @@ describe('createEmailMCPServer', () => {
 
         test('should join multiple To addresses with comma and space', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
-                uid:       1,
-                messageId: '<test@example.com>',
-                from:      { address: 'sender@example.com' },
-                to:        [
+                uid:  1,
+                from: { address: 'sender@example.com' },
+                to:   [
                     { name: 'Alice', address: 'alice@example.com' },
                     { address: 'bob@example.com' },
                 ],
@@ -891,9 +870,7 @@ describe('createEmailMCPServer', () => {
                 subject:        'Multi-recipient',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -909,16 +886,13 @@ describe('createEmailMCPServer', () => {
         test('should include Cc header when cc is non-empty', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [{ name: 'Carol', address: 'carol@example.com' }],
                 subject:        'CC Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body with CC',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -934,16 +908,13 @@ describe('createEmailMCPServer', () => {
         test('should omit Cc header when cc is empty', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'No CC',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body without CC',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -958,20 +929,17 @@ describe('createEmailMCPServer', () => {
 
         test('should include multiple Cc addresses comma-separated', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
-                uid:       1,
-                messageId: '<test@example.com>',
-                from:      { address: 'sender@example.com' },
-                to:        [{ address: 'recipient@example.com' }],
-                cc:        [
+                uid:  1,
+                from: { address: 'sender@example.com' },
+                to:   [{ address: 'recipient@example.com' }],
+                cc:   [
                     { address: 'cc1@example.com' },
                     { name: 'CC Two', address: 'cc2@example.com' },
                 ],
                 subject:        'Multi CC',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -987,16 +955,13 @@ describe('createEmailMCPServer', () => {
         test('should have a blank line between headers and body', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Header Body Sep',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body content here',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -1013,16 +978,13 @@ describe('createEmailMCPServer', () => {
         test('should not have leading newline when cc is empty', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'No Leading Newline',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -1039,16 +1001,13 @@ describe('createEmailMCPServer', () => {
         test('should not have leading newline when cc is non-empty', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [{ address: 'cc@example.com' }],
                 subject:        'No Leading Newline With CC',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -1065,16 +1024,13 @@ describe('createEmailMCPServer', () => {
         test('should have Subject immediately after To when cc is empty (no spurious blank line)', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'No Blank Line',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -1095,16 +1051,13 @@ describe('createEmailMCPServer', () => {
         test('should not include extra text in output when cc is empty', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            1,
-                messageId:      '<test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'No CC Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body text here',
-                hasAttachments: false,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [],
             }));
 
@@ -1145,16 +1098,13 @@ describe('createEmailMCPServer', () => {
             const pdfData = Buffer.from('pdf-content');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<msg42@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'With Attachment',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 10 }],
             }));
             mockWildDuck.getAttachment = mock(async () => pdfData);
@@ -1190,16 +1140,13 @@ describe('createEmailMCPServer', () => {
         test('should skip writing file if it already exists', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<msg42@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Duplicate',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'existing.pdf', contentType: 'application/pdf', sizeKb: 5 }],
             }));
             // access resolves (file exists)
@@ -1224,16 +1171,13 @@ describe('createEmailMCPServer', () => {
             const pdfData = Buffer.from('pdf-bytes');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<msg42@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Half saved',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'half.pdf', contentType: 'application/pdf', sizeKb: 5 }],
             }));
             mockWildDuck.getAttachment = mock(async () => pdfData);
@@ -1263,16 +1207,13 @@ describe('createEmailMCPServer', () => {
             const jpegData = Buffer.from('jpeg-bytes');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            10,
-                messageId:      '<multi@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Multi Attachments',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached files',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: 'att-1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 50 },
                     { id: 'att-2', filename: 'photo.jpg',  contentType: 'image/jpeg',      sizeKb: 30 },
@@ -1308,16 +1249,13 @@ describe('createEmailMCPServer', () => {
             let maxActive = 0;
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            66,
-                messageId:      '<concurrent@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Three files',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See files',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: ['first.pdf', 'second.pdf', 'third.pdf'].map((filename, index) => ({
                     id:          `att-${index + 1}`,
                     filename,
@@ -1361,16 +1299,13 @@ describe('createEmailMCPServer', () => {
             const expectedHash = createHash('sha1').update(JSON.stringify(['CleanInbox', 99])).digest('hex');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            99,
-                messageId:      '<unique-msg-id@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Hash Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'test.pdf', contentType: 'application/pdf', sizeKb: 5 }],
             }));
             mockFsPromises.access.mockRejectedValueOnce(new Error('ENOENT'));
@@ -1389,16 +1324,13 @@ describe('createEmailMCPServer', () => {
             const expectedAttachmentHash = createHash('sha1').update('att-1').digest('hex');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            77,
-                messageId:      '<prefix-test@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Prefix Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'doc.pdf', contentType: 'application/pdf', sizeKb: 1 }],
             }));
             mockFsPromises.access.mockRejectedValueOnce(new Error('ENOENT'));
@@ -1420,16 +1352,13 @@ describe('createEmailMCPServer', () => {
             ]);
             mockWildDuck.getFullMessage = mock(async (mailboxName: string, uid: number) => ({
                 uid,
-                messageId:      mailboxName === 'Archive' ? '' : '<reused@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Document',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'doc.pdf', contentType: 'application/pdf', sizeKb: 1 }],
             }));
             mockWildDuck.getAttachment = mock(async (mailboxName: string, uid: number) => bytesByMessage.get(`${mailboxName}:${uid}`)!);
@@ -1461,16 +1390,13 @@ describe('createEmailMCPServer', () => {
             let attachmentId = 'att-first';
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            50,
-                messageId:      '<same@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Document',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: attachmentId, filename: 'doc.pdf', contentType: 'application/pdf', sizeKb: 1 }],
             }));
             mockWildDuck.getAttachment = mock(async (_mailboxName: string, _uid: number, id: string) => Buffer.from(id));
@@ -1492,16 +1418,13 @@ describe('createEmailMCPServer', () => {
         test('should continue saving later attachments when a remote attachment ID is malformed', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            51,
-                messageId:      '',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Documents',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: undefined as unknown as string, filename: 'broken.pdf', contentType: 'application/pdf', sizeKb: 1 },
                     { id: 'valid-id', filename: 'valid.pdf', contentType: 'application/pdf', sizeKb: 1 },
@@ -1524,16 +1447,13 @@ describe('createEmailMCPServer', () => {
         test('notes an attachment WildDuck failed to deliver by its code and reference, never WildDuck\'s text', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            53,
-                messageId:      '',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Documents',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'ATT1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 1 }],
             }));
             mockWildDuck.getAttachment = mock(async () => {
@@ -1554,16 +1474,13 @@ describe('createEmailMCPServer', () => {
         test('should list the saved video with its metadata, and only the saved file after processing fails', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            52,
-                messageId:      '',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Video',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'See attached',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'video-id', filename: 'clip.mp4', contentType: 'video/mp4', sizeKb: 1 }],
             }));
             const processSpy = spyOn(utils, 'processLocalVideo')
@@ -1613,16 +1530,13 @@ describe('createEmailMCPServer', () => {
         test('should sanitize path-traversal characters in attachment filename', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            50,
-                messageId:      '<traversal@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Traversal Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: '../../../etc/passwd', contentType: 'text/plain', sizeKb: 1 }],
             }));
             mockFsPromises.access.mockRejectedValueOnce(new Error('ENOENT'));
@@ -1646,16 +1560,13 @@ describe('createEmailMCPServer', () => {
             const pdfData2 = Buffer.from('pdf2');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            55,
-                messageId:      '<dedup@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Dedup Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: 'att-1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 10 },
                     { id: 'att-2', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 10 },
@@ -1689,16 +1600,13 @@ describe('createEmailMCPServer', () => {
             const pdfData3 = Buffer.from('pdf3');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            56,
-                messageId:      '<dedup3@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Triple Dedup Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: 'att-1', filename: 'data.csv', contentType: 'text/csv', sizeKb: 1 },
                     { id: 'att-2', filename: 'data.csv', contentType: 'text/csv', sizeKb: 1 },
@@ -1735,16 +1643,13 @@ describe('createEmailMCPServer', () => {
         test('should return email content even when attachment write fails (best-effort)', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            42,
-                messageId:      '<failwrite@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Write Fail Test',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body text',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 10 }],
             }));
             mockWildDuck.getAttachment = mock(async () => Buffer.from('pdf-content'));
@@ -1770,16 +1675,13 @@ describe('createEmailMCPServer', () => {
         test('should return email content even when writeFile fails (best-effort)', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            43,
-                messageId:      '<failwrite2@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Write Fail Test 2',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body content',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'att-1', filename: 'data.pdf', contentType: 'application/pdf', sizeKb: 10 }],
             }));
             mockWildDuck.getAttachment = mock(async () => Buffer.from('pdf-content'));
@@ -1804,16 +1706,13 @@ describe('createEmailMCPServer', () => {
             const pdfData2 = Buffer.from('pdf2');
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            44,
-                messageId:      '<failfirst@example.com>',
                 from:           { address: 'sender@example.com' },
                 to:             [{ address: 'recipient@example.com' }],
                 cc:             [],
                 subject:        'Partial Fail',
                 date:           new Date('2025-01-01T00:00:00.000Z'),
                 bodyText:       'Body',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: 'att-1', filename: 'fail.pdf',    contentType: 'application/pdf', sizeKb: 5 },
                     { id: 'att-2', filename: 'success.txt', contentType: 'text/plain',      sizeKb: 1 },
@@ -2009,8 +1908,10 @@ describe('createEmailMCPServer', () => {
 
             const result = await searchHandler(searchPage)({});
 
-            expect(searchPage.mock.calls.map(([request]) => request.mailbox)).toEqual(['CleanInbox', 'Archive', 'Drafts', 'Sent Mail']);
-            expect(searchPage.mock.calls.every(([request]) => request.searchable === undefined && request.next === undefined && request.limit === 20)).toBe(true);
+            const query = { correspondent: undefined, content: undefined, before: undefined, since: undefined };
+            expect(searchPage.mock.calls.map(([request]) => request)).toEqual(
+                ['CleanInbox', 'Archive', 'Drafts', 'Sent Mail'].map(mailbox => ({ query, mailbox, limit: 20, next: undefined }))
+            );
             expect(getText(result)).toBe('No emails found matching your search criteria.\nNo more results.');
             expect(result.isError).toBeUndefined();
         });
@@ -6452,7 +6353,7 @@ describe('createEmailMCPServer', () => {
                 const amended = await getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
                 expect(getText(amended)).toBe(`${PENDING}${NOTHING_CARRIED}${OLD_UID_LEFT}`);
-                expect(gate.pendingEdit('email-draft:42')).toBeUndefined();
+                expect(inspectCardEditGate(gate).pendingEdit('email-draft:42')).toBeUndefined();
             });
         });
     });
@@ -6615,7 +6516,7 @@ describe('createEmailMCPServer', () => {
         });
         test('should return an empty-but-valid result when admin-rejection search is empty', async () => {
             const wildDuckClient = {
-                searchByKeyword: mock(async () => []),
+                searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 getMessage:      mock(() => Promise.resolve(null)),
             } as unknown as WildDuckClient;
 
@@ -6629,10 +6530,10 @@ describe('createEmailMCPServer', () => {
             expect(wildDuckClient.searchByKeyword).toHaveBeenCalledWith('Drafts', 'SendRejectedByAdmin');
         });
 
-        test('should return the same empty result when rejected UIDs format to no line', async () => {
+        test.each([false, true])('reports whether more drafts exist when none on the first page format to a line (%s)', async (hasMore) => {
             // The admin-rejected message is missing rejectedAt, so its formatter returns undefined.
             const wildDuckClient = {
-                searchByKeyword: mock(async () => [55]),
+                searchByKeyword: mock(async () => ({ uids: [55], hasMore })),
                 getMessage:      mock(async () => ({ id: 55, subject: 'Pending', to: [{ address: 'alice@example.com' }], metaData: {} })),
             } as unknown as WildDuckClient;
 
@@ -6641,12 +6542,14 @@ describe('createEmailMCPServer', () => {
             const result = await handler({});
 
             expect(result.isError).toBeUndefined();
-            expect(getText(result)).toBe('No drafts rejected by admin review.');
+            expect(getText(result)).toBe(hasMore
+                ? '## Messages You Attempted to Send (Rejected by Admin)\nMore rejected drafts are available beyond the first 250 search results.'
+                : 'No drafts rejected by admin review.');
         });
 
         test('should render admin-rejected-only output byte-identical to buildAdminRejectedSubsection', async () => {
             const wildDuckClient = {
-                searchByKeyword: mock(async (_folder: string, keyword: string) => (keyword === 'SendRejectedByAdmin' ? [99] : [])),
+                searchByKeyword: mock(async (_folder: string, keyword: string) => ({ uids: keyword === 'SendRejectedByAdmin' ? [99] : [], hasMore: false })),
                 getMessage:      mock(async () => ({
                     id:       99,
                     subject:  'Hi there',
@@ -6655,7 +6558,7 @@ describe('createEmailMCPServer', () => {
                 })),
             } as unknown as WildDuckClient;
 
-            const expected = await buildAdminRejectedSubsection([99], wildDuckClient);
+            const expected = await buildAdminRejectedSubsection({ uids: [99], hasMore: false }, wildDuckClient);
 
             const server = createEmailMCPServer({ wildDuckClient });
             const handler = getToolHandler(server, 'getRejectedDrafts');
@@ -6667,7 +6570,7 @@ describe('createEmailMCPServer', () => {
 
         test('should return the unavailable result when email is offline, without calling WildDuck', async () => {
             const wildDuckClient = {
-                searchByKeyword: mock(async () => []),
+                searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 getMessage:      mock(() => Promise.resolve(null)),
             } as unknown as WildDuckClient;
             const healthRegistry = makeOfflineHealthRegistry();
@@ -7066,16 +6969,13 @@ describe('createEmailMCPServer', () => {
             let maxActive = 0;
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            7,
-                messageId:      '<m>',
                 from:           { address: 'from@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        '',
                 date:           new Date(0),
                 bodyText:       '',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [
                     { id: 'a', filename: 'a.txt', contentType: 'text/plain', sizeKb: 1 },
                     { id: 'b', filename: 'b.txt', contentType: 'text/plain', sizeKb: 1 },
@@ -7111,16 +7011,13 @@ describe('createEmailMCPServer', () => {
         test('embedded video text in an audio MIME type is handled as a generic attachment', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            7,
-                messageId:      '<m>',
                 from:           { address: 'from@example.com' },
                 to:             [],
                 cc:             [],
                 subject:        '',
                 date:           new Date(0),
                 bodyText:       '',
-                hasAttachments: true,
                 headers:        {},
-                attachments:    [],
                 attachmentMeta: [{ id: 'a', filename: 'a.mid', contentType: 'audio/x-video/midi', sizeKb: 1 }],
             }));
             mockFsPromises.access.mockRejectedValue(new Error('missing'));

@@ -31,8 +31,8 @@ export interface ApprovedActionOutcomeDeliveryDeps {
     fetchChannel:   (channelId: ChannelId) => Promise<Channel | null>
     /** Whether Discord is connected; while it is not, the card edit is left for a later pass. */
     isDiscordReady: () => boolean
-    /** Persist the notice and marker together. False defers it, 'stale' also skips the obsolete card. */
-    queueOutcome:   (action: ApprovedOutboundAction, notice: NotifyParams) => boolean | 'stale'
+    /** Persist the notice and marker together, or skip delivery if the revision is stale. */
+    queueOutcome:   (action: ApprovedOutboundAction, notice: NotifyParams) => true | 'stale'
     /**
      * Persist the admin ping, read the ping record, and re-read an
      * escalated row before redrawing its card; keep the methods bound to their backend.
@@ -364,8 +364,7 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
 
     return async (action: ApprovedOutboundAction) => {
         const report = describeApprovedActionOutcome(action);
-        const notified = action.outcomeNotified === true || deps.queueOutcome(action, { source: report.source, key: report.key, text: report.text, wake: report.wake });
-        if(notified === 'stale') {
+        if(action.outcomeNotified !== true && deps.queueOutcome(action, { source: report.source, key: report.key, text: report.text, wake: report.wake }) === 'stale') {
             // A newer revision replaced this row while the notification was being accepted.
             return false;
         }
@@ -379,13 +378,11 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
         if(report.escalation === undefined) {
             // Only a report that is otherwise complete looks, so a retried one does not look again. A
             // row that is unknown again is left to its own escalation, which may be posting a ping now.
-            const looks = notified && ping === undefined && !isUnverified(action) && mayHaveBeenEscalated(action);
+            const looks = ping === undefined && !isUnverified(action) && mayHaveBeenEscalated(action);
             // A ping found now is recorded, so the next pass draws on it and does not look.
-            return looks ? !await recordPostedPing(action) : notified;
+            return !looks || !await recordPostedPing(action);
         }
-        // The one admin ping goes out only after the card shows the controls it points to, and
-        // does not wait for Izzy: an undelivered interim report never holds the admin back.
-        const pinged = ping !== undefined || await pingAdmin(action, report.escalation.alert, card.url);
-        return notified && pinged;
+        // The one admin ping goes out only after the card shows the controls it points to.
+        return ping !== undefined || await pingAdmin(action, report.escalation.alert, card.url);
     };
 }

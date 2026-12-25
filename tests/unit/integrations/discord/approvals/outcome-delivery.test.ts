@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { Channel } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
@@ -78,7 +79,10 @@ function makeHarness(): Harness {
     const deliver = createApprovedActionOutcomeDelivery({
         fetchChannel,
         isDiscordReady: () => ready.value,
-        queueOutcome:   (action, notice) => notify(notice) && (markOutcomeNotified(action) || 'stale'),
+        queueOutcome:   (action, notice) => {
+            notify(notice);
+            return markOutcomeNotified(action) || 'stale';
+        },
         backend:        { markAdminNotified, getAdminPing, get },
         cardEdits,
         adminChannelId: ADMIN_CHANNEL,
@@ -166,11 +170,11 @@ describe('createApprovedActionOutcomeDelivery', () => {
             await Promise.resolve();
         }
         expect(h.edit).toHaveBeenCalledTimes(1);
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeDefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeDefined();
 
         finishEdit();
         expect(await delivery).toBe(true);
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('releases the card when Discord is not ready', async () => {
@@ -178,7 +182,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         h.ready.value = false;
 
         expect(await h.deliver(row())).toBe(false);
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('shows a transient failure on the card in amber with the error', async () => {
@@ -195,14 +199,6 @@ describe('createApprovedActionOutcomeDelivery', () => {
         await h.deliver(row({ state: 'failed', lastError: 'uid not found', failureKind: 'permanent' }));
 
         expect(editedEmbeds(h)).toEqual([{ title: 'Send failed — will not be retried', description: 'uid not found', color: 0xFF_00_00 }]);
-    });
-
-    test('reports undelivered when Izzy could not be told, even though the card was updated', async () => {
-        const h = makeHarness();
-        h.notify.mockImplementation(() => false);
-
-        expect(await h.deliver(row())).toBe(false);
-        expect(h.edit).toHaveBeenCalledTimes(1);
     });
 
     test('reports undelivered without touching Discord while Discord is not ready, and still notifies', async () => {
@@ -226,15 +222,6 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect(h.markOutcomeNotified.mock.calls).toEqual([[row()]]);
     });
 
-    test('a notification refused by the conductor is delivered on a later attempt with the same key', async () => {
-        const h = makeHarness();
-        h.notify.mockImplementationOnce(() => false);
-        expect(await h.deliver(row())).toBe(false);
-
-        expect(await h.deliver(row())).toBe(true);
-        expect(h.notify.mock.calls.map(([params]) => params.key)).toEqual([`${ID}:executed:${REVISION}`, `${ID}:executed:${REVISION}`]);
-    });
-
     test('persists notification acceptance before editing the card', async () => {
         const h = makeHarness();
         const events: string[] = [];
@@ -248,16 +235,6 @@ describe('createApprovedActionOutcomeDelivery', () => {
         });
         expect(await h.deliver(row())).toBe(true);
         expect(events).toEqual(['persist', 'edit']);
-    });
-
-    test('does not persist a refused notification and retries it later', async () => {
-        const h = makeHarness();
-        h.notify.mockImplementationOnce(() => false);
-        expect(await h.deliver(row())).toBe(false);
-        expect(h.markOutcomeNotified).not.toHaveBeenCalled();
-        expect(await h.deliver(row())).toBe(true);
-        expect(h.notify).toHaveBeenCalledTimes(2);
-        expect(h.markOutcomeNotified.mock.calls).toEqual([[row()]]);
     });
 
     test('a stale marker write skips the stale card edit and leaves the report pending', async () => {
@@ -392,7 +369,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
     test('waits for an in-flight pending-card edit on the same card before looking up the channel', async () => {
         const h = makeHarness();
-        const release = h.cardEdits.hold('card-msg');
+        const release = inspectCardEditGate(h.cardEdits).hold('card-msg');
 
         const delivery = h.deliver(row());
         await Promise.resolve();
@@ -407,7 +384,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
     test('does not wait for a hold on a different card', async () => {
         const h = makeHarness();
-        const release = h.cardEdits.hold('other-card');
+        const release = inspectCardEditGate(h.cardEdits).hold('other-card');
 
         expect(await h.deliver(row())).toBe(true);
         expect(h.edit).toHaveBeenCalledTimes(1);
@@ -550,7 +527,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
         test('re-reads the row only once it holds the card, after an admin click on it released it', async () => {
             const h = escalatedHarness();
-            const releaseClick = h.cardEdits.hold('card-msg');
+            const releaseClick = inspectCardEditGate(h.cardEdits).hold('card-msg');
 
             const delivery = h.deliver(ESCALATED);
             for(let turn = 0; turn < 10; turn++) {
@@ -572,7 +549,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
             expect(await h.deliver(ESCALATED)).toBe(false);
             expect(h.fetchChannel).not.toHaveBeenCalled();
-            expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+            expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
         });
 
         test('does not redraw a card whose row is unknown again in a later episode', async () => {
@@ -598,23 +575,13 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
             await expect(h.deliver(ESCALATED)).rejects.toThrow('throughput exceeded');
             expect(h.fetchChannel).not.toHaveBeenCalled();
-            expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+            expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
         });
 
-        test('pings the admin even while Izzy has not taken the interim notification, and leaves the report pending', async () => {
-            const h = escalatedHarness();
-            h.notify.mockImplementation(() => false);
-
-            expect(await h.deliver({ ...ESCALATED, outcomeNotified: undefined })).toBe(false);
-            expect(h.edit).toHaveBeenCalledTimes(1);
-            expect(h.send).toHaveBeenCalledTimes(1);
-        });
-
-        test('waits for the admin ping even when Izzy refused the interim notification', async () => {
+        test('waits for the admin ping before completing an escalation with a queued notice', async () => {
             const h = escalatedHarness();
             const sendDone = Promise.withResolvers<unknown>();
             h.send.mockImplementation(() => sendDone.promise);
-            h.notify.mockImplementation(() => false);
             let settled = false;
             const delivery = h.deliver({ ...ESCALATED, outcomeNotified: undefined }).then((result) => {
                 settled = true;
@@ -629,7 +596,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.markAdminNotified).not.toHaveBeenCalled();
 
             sendDone.resolve({ channelId: PING.channelId, id: PING.messageId });
-            expect(await delivery).toBe(false);
+            expect(await delivery).toBe(true);
             expect(h.markAdminNotified).toHaveBeenCalledTimes(1);
         });
 
@@ -1014,17 +981,6 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
                     expect(await h.deliver(SETTLED)).toBe(true);
                     expect(h.fetchHistory).not.toHaveBeenCalled();
-                });
-
-                test('does not look until Izzy has the notice, so that a repeated report looks once', async () => {
-                    const h = makeHarness();
-                    h.notify.mockImplementationOnce(() => false);
-
-                    expect(await h.deliver({ ...SETTLED, outcomeNotified: undefined })).toBe(false);
-                    expect(h.fetchHistory).not.toHaveBeenCalled();
-
-                    expect(await h.deliver({ ...SETTLED, outcomeNotified: undefined })).toBe(true);
-                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
                 });
 
                 test('does not look while the card is still to be retried', async () => {

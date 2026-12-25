@@ -42,7 +42,7 @@ function makeFakeAdapter(overrides: Partial<BrowserAdapter> = {}): BrowserAdapte
         scrollTo:        mock(async (): Promise<void> => {}),
         // screenshot returns Buffer (FIX 13 — adapter no longer returns base64 string)
         screenshot:      mock(async (): Promise<Buffer> => Buffer.from('base64screenshot')),
-        resize:          mock((): void => {}),
+        resize:          mock(async (): Promise<void> => {}),
         close:           mock((): void => {}),
         ...overrides,
     };
@@ -107,7 +107,7 @@ describe('browser MCP discovery contract', () => {
         }
         expect(registered.navigate.description).toBe('Navigate the browser to a URL. Checks only the URL you give against the security policy, not redirects or name resolution.');
         expect(registered.getState.description).toContain('isClosed');
-        expect(registered.closeBrowser.description).toContain('cookies');
+        expect(registered.closeBrowser.description).toContain('Cookies and login state may be lost.');
     });
 
     test('exposes defaults, enums, and range limits that protect adapter calls', () => {
@@ -695,13 +695,14 @@ describe('browserMcpServer — resize', () => {
         expect(JSON.parse(textContent(result.content[0]))).toEqual({ width: 1920, height: 1080 });
     });
 
-    test('resize returns error when adapter throws', async () => {
+    test('resize returns an error when the adapter rejects', async () => {
         const adapter = makeFakeAdapter({
-            resize: mock((): never => { throw new Error('resize failed'); }),
+            resize: mock(async () => { throw new Error('resize failed'); }),
         });
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
         const result = await callTool(server, 'resize', { width: 1920, height: 1080 });
         expect(result.isError).toBe(true);
+        expect(textContent(result.content[0])).toContain('resize failed');
     });
 });
 

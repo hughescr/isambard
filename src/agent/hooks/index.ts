@@ -20,8 +20,7 @@ import type { HookCallbackMatcher, HookEvent } from '@anthropic-ai/claude-agent-
  * @example
  * ```typescript
  * const merged = mergeHookMaps(
- *   createTaskTrackingHooks(tracker),
- *   createSessionLifecycleHooks({}),
+ *   createSessionLifecycleHooks(),
  *   createCompactionHooks(sink),
  * );
  * ```

@@ -57,7 +57,6 @@ import {
     createSynopsisGenerator,
     createTaskLaunchHooks,
     createTaskLaunchRegistry,
-    createTaskTrackingHooks,
     composeAmbientLines,
     formatTimeHeader,
     mergeHookMaps,
@@ -598,8 +597,7 @@ export async function createConversationConductor(params: CreateConversationCond
     // boot-bundle hook is built per query in buildOptions, bound to that query's open cause (#62).
     const sharedHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
         createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks({}),
-        createTaskTrackingHooks(),
+        createSessionLifecycleHooks(),
         createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
         createPeerMessageHooks({
             conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,
@@ -951,8 +949,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
         createBootBundleHooks(async () => buildBootBundleText('compact', { lostTasks: [], undelivered: [] })),
         createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks({}),
-        createTaskTrackingHooks(),
+        createSessionLifecycleHooks(),
         createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
         createPeerMessageHooks({
             conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,

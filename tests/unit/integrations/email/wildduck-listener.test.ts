@@ -11,16 +11,13 @@ const FIVE_MINUTES = 300_000;
 function makeEmail(uid: number): EmailMetadata {
     return {
         uid,
-        messageId:      `<msg-${uid}@example.com>`,
-        from:           { address: 'sender@example.com' },
-        to:             [{ address: 'recv@rungie.com' }],
-        cc:             [],
-        subject:        `Test email ${uid}`,
-        date:           new Date('2024-01-15T10:00:00Z'),
-        bodyText:       'Body text',
-        hasAttachments: false,
-        headers:        {},
-        attachments:    [],
+        from:     { address: 'sender@example.com' },
+        to:       [{ address: 'recv@rungie.com' }],
+        cc:       [],
+        subject:  `Test email ${uid}`,
+        date:     new Date('2024-01-15T10:00:00Z'),
+        bodyText: 'Body text',
+        headers:  {},
     };
 }
 

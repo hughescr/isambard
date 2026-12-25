@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { inspectCardEditGate } from '../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
 import { ErrorCode } from '@/errors/codes';
@@ -467,7 +468,7 @@ describe('EmailOutboundApprovals', () => {
             expect(h.updateFlags).not.toHaveBeenCalled();
             expect(h.activityLog).not.toHaveBeenCalled();
             expect(h.events.at(-1)).toBe('release:email-draft:42');
-            expect(h.gate.pendingEdit('email-draft:42')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('email-draft:42')).toBeUndefined();
         });
 
         test('a failed activity log warns and never rejects', async () => {

@@ -315,7 +315,7 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                 },
                 async ({ width, height }): Promise<CallToolResult> => {
                     try {
-                        adapter.resize(width, height);
+                        await adapter.resize(width, height);
                         return mcpJsonResult({ width, height });
                     } catch (error) {
                         return mcpErrorResult(error);
@@ -355,7 +355,7 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
 
             tool(
                 'closeBrowser',
-                'Reset the browser session — closes the current WebView. Persistent cookies and login state on disk survive; the next tool call will lazy-reinit a fresh view. Use this when a page is in a stuck state (stuck modal, corrupted session, bot challenge loop) and you want a clean slate without losing disk-persisted credentials.',
+                'Reset the browser session by closing the current WebView. The next navigation opens a fresh view. Cookies and login state may be lost. Use this to recover from a stuck page or session.',
                 {},
                 async (): Promise<CallToolResult> => {
                     adapter.close();

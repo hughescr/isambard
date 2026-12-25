@@ -22,16 +22,14 @@ async function flush(remaining = 20): Promise<void> {
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
-        uid:            42,
-        messageId:      '<test-123@example.com>',
-        from:           { name: 'Alice', address: 'alice@example.com' },
-        to:             [{ name: 'Bob', address: 'bob@rungie.com' }],
-        cc:             [],
-        subject:        'Hello there',
-        date:           new Date('2024-01-15T10:00:00Z'),
-        bodyText:       'This is a normal email body.',
-        hasAttachments: false,
-        headers:        {
+        uid:      42,
+        from:     { name: 'Alice', address: 'alice@example.com' },
+        to:       [{ name: 'Bob', address: 'bob@rungie.com' }],
+        cc:       [],
+        subject:  'Hello there',
+        date:     new Date('2024-01-15T10:00:00Z'),
+        bodyText: 'This is a normal email body.',
+        headers:  {
             messageId:    '<test-123@example.com>',
             xRspamdScore: '1.2',
         },
@@ -39,7 +37,6 @@ function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
             spf:  'example.com',
             dkim: 'example.com',
         },
-        attachments: [],
         ...overrides,
     };
 }

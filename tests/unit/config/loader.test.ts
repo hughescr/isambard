@@ -84,10 +84,7 @@ describe('loadConfig', () => {
             // Planned integrations should be undefined
             expect(config.email).toBeUndefined();
 
-            // Browser config is always present (FIX 1: browser: {} added unconditionally)
-            expect(config.browser).toBeDefined();
-            expect(config.browser?.backend).toBe('auto');
-            expect(config.browser?.viewportWidth).toBe(1280);
+            expect(config).not.toHaveProperty('browser');
         });
 
         test('should map environment variable names to schema fields correctly', () => {

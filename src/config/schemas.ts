@@ -202,20 +202,6 @@ export const discordConfigSchema = z.object({
     taskBoard:     TaskBoardConfigSchema.optional(),
 });
 
-// Browser config
-export const browserConfigSchema = z.object({
-    backend:             z.enum(['auto', 'webkit', 'chrome']).default('auto'),
-    viewportWidth:       z.number().int().min(320).max(4096).default(1280),
-    viewportHeight:      z.number().int().min(320).max(4096).default(800),
-    navigationTimeoutMs: z.number().int().positive().default(30_000),
-    actionTimeoutMs:     z.number().int().positive().default(10_000),
-    maxScreenshotBytes:  z.number().int().positive().default(2_000_000),
-    maxTextBytes:        z.number().int().positive().default(100_000),
-    dataStorePath:       z.string().optional(),
-    chromePath:          z.string().optional(),
-    allowlist:           z.array(z.string()).optional(),
-});
-
 // Bluesky config
 export const bskyConfigSchema = z.object({
     handle:      z.string().min(1),
@@ -345,7 +331,6 @@ export const configSchema = z.object({
     bsky:                  bskyConfigSchema.optional(),
     typesafe:              typesafeConfigSchema.optional(),
     zotero:                zoteroConfigSchema.optional(),
-    browser:               browserConfigSchema.optional(),
     vectorIndex:           vectorIndexConfigSchema.optional(),
 });
 

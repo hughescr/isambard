@@ -10,7 +10,6 @@ import {
     emailPreviewConfigSchema,
     discordConfigSchema,
     bskyConfigSchema,
-    browserConfigSchema,
     configSchema,
     quotaConfigSchema,
     perchConfigSchema,
@@ -935,105 +934,6 @@ describe('perchConfigSchema', () => {
 
         const result = perchConfigSchema.safeParse(configWithInvalidInterruptGrace);
         expect(result.success).toBe(false);
-    });
-});
-
-describe('browserConfigSchema', () => {
-    test('should apply all defaults when given empty object', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('auto');
-            expect(result.data.viewportWidth).toBe(1280);
-            expect(result.data.viewportHeight).toBe(800);
-            expect(result.data.navigationTimeoutMs).toBe(30_000);
-            expect(result.data.actionTimeoutMs).toBe(10_000);
-            expect(result.data.maxScreenshotBytes).toBe(2_000_000);
-            expect(result.data.maxTextBytes).toBe(100_000);
-            expect(result.data.dataStorePath).toBeUndefined();
-            expect(result.data.chromePath).toBeUndefined();
-            expect(result.data.allowlist).toBeUndefined();
-        }
-    });
-
-    test('should accept backend = webkit', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'webkit' });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('webkit');
-        }
-    });
-
-    test('should accept backend = chrome', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'chrome' });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('chrome');
-        }
-    });
-
-    test('should reject invalid backend value', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'firefox' });
-        expect(result.success).toBe(false);
-    });
-
-    test('should accept custom viewport dimensions', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 1920, viewportHeight: 1080 });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.viewportWidth).toBe(1920);
-            expect(result.data.viewportHeight).toBe(1080);
-        }
-    });
-
-    test('should accept optional dataStorePath and chromePath', () => {
-        const result = browserConfigSchema.safeParse({
-            dataStorePath: '/tmp/browser-data',
-            chromePath:    '/usr/bin/google-chrome',
-        });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.dataStorePath).toBe('/tmp/browser-data');
-            expect(result.data.chromePath).toBe('/usr/bin/google-chrome');
-        }
-    });
-
-    test('should accept allowlist array', () => {
-        const result = browserConfigSchema.safeParse({ allowlist: ['example.com', '*.github.com'] });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.allowlist).toEqual(['example.com', '*.github.com']);
-        }
-    });
-
-    // FIX 20: viewport dimensions have upper bound 4096
-    test('should reject viewportWidth below 320', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 100 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportWidth above 4096', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 99_999 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportHeight below 320', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 100 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportHeight above 4096', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 99_999 });
-        expect(result.success).toBe(false);
-    });
-
-    test('enforces the viewport bounds immediately inside and outside each edge', () => {
-        for(const dimension of ['viewportWidth', 'viewportHeight'] as const) {
-            expect(browserConfigSchema.safeParse({ [dimension]: 319 }).success).toBe(false);
-            expect(browserConfigSchema.safeParse({ [dimension]: 320 }).success).toBe(true);
-            expect(browserConfigSchema.safeParse({ [dimension]: 4096 }).success).toBe(true);
-            expect(browserConfigSchema.safeParse({ [dimension]: 4097 }).success).toBe(false);
-        }
     });
 });
 

@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn, jest } from 'bun:test';
 import type { ButtonInteraction, Client } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
@@ -39,17 +40,14 @@ function makeNotify() {
 /** Minimal EmailMetadata fixture — only the fields the callbacks under test read. */
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
-        uid:            42,
-        messageId:      '<msg@example.com>',
-        from:           { address: 'sender@example.com', name: 'Sender' },
-        to:             [],
-        cc:             [],
-        subject:        'Test subject',
-        date:           new Date('2026-01-01T00:00:00Z'),
-        bodyText:       'body',
-        hasAttachments: false,
-        attachments:    [],
-        headers:        {},
+        uid:      42,
+        from:     { address: 'sender@example.com', name: 'Sender' },
+        to:       [],
+        cc:       [],
+        subject:  'Test subject',
+        date:     new Date('2026-01-01T00:00:00Z'),
+        bodyText: 'body',
+        headers:  {},
         ...overrides,
     };
 }
@@ -224,17 +222,17 @@ describe('setupEmail — isSendableChannel type guard', () => {
             editReply:   mock(async () => ({})),
             followUp:    mock(async () => ({})),
         } as unknown as ButtonInteraction;
-        const releaseDraft = approvalCardEditGate.hold('email-draft:5');
+        const releaseDraft = inspectCardEditGate(approvalCardEditGate).hold('email-draft:5');
 
         const clicking = result.outboundApprovalHandler.handleButton(interaction);
         await drainMicrotasks();
-        expect(approvalCardEditGate.pendingEdit('card-5')).toBeDefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-5')).toBeDefined();
         expect(getMessage).not.toHaveBeenCalled();
 
         releaseDraft();
         await clicking;
         expect(create).toHaveBeenCalledTimes(1);
-        expect(approvalCardEditGate.pendingEdit('card-5')).toBeUndefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-5')).toBeUndefined();
     });
 
     it('deletes a draft on the process-wide gate\'s draft key, so it waits for an admin decision in flight', async () => {
@@ -242,7 +240,7 @@ describe('setupEmail — isSendableChannel type guard', () => {
         const deleteMessage = mock(async (_folder: string, _uid: number, _signal?: AbortSignal) => undefined);
         options.wildDuckClient = { ...options.wildDuckClient, getMessage, deleteMessage } as unknown as WildDuckClient;
         const result = await setupEmail(options);
-        const releaseDraft = approvalCardEditGate.hold('email-draft:8');
+        const releaseDraft = inspectCardEditGate(approvalCardEditGate).hold('email-draft:8');
 
         const deleting = getToolHandler(result, 'deleteDraft')({ message: 'Drafts:8' });
         await drainMicrotasks(50);
