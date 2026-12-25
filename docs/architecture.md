@@ -83,6 +83,7 @@ All of the application's own data is in one SQLite file. `src/app/storage-layer.
 | Outbox | `outbox` | `src/services/outbox/` | until delivered; 24 hours by default |
 | Approved actions | `approved_actions`, `approved_action_admin_pings` | `src/services/approved-outbound-action/` | 30 days, and longer while an action is open or its outcome is not reported |
 | Allowlist changes in progress | `allowlist_sagas` | `src/services/allowlist-saga/` | 30 days |
+| Open Bluesky approval requests | `bsky_approval_requests` | `src/integrations/bsky/approval-request-backend.ts` | 7 days |
 | Bluesky rejections | `bsky_rejections` | `src/integrations/bsky/rejection-backend.ts` | 30 days |
 | Notices to Izzy | `pending_notices` | `src/app/pending-notices.ts` | until a turn that carried them completes |
 
@@ -161,7 +162,7 @@ Three questions separate the rows: does it survive a crash, who approves it, and
 | Approval cards and mail notifications | `DiscordCapability.sendToChannel` | outbox | none | the same as for text |
 | Email to a person on the allowlist | `src/agent/email-mcp-server.ts` → WildDuck | the draft stays in WildDuck | the allowlist | looks in Sent, then tells Izzy |
 | Bluesky reply or DM to a person on the allowlist | `src/agent/bsky-mcp-server.ts` → client | no | the allowlist | Izzy gets the error |
-| Email, Bluesky reply or DM to anyone else | approval card → `approved_actions` → `src/services/approved-outbound-action/executor.ts` | row | the admin | looks for the message, never sends again blindly, asks the admin after a day |
+| Email, Bluesky reply or DM to anyone else | draft in WildDuck, or row in `bsky_approval_requests` → approval card → `approved_actions` → `src/services/approved-outbound-action/executor.ts` | row | the admin | looks for the message, never sends again blindly, asks the admin after a day |
 | Outcome of an approved action, on its card | `discord/approvals/outcome-delivery.ts` | row | none | edits the card again at the next pass |
 | Presence and task board | `discord/presence/`, `discord/task-board/` | no | none | the next update replaces it |
 | Zotero changes | `src/agent/zotero/` → client | no | none | Izzy is told that the change may have happened |
