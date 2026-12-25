@@ -251,7 +251,7 @@ describe('the tools of a session in an outage', () => {
         const queued = await send(ARGUMENTS);
         expect(queued.isError).toBeUndefined();
         expect(JSON.parse(textContent(queued.content[0]))).toMatchObject({ status: 'queued', delivered: false, outboxId: 'outbox-1' });
-        expect(sendText).toHaveBeenCalledWith(ARGUMENTS.channelId, 'Hello', { replyToMessageId: undefined, priority: 'high', type: 'agent_response' });
+        expect(sendText).toHaveBeenCalledWith(ARGUMENTS.channelId, 'Hello', { replyToMessageId: undefined, type: 'agent_response' });
 
         const refused = await send({ ...ARGUMENTS, createThread: true, threadName: 'Plans' });
         expect(refused.isError).toBe(true);

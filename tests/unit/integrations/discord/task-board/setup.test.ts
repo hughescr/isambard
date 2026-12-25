@@ -8,7 +8,6 @@ import { describe, test, expect, mock, spyOn, beforeEach, afterEach, jest } from
 import type { Client } from 'discord.js';
 import type { Ledger, LedgerStore } from '@/agent/session/ledger';
 import type { TaskBoardConfig } from '@/config';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import * as managerModule from '@/integrations/discord/task-board/manager';
 import type { TaskBoardManagerDeps } from '@/integrations/discord/task-board/manager';
 import { setupTaskBoard } from '@/integrations/discord/task-board/setup';
@@ -71,7 +70,6 @@ describe('setupTaskBoard', () => {
     let capturedDeps: TaskBoardManagerDeps | undefined;
     let logger: { debug: ReturnType<typeof mock>, warn: ReturnType<typeof mock> };
     let readyClient: Client;
-    let rateLimiter: DiscordRateLimiter;
 
     /** All views passed to applyViews, most recent last. */
     function applied(): TaskBoardView[][] {
@@ -85,7 +83,6 @@ describe('setupTaskBoard', () => {
         capturedDeps = undefined;
         logger = { debug: mock(), warn: mock() };
         readyClient = {} as unknown as Client;
-        rateLimiter = {} as unknown as DiscordRateLimiter;
 
         spies.push(
             // @ts-expect-error — mocking a constructor
@@ -111,7 +108,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [store.store],
             config:   CONFIG,
             timeZone: 'America/Los_Angeles',
@@ -120,7 +116,6 @@ describe('setupTaskBoard', () => {
         });
 
         expect(capturedDeps?.client).toBe(readyClient);
-        expect(capturedDeps?.rateLimiter).toBe(rateLimiter);
         expect(capturedDeps?.logger).toBe(logger);
         expect(capturedDeps?.editIntervalMs).toBe(3000);
         expect(capturedDeps?.timeZone).toBe('America/Los_Angeles');
@@ -135,7 +130,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [store.store],
             config:   CONFIG,
             timeZone: 'UTC',
@@ -155,7 +149,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [store.store],
             config:   CONFIG,
             timeZone: 'UTC',
@@ -175,7 +168,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [conversation.store, perch.store],
             config:   CONFIG,
             timeZone: 'UTC',
@@ -193,7 +185,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [store.store],
             config:   CONFIG,
             timeZone: 'UTC',
@@ -217,7 +208,6 @@ describe('setupTaskBoard', () => {
 
         const board = setupTaskBoard({
             readyClient,
-            rateLimiter,
             ledgers:  [first.store, second.store],
             config:   CONFIG,
             timeZone: 'UTC',
@@ -246,7 +236,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -276,7 +265,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -300,7 +288,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [conversation.store, perch.store, again.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -325,7 +312,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -348,7 +334,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -372,7 +357,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -395,7 +379,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:                  [store.store],
                 config:                   CONFIG,
                 timeZone:                 'UTC',
@@ -418,7 +401,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -438,7 +420,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -464,7 +445,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -487,7 +467,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -506,7 +485,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -533,7 +511,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -568,7 +545,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   { enabled: true, editIntervalMs: 500, refreshIntervalMs: 2000 },
                 timeZone: 'UTC',
@@ -590,7 +566,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [first.store, second.store],
                 config:   CONFIG,
                 timeZone: 'UTC',
@@ -613,7 +588,6 @@ describe('setupTaskBoard', () => {
 
             const board = setupTaskBoard({
                 readyClient,
-                rateLimiter,
                 ledgers:  [store.store],
                 config:   CONFIG,
                 timeZone: 'UTC',

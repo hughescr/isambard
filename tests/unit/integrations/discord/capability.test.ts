@@ -52,10 +52,8 @@ function makeOutboxItem(overrides: Partial<OutboxItem>): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     {},
-        priority:    'medium',
         dedupeKey:   'dedupe',
         progress:    { attemptCount: 0 },
-        epoch:       0,
         ...overrides,
     };
 }
@@ -79,15 +77,11 @@ function makeClient(channel?: TextChannel | null): Client {
 
 function makeCapability(
     registryAvailable: boolean,
-    outboxBackend?: OutboxBackend
+    outboxBackend = makeOutboxBackend()
 ): { cap: DiscordCapabilityImpl, registry: ServiceHealthRegistry, logger: DiscordCapabilityLogger } {
     const registry = makeRegistry(registryAvailable);
     const logger   = makeLogger();
-    const deps: DiscordCapabilityDeps = {
-        registry,
-        logger,
-        ...(outboxBackend === undefined ? {} : { outboxBackend }),
-    };
+    const deps: DiscordCapabilityDeps = { registry, logger, outboxBackend };
     const cap = new DiscordCapabilityImpl(deps);
     return { cap, registry, logger };
 }
@@ -220,7 +214,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         if(result.status === 'sent') {
             expect(result.message).toBe(sentMessage);
         }
-        expect(channel.send).toHaveBeenCalledWith('Hello world');
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({ content: expect.stringMatching(/^Hello world /u), nonce: expect.any(String), enforceNonce: true });
     });
 
     test('when ready and channel found: sends object content (embeds/components)', async () => {
@@ -233,7 +227,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const content = { embeds: [], components: [] };
         const result  = await cap.sendToChannel(createChannelId('channel-1'), content);
         expect(result).toEqual({ status: 'sent', message: sentMessage });
-        expect(channel.send).toHaveBeenCalledWith(content);
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({ ...content, content: expect.any(String), nonce: expect.any(String), enforceNonce: true });
     });
 
     test('accepts text, or embeds and components, but never both in one payload', async () => {
@@ -272,10 +266,10 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
 
-        await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { priority: 'high' });
+        await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { type: 'perch_output' });
 
         const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0]?.[0] as OutboxItem;
-        expect(item.priority).toBe('high');
+        expect(item.type).toBe('perch_output');
         expect(Object.keys(item)).not.toContain('completion');
     });
 
@@ -455,37 +449,6 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
     });
 
-    test('when not ready and no outbox: returns {status: unavailable}', async () => {
-        const { cap } = makeCapability(false);
-        // No client, no outbox
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
-        expect(result.status).toBe('unavailable');
-    });
-
-    test('when not ready with skipOutbox=true: returns {status: unavailable}', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { skipOutbox: true });
-        expect(result.status).toBe('unavailable');
-        expect(outbox.enqueue).not.toHaveBeenCalled();
-    });
-
-    test('when send fails with skipOutbox=true: returns {status: unavailable} without queuing', async () => {
-        const channel = makeChannel(async () => {
-            throw new Error('fail');
-        });
-        const client  = makeClient(channel);
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(true, outbox);
-        cap.setClient(client);
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { skipOutbox: true });
-        expect(result.status).toBe('unavailable');
-        expect(outbox.enqueue).not.toHaveBeenCalled();
-    });
-
     test('outbox item has correct service=discord and destination=channelId', async () => {
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
@@ -517,25 +480,6 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(item.type).toBe('perch_output');
     });
 
-    test('outbox item default priority is medium', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello');
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.priority).toBe('medium');
-    });
-
-    test('outbox item custom priority overrides default', async () => {
-        const outbox   = makeOutboxBackend();
-        const { cap }  = makeCapability(false, outbox);
-        const options: SendOptions = { priority: 'high' };
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', options);
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.priority).toBe('high');
-    });
-
     test('outbox item has valid uuid id and ISO createdAt', async () => {
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
@@ -565,30 +509,11 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(randomUuid).toHaveBeenCalledTimes(3);
     });
 
-    test('outbox item custom epoch overrides default 0', async () => {
-        const outbox   = makeOutboxBackend();
-        const { cap }  = makeCapability(false, outbox);
-        const options: SendOptions = { epoch: 5 };
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', options);
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.epoch).toBe(5);
-    });
-
-    test('outbox item default epoch is 0', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello');
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.epoch).toBe(0);
-    });
-
     test('every queued item gets its own dedupeKey, which no sender can choose', async () => {
         expectTypeOf<TextSendOptions>().not.toHaveProperty('dedupeKey');
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
-        const shared  = { priority: 'high', dedupeKey: 'shared' } as const;
+        const shared  = { type: 'agent_response', dedupeKey: 'shared' } as const;
 
         await cap.sendToChannel(createChannelId('ch-1'), 'Hello', shared);
         await cap.sendText(createChannelId('ch-1'), 'Hello', shared);
@@ -680,13 +605,13 @@ describe('sendApprovalCard', () => {
         expect(outbox.enqueue).not.toHaveBeenCalled();
     });
 
-    test('resolves for a card that was queued, with its type and high priority', async () => {
+    test('resolves for a card that was queued, with its type', async () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
 
         await sendApprovalCard(cap, adminChannel, card, 'contact_approval');
 
-        expect(outbox.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ destination: adminChannel, type: 'contact_approval', priority: 'high' }));
+        expect(outbox.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ destination: adminChannel, type: 'contact_approval' }));
     });
 
     test('rejects when the channel cannot take messages, with nothing queued', async () => {

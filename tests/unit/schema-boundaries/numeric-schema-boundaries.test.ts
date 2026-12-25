@@ -3,7 +3,6 @@ import { channelIdSchema, userIdSchema } from '@/agent/types';
 import { calendarEntrySchema, calendarRegistryRecordSchema, calendarServerEntrySchema } from '@/integrations/caldav/calendar-registry/types';
 import { channelMetadataSchema } from '@/integrations/discord/channel-registry/types';
 import { DM_SCOPE, discordMessageContextSchema } from '@/integrations/discord/types';
-import { outboxItemSchema } from '@/services/outbox/types';
 import { personIdSchema, contactIdentifierSchema, contactSchema } from '@/storage/contacts/types';
 import { memoryToolItemSchema } from '@/storage/memory-tool/types';
 
@@ -19,9 +18,6 @@ const contact = {
 };
 const memory = {
     path: '/x', content: 'x', contentType: 'text/plain', metadata: {}, createdAt: timestamp, updatedAt: timestamp,
-};
-const outbox = {
-    id: uuid, createdAt: timestamp, type: 'agent_response', service: 'discord', destination: 'x', payload: {}, priority: 'low', dedupeKey: 'x', progress: {}, epoch: 0,
 };
 
 describe('public numeric schema boundaries', () => {
@@ -45,13 +41,6 @@ describe('public numeric schema boundaries', () => {
         ['memory.contentPreview max', memoryToolItemSchema, { ...memory, contentPreview: 'x'.repeat(100) }],
     ])('accepts %s at its documented boundary', (_name, schema, value) => {
         expect(schema.safeParse(value).success).toBe(true);
-    });
-
-    test.each([
-        ['outbox.epoch zero', { ...outbox, epoch: 0 }, true],
-        ['outbox.epoch negative', { ...outbox, epoch: -1 }, false],
-    ])('checks %s', (_name, value, expected) => {
-        expect(outboxItemSchema.safeParse(value).success).toBe(expected);
     });
 
     test.each([

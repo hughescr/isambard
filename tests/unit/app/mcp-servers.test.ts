@@ -302,7 +302,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
 
         const { outboundSender } = createDiscordMcpServerSpy.mock.calls[0][0];
         expect(await outboundSender.sendText(createChannelId('ch-1'), 'hello', { replyToMessageId: 'r-1' })).toBe(queued);
-        expect(discordCapability.sendText).toHaveBeenCalledWith('ch-1', 'hello', { replyToMessageId: 'r-1', priority: 'high', type: 'agent_response' });
+        expect(discordCapability.sendText).toHaveBeenCalledWith('ch-1', 'hello', { replyToMessageId: 'r-1', type: 'agent_response' });
         expect(outboundSender.isReady()).toBe(true);
         ready = false;
         expect(outboundSender.isReady()).toBe(false);
@@ -328,8 +328,8 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         await outboundSender.sendText(createChannelId('ch-1'), 'during', {});
         notificationTurn = false;
         await outboundSender.sendText(createChannelId('ch-1'), 'after', {});
-        expect(discordCapability.sendText.mock.calls[0][2]).toStrictEqual({ replyToMessageId: undefined, priority: 'high', type: 'agent_response', origin: 'notification' });
-        expect(discordCapability.sendText.mock.calls[1][2]).toStrictEqual({ replyToMessageId: undefined, priority: 'high', type: 'agent_response' });
+        expect(discordCapability.sendText.mock.calls[0][2]).toStrictEqual({ replyToMessageId: undefined, type: 'agent_response', origin: 'notification' });
+        expect(discordCapability.sendText.mock.calls[1][2]).toStrictEqual({ replyToMessageId: undefined, type: 'agent_response' });
     });
 
     test('should pass personAllowlist through to createDiscordMCPServer', () => {

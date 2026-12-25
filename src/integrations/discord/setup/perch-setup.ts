@@ -1,36 +1,30 @@
 import { logger } from '@hughescr/logger';
-import type { Client } from 'discord.js';
 import { DateTime } from 'luxon';
 import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { sendEnvelopeResponse } from '../response-sender';
 import {
     type ContextBuilder, type PerchConfig, type PerchScheduler, type PerchDriver, type PerchSlotHooks, type ActivityLogger,
     type Clock, type Conductor, type QueryEnvelope, type SubmitOptions, type TimeHeaderProvider, type TurnResult,
     createPerchScheduler, createPerchDriver
 } from '@/agent';
-import { ResponseUnavailableError } from '@/errors';
 
 /** Parameters for {@link setupPerchDriverAndScheduler}. */
 interface SetupPerchDriverParams {
     /** The full delivery surface the wrapper below needs, on top of what the driver itself uses (`submit`/`interruptCurrent`/`status`). */
-    conductor:          Pick<Conductor, 'submit' | 'interruptCurrent' | 'deliver' | 'status'>
-    perchConfig:        PerchConfig
-    clock:              Clock
-    contextBuilder?:    Pick<ContextBuilder, 'buildPerchContext'>
-    activityLogger?:    ActivityLogger
-    responseRouter:     ResponseRouter
-    client:             Client
-    rateLimiter:        DiscordRateLimiter
-    /** Optional capability facade for outbox fallback when Discord is offline. */
-    discordCapability?: DiscordCapability
+    conductor:         Pick<Conductor, 'submit' | 'interruptCurrent' | 'deliver' | 'status'>
+    perchConfig:       PerchConfig
+    clock:             Clock
+    contextBuilder?:   Pick<ContextBuilder, 'buildPerchContext'>
+    activityLogger?:   ActivityLogger
+    responseRouter:    ResponseRouter
+    discordCapability: DiscordCapability
     /** Optional composed perch-pause predicate, forwarded to {@link createPerchScheduler}'s deps unchanged. */
-    isPerchPaused?:     () => boolean
+    isPerchPaused?:    () => boolean
     /** Session-peers block 4: forwarded to {@link createPerchDriver} unchanged — see its own `PerchDriverDeps.timeHeader` doc. */
-    timeHeader?:        TimeHeaderProvider
+    timeHeader?:       TimeHeaderProvider
     /** Slot-boundary callbacks, forwarded to {@link createPerchDriver} unchanged — see `PerchSlotHooks`. Supplied by `createPerchConductor`, so an identity-driven system-prompt reopen waits for the open slot to end. */
-    slotHooks?:         PerchSlotHooks
+    slotHooks?:        PerchSlotHooks
 }
 
 /**
@@ -47,41 +41,23 @@ interface SetupPerchDriverParams {
  */
 function wrapConductorWithDelivery(
     conductor: Pick<Conductor, 'submit' | 'interruptCurrent' | 'deliver' | 'status'>,
-    deps: Pick<SetupPerchDriverParams, 'responseRouter' | 'client' | 'rateLimiter' | 'discordCapability'>
+    deps: Pick<SetupPerchDriverParams, 'responseRouter' | 'discordCapability'>
 ): Pick<Conductor, 'submit' | 'interruptCurrent' | 'status'> {
-    const { responseRouter, client, rateLimiter, discordCapability } = deps;
+    const { responseRouter, discordCapability } = deps;
 
     async function deliverResult(envelope: QueryEnvelope, result: TurnResult): Promise<void> {
         if(!result.response || (envelope.kind !== 'perch' && envelope.kind !== 'wrapup')) {
             return;
         }
         try {
-            await conductor.deliver(envelope.id, async () => {
-                const sendResult = await sendEnvelopeResponse({
-                    envelopeId: envelope.id,
-                    kind:       envelope.kind,
-                    channelId:  undefined,
-                    text:       result.response,
-                    responseRouter,
-                    client,
-                    rateLimiter,
-                    discordCapability,
-                });
-                switch(sendResult.status) {
-                    case 'sent': {
-                        return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': {
-                        return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': {
-                        return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': {
-                        throw new ResponseUnavailableError();
-                    }
-                }
-            });
+            await conductor.deliver(envelope.id, () => sendEnvelopeResponse({
+                envelopeId: envelope.id,
+                kind:       envelope.kind,
+                channelId:  undefined,
+                text:       result.response,
+                responseRouter,
+                discordCapability,
+            }));
         } catch (err) {
             logger.error({ err, envelopeId: envelope.id, kind: envelope.kind, msg: 'Perch turn response delivery failed' });
         }
@@ -112,13 +88,11 @@ export function setupPerchDriverAndScheduler(params: SetupPerchDriverParams): {
     driver:    PerchDriver
     scheduler: PerchScheduler
 } {
-    const { conductor, perchConfig, clock, contextBuilder, activityLogger, responseRouter, client, rateLimiter, discordCapability, isPerchPaused, timeHeader, slotHooks } = params;
+    const { conductor, perchConfig, clock, contextBuilder, activityLogger, responseRouter, discordCapability, isPerchPaused, timeHeader, slotHooks } = params;
 
     const getCurrentLocalHour = (): number => DateTime.now().setZone(perchConfig.timezone).hour;
 
-    const deliveringConductor = wrapConductorWithDelivery(conductor, {
-        responseRouter, client, rateLimiter, discordCapability,
-    });
+    const deliveringConductor = wrapConductorWithDelivery(conductor, { responseRouter, discordCapability });
 
     const driver = createPerchDriver({
         conductor: deliveringConductor,

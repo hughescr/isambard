@@ -14,6 +14,7 @@ import { describeDiscardedMessage } from '@/integrations/discord/outbox-discard-
 import { createOutboxReplayDeliverFn, deliveryTokenFor, maxPartTextLengthFor, type OutboxReplayDeps } from '@/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { createOutboxDrainer, OutboxBackend, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainer, type OutboxItem } from '@/services/outbox';
+import { outboxItemSchema } from '@/services/outbox/types';
 import { createEpochSeconds } from '@/storage';
 import { decodeDeliveryCode } from '@/utils';
 
@@ -31,9 +32,7 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     { text: 'Hello' },
-        priority:    'high',
         dedupeKey:   'dedupe',
-        epoch:       1,
         ...overrides,
         // Delivery mutates item.progress, so no two items may share it.
         progress:    { attemptCount: 0, deliveryToken: 'token', ...overrides.progress },
@@ -110,7 +109,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     const logger = { debug: mock(), info: mock(), warn: mock(), error: mock() };
 
     /** A drainer as a fresh process would build it, on the same database. */
-    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { epoch?: number, maxAttempts?: number, abandon?: boolean, untold?: boolean } = {}): OutboxDrainer {
+    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { maxAttempts?: number, abandon?: boolean, untold?: boolean } = {}): OutboxDrainer {
         const report = (item: OutboxItem, reason: Parameters<typeof describeDiscardedMessage>[1]): boolean => {
             if(deps.untold === true) {
                 return false;
@@ -122,7 +121,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         backend.reportExpiredTo(report);
         const drainer = createOutboxDrainer({
             outboxBackend:     backend,
-            registry:          { isAvailable: () => true, getEntry: () => ({ epoch: deps.epoch ?? 1 }) } as unknown as ServiceHealthRegistry,
+            registry:          { isAvailable: () => true } as unknown as ServiceHealthRegistry,
             deliverFn:         createOutboxReplayDeliverFn({ fetchChannel: deps.fetchChannel ?? (async () => channel), emailApprovalCards: deps.emailApprovalCards }),
             failureClassifier: { classify: async () => ({ disposition: deps.abandon === true ? 'abandon' : 'retry', confidence: 1 }) },
             maxAttempts:       deps.maxAttempts,
@@ -134,7 +133,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     }
 
     function rows(): OutboxItem[] {
-        return db.query<{ item: string }, []>('SELECT item FROM outbox ORDER BY seq').all().map(({ item }) => JSON.parse(item) as OutboxItem);
+        return db.query<{ item: string }, []>('SELECT item FROM outbox ORDER BY seq').all().map(({ item }) => outboxItemSchema.parse(JSON.parse(item)));
     }
 
     /** Makes every such write fail until `repair()`: to any row, or only to the one with `dedupeKey`. */
@@ -282,18 +281,6 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(backend.deleteExpired(createEpochSeconds((Date.parse(CREATED) / 1000) + 86_400))).toBe(1);
 
             expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
-        });
-
-        test('it is described as possibly posted when it is discarded', async () => {
-            await backend.enqueue(makeItem());
-            const { channel } = fakeChannel();
-            fail('DELETE');
-            await startProcess(channel).drain('discord');
-            repair();
-
-            expect(await startProcess(channel, { epoch: 0 }).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
-
-            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it was queued under a Discord connection that no longer applies. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
         });
     });
 

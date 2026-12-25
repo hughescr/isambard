@@ -25,10 +25,8 @@ function makeItem(overrides: Partial<OutboxItem>): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     {},
-        priority:    'high',
         dedupeKey:   'dedupe',
         progress:    { attemptCount: 0, deliveryToken: BUDGET_TOKEN },
-        epoch:       0,
         ...overrides,
     };
 }
@@ -885,9 +883,9 @@ function makeSendChannel(send?: (...args: unknown[]) => Promise<Message>): TextC
 function makeTextCapability(options: { ready: boolean, channel?: unknown, outbox?: OutboxBackend, fetch?: () => Promise<unknown>, onQueued?: () => void }): { cap: DiscordCapabilityImpl, client: Client, logger: DiscordCapabilityLogger } {
     const logger = makeLogger();
     const cap = new DiscordCapabilityImpl({
-        registry: makeRegistry(options.ready),
+        registry:      makeRegistry(options.ready),
         logger,
-        ...(options.outbox === undefined ? {} : { outboxBackend: options.outbox }),
+        outboxBackend: options.outbox ?? makeOutbox(),
         ...(options.onQueued === undefined ? {} : { onQueued: options.onQueued }),
     });
     const client = { channels: { fetch: mock(options.fetch ?? (async () => options.channel)) } } as unknown as Client;
@@ -1117,10 +1115,8 @@ describe('DiscordCapabilityImpl.sendText', () => {
             service:     'discord',
             destination: createChannelId('ch-1'),
             payload:     { text: 'Hello', replyToMessageId: REPLY_ID },
-            priority:    'medium',
             dedupeKey:   expect.any(String),
             progress:    { attemptCount: 0, deliveryToken: expect.stringMatching(/^[0-9a-f]{16}$/) },
-            epoch:       0,
         });
     });
 
@@ -1144,35 +1140,13 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(outbox.enqueue).not.toHaveBeenCalled();
     });
 
-    test('reports unavailable with its sent prefix when there is no outbox', async () => {
-        let count = 0;
-        const channel = makeSendChannel(async () => {
-            count += 1;
-            if(count === 2) {
-                throw Object.assign(new Error('Service Unavailable'), { status: 503 });
-            }
-            return { id: 'm0' } as Message;
-        });
-        const { cap } = makeTextCapability({ ready: true, channel });
-
-        expect(await cap.sendText(createChannelId('ch-1'), 'f'.repeat(2500))).toEqual({ status: 'unavailable', sentMessageIds: ['m0'], chunkCount: 2 });
-    });
-
-    test('reports unavailable without queueing when skipOutbox is set', async () => {
+    test('honours the type option on the queued item', async () => {
         const outbox = makeOutbox();
         const { cap } = makeTextCapability({ ready: false, outbox });
 
-        expect(await cap.sendText(createChannelId('ch-1'), 'Hello', { skipOutbox: true })).toEqual({ status: 'unavailable', sentMessageIds: [], chunkCount: 1 });
-        expect(outbox.enqueue).not.toHaveBeenCalled();
-    });
+        await cap.sendText(createChannelId('ch-1'), 'Hello', { type: 'perch_output' });
 
-    test('honours the priority, type and epoch options on the queued item', async () => {
-        const outbox = makeOutbox();
-        const { cap } = makeTextCapability({ ready: false, outbox });
-
-        await cap.sendText(createChannelId('ch-1'), 'Hello', { priority: 'high', type: 'perch_output', epoch: 4 });
-
-        expect(enqueued(outbox)).toMatchObject({ priority: 'high', type: 'perch_output', epoch: 4, payload: { text: 'Hello' } });
+        expect(enqueued(outbox)).toMatchObject({ type: 'perch_output', payload: { text: 'Hello' } });
         expect(enqueued(outbox).payload).not.toHaveProperty('replyToMessageId');
         expect(enqueued(outbox)).not.toHaveProperty('origin');
     });

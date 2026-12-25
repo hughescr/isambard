@@ -2,18 +2,14 @@ import type { Database } from 'bun:sqlite';
 import { logger as defaultLogger } from '@hughescr/logger';
 import { z } from 'zod';
 import type { ServiceLogger } from '../types';
-import { outboxItemSchema, type DrainerDiscardReason, type OutboxDiscardReason, type OutboxDiscardReporter, type OutboxItem, type OutboxPriority, type OutboxService } from './types';
+import { outboxItemSchema, type DrainerDiscardReason, type OutboxDiscardReason, type OutboxDiscardReporter, type OutboxItem, type OutboxService } from './types';
 import { expiresAt, immediateTransaction, type DeleteExpiredOutbox } from '@/storage';
 
 const TTL_HOURS = 24;
-const PRIORITY: Record<OutboxPriority, number> = { high: 0, medium: 1, low: 2 };
-
-type ItemKey = Pick<OutboxItem, 'service' | 'priority' | 'dedupeKey'>;
 
 interface StoredItem {
     seq:        number
     service:    string
-    priority:   number
     dedupe_key: string
     item:       string
 }
@@ -25,8 +21,18 @@ interface QueuedItem extends StoredItem {
 // Expiry logs whatever identity fields survived a malformed row, without logging the payload.
 const expiryIdentitySchema = z.object({ id: z.unknown().optional(), type: z.unknown().optional() });
 
-function itemKey(item: ItemKey): { service: OutboxService, priority: number, dedupeKey: string } {
-    return { service: item.service, priority: PRIORITY[item.priority], dedupeKey: item.dedupeKey };
+/** The values of the `priority` column. Every new row is `high`; older rows can have the others. */
+const PRIORITY = { high: 0, medium: 1, low: 2 };
+
+/**
+ * An item as its row holds it. Only this file knows of the priority: it is part of the row's key,
+ * so an item that was read keeps it until its row is rewritten or deleted.
+ */
+const storedItemSchema = outboxItemSchema.extend({ priority: z.enum(['high', 'medium', 'low']).default('high') });
+type KeyedItem = OutboxItem & { priority?: z.infer<typeof storedItemSchema>['priority'] };
+
+function itemKey(item: KeyedItem): { service: OutboxService, priority: number, dedupeKey: string } {
+    return { service: item.service, priority: PRIORITY[item.priority ?? 'high'], dedupeKey: item.dedupeKey };
 }
 
 function decodeItem(item: string): { success: true, data: unknown } | { success: false, error: unknown } {
@@ -40,10 +46,13 @@ function decodeItem(item: string): { success: true, data: unknown } | { success:
 
 function parseItem(item: string) {
     const decoded = decodeItem(item);
-    return decoded.success ? outboxItemSchema.safeParse(decoded.data) : decoded;
+    return decoded.success ? storedItemSchema.safeParse(decoded.data) : decoded;
 }
 
-/** Outbox persistence in priority and insertion order; successful dequeues leave items queued. */
+/**
+ * Outbox persistence in insertion order; successful dequeues leave items queued. Every new row has
+ * the same priority. A row written before that keeps its own and is still read in that order.
+ */
 export class OutboxBackend {
     /** The shared expiry utility, as a static for callers that compute an outbox row's expiry. */
     static readonly expiresAt = expiresAt;
@@ -71,7 +80,7 @@ export class OutboxBackend {
 
     /** Used inside a transaction, including for retries of items whose row no longer exists. */
     private upsert(item: OutboxItem): void {
-        const validated = outboxItemSchema.parse(item);
+        const validated = storedItemSchema.parse(item);
         this.db.query(`
             INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at)
             VALUES ($service, $priority, $dedupeKey, $nextAttemptAt, $item, $expiresAt)
@@ -82,8 +91,10 @@ export class OutboxBackend {
         `).run({
             ...itemKey(validated),
             nextAttemptAt: validated.progress.nextAttemptAt ?? null,
-            item:          JSON.stringify(validated),
-            expiresAt:     validated.ttl ?? expiresAt(this.now(), { hours: TTL_HOURS }),
+            // The previous build deletes a row without a priority and an epoch as malformed. With both,
+            // a rollback while Discord is down loses no queued message.
+            item:          JSON.stringify({ ...validated, epoch: 0 }),
+            expiresAt:     expiresAt(this.now(), { hours: TTL_HOURS }),
         });
     }
 
@@ -101,7 +112,7 @@ export class OutboxBackend {
                 return [];
             }
             const rows = this.db.query<QueuedItem, { service: OutboxService }>(`
-                SELECT seq, service, priority, dedupe_key, next_attempt_at, item
+                SELECT seq, service, dedupe_key, next_attempt_at, item
                 FROM outbox WHERE service = $service ORDER BY priority, seq
             `);
             for(const row of rows.iterate({ service })) {
@@ -149,7 +160,7 @@ export class OutboxBackend {
     }
 
     private cleanupMalformed(row: QueuedItem, parseError: unknown) {
-        const key = { service: row.service, priority: row.priority, dedupeKey: row.dedupe_key };
+        const key = { service: row.service, dedupeKey: row.dedupe_key };
         try {
             this.db.query('DELETE FROM outbox WHERE seq = $seq').run({ seq: row.seq });
             return { deleted: true, details: { ...key, error: parseError } };
@@ -298,7 +309,7 @@ export class OutboxBackend {
      */
     deleteExpired(nowSeconds: Parameters<DeleteExpiredOutbox>[0]): ReturnType<DeleteExpiredOutbox> {
         const expired = this.db.query<StoredItem, { nowSeconds: number }>(`
-            SELECT seq, service, priority, dedupe_key, item FROM outbox WHERE expires_at <= $nowSeconds ORDER BY seq
+            SELECT seq, service, dedupe_key, item FROM outbox WHERE expires_at <= $nowSeconds ORDER BY seq
         `).all({ nowSeconds });
         const unreported: StoredItem[] = [];
         let reported = 0;
@@ -345,7 +356,6 @@ export class OutboxBackend {
         const itemType = outboxItemSchema.shape.type.safeParse(identity?.type).data;
         this.logger.warn({
             service:   row.service,
-            priority:  row.priority,
             dedupeKey: row.dedupe_key,
             itemId,
             itemType,

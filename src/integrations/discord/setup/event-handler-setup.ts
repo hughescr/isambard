@@ -12,7 +12,6 @@ import { createMessageHandler, type PerchRoutingDeps } from '../handlers';
 import type { InboxManager } from '../inbox';
 import type { IngressGate } from '../ingress-gate';
 import type { MessageCoordinator } from '../message-coordinator';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { createUserId, createChannelId, createGuildId, type ExchangeSpeaker } from '../types';
 import { type AnswerClassifier, type QuestionRegistry } from '@/agent';
 import { createReconnectionLoop, type ServiceHealthRegistry } from '@/services';
@@ -31,12 +30,12 @@ const NOOP_RECONNECTION_REGISTRY: Pick<ServiceHealthRegistry, 'sendEvent'> = {
 };
 
 /**
- * Sends an urgent error notification to the owner via the fallback channel.
+ * Sends an urgent error notification to the owner via the fallback channel. It goes straight to
+ * Discord: the channel table that failed to load is in the same database as the outbox.
  */
 async function sendRegistryErrorNotification(
     client: Client,
     responseRouter: ResponseRouter,
-    rateLimiter: DiscordRateLimiter,
     errorMsg: string
 ): Promise<void> {
     try {
@@ -51,7 +50,7 @@ async function sendRegistryErrorNotification(
             // Fetch the target channel and send directly
             const targetChannel = await client.channels.fetch(routing.targetChannelId);
             if(targetChannel && 'send' in (targetChannel as object)) {
-                await rateLimiter.sendToChannel(targetChannel as TextChannel, routing.content);
+                await (targetChannel as TextChannel).send(routing.content);
                 logger.info({
                     targetChannelId: routing.targetChannelId,
                     msg:             'Channel registry error notification sent to fallback channel',
@@ -75,7 +74,6 @@ async function sendRegistryErrorNotification(
  * @param client - Discord client (must be ready)
  * @param channelRegistry - Channel registry manager
  * @param responseRouter - Response router for sending notifications
- * @param rateLimiter - Rate limiter for Discord API calls (optional)
  * @param healthRegistry - Service health registry for tracking connectivity (optional)
  */
 /** Number of consecutive warmCache() failures before a one-time operator notification is sent. */
@@ -85,7 +83,6 @@ export function initializeChannelRegistry(
     client: Client,
     channelRegistry: ChannelRegistryManager,
     responseRouter: ResponseRouter,
-    rateLimiter?: DiscordRateLimiter,
     healthRegistry?: ServiceHealthRegistry
 ): void {
     // Stryker disable next-line llm: healthRegistry is `ServiceHealthRegistry | undefined`, so ?? and || pick the no-op stub for exactly the same value (an object registry is always truthy).
@@ -94,11 +91,6 @@ export function initializeChannelRegistry(
     // Register the channel-registry service with the health registry so it
     // appears in status summaries and transitions correctly through the state machine.
     registry.sendEvent('discord-channel-registry', { type: 'CONFIGURE' });
-
-    // Warn at startup if no rateLimiter is provided — hydration failures won't surface to operators.
-    if(!rateLimiter) {
-        logger.warn({ msg: 'Channel registry hydration failures will not surface to operator — no rate limiter configured' });
-    }
 
     // Count consecutive warmCache() failures so we can notify the operator after
     // HYDRATION_NOTIFY_THRESHOLD failures without spamming on every retry.
@@ -120,10 +112,10 @@ export function initializeChannelRegistry(
             } catch (err: unknown) {
                 consecutiveFailureCount += 1;
 
-                if(consecutiveFailureCount >= HYDRATION_NOTIFY_THRESHOLD && !notificationSent && rateLimiter) {
+                if(consecutiveFailureCount >= HYDRATION_NOTIFY_THRESHOLD && !notificationSent) {
                     notificationSent = true;
                     const errorMsg = err instanceof Error ? err.message : String(err);
-                    void sendRegistryErrorNotification(client, responseRouter, rateLimiter, errorMsg);
+                    void sendRegistryErrorNotification(client, responseRouter, errorMsg);
                 }
 
                 throw err;
@@ -155,9 +147,7 @@ export function initializeChannelRegistry(
             });
 
             // Send urgent notification to owner via fallback channel
-            if(rateLimiter) {
-                await sendRegistryErrorNotification(client, responseRouter, rateLimiter, errorMsg);
-            }
+            await sendRegistryErrorNotification(client, responseRouter, errorMsg);
         }
 
         // Set up event handlers for channel changes regardless of discovery outcome

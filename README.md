@@ -389,7 +389,6 @@ src/
 │   │   ├── types.ts                 # Branded IDs plus ChannelScope/DM_SCOPE and DiscordMessageContext schema
 │   │   ├── messages.ts              # Message splitting (2000-char Discord limit)
 │   │   ├── message-coordinator.ts   # MessageCoordinator: debounced message queue per channel
-│   │   ├── rate-limiter.ts          # DiscordRateLimiter: rate-limited Discord API calls
 │   │   ├── retry.ts                 # Retry logic for Discord operations
 │   │   ├── button-builder.ts        # Discord ActionRow button components for question options
 │   │   ├── content-type.ts          # Image content type inference for attachments

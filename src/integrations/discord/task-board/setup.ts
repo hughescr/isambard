@@ -19,7 +19,6 @@
  * @module integrations/discord/task-board/setup
  */
 import type { Client } from 'discord.js';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { composeTaskBoards } from './compose.js';
 import { TaskBoardManager, type TaskBoardLogger } from './manager.js';
 import type { LedgerStore } from '@/agent';
@@ -33,7 +32,6 @@ function systemNow(): Date {
 /** Construction inputs for {@link setupTaskBoard}. */
 export interface SetupTaskBoardParams {
     readyClient:               Client
-    rateLimiter:               DiscordRateLimiter
     /** Session ledgers to compose from — conventionally `[conversation, perch]`. */
     ledgers:                   readonly LedgerStore[]
     config:                    TaskBoardConfig
@@ -66,7 +64,6 @@ export interface TaskBoardSetupResult {
 export function setupTaskBoard(params: SetupTaskBoardParams): TaskBoardSetupResult {
     const {
         readyClient,
-        rateLimiter,
         ledgers,
         config,
         timeZone,
@@ -77,7 +74,6 @@ export function setupTaskBoard(params: SetupTaskBoardParams): TaskBoardSetupResu
 
     const manager = new TaskBoardManager({
         client:         readyClient,
-        rateLimiter,
         logger,
         now,
         editIntervalMs: config.editIntervalMs,

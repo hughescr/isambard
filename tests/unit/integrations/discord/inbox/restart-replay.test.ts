@@ -11,6 +11,7 @@ import { createFakeOperationalStateStore, type FakeOperationalStateStore } from 
 import { mockLogger } from '../../../../setup';
 import { systemClock, type Conductor } from '@/agent';
 import { createBootRecoveryRuntime } from '@/app/runtime';
+import type { DiscordCapability } from '@/integrations/discord/capability';
 import type { ChannelRegistryManager, ResponseRouter } from '@/integrations/discord/channel-registry';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
@@ -18,7 +19,6 @@ import { createIngressGate } from '@/integrations/discord/ingress-gate';
 import { createMessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { runConductorInboxInit } from '@/integrations/discord/setup/catchup-setup';
 import { createChannelId, createGuildId, type ChannelId } from '@/integrations/discord/types';
 
@@ -404,7 +404,7 @@ describe('messages found again after a restart', () => {
                 conversationConductor: { submit, appendWithoutTurn: () => undefined } as unknown as Conductor,
                 recoveryRuntime:       createBootRecoveryRuntime(journal, systemClock, logger, new Date()),
                 responseRouter:        {} as ResponseRouter,
-                rateLimiter:           {} as DiscordRateLimiter,
+                discordCapability:     {} as DiscordCapability,
             });
             return { live, prompts, unread: inbox.getChannelMessages(general).map(message => message.id) };
         }

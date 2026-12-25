@@ -1604,7 +1604,7 @@ describe('createApp', () => {
             expect(sendToChannelSpy).toHaveBeenCalledTimes(1);
             const [channelId, , sendOptions] = sendToChannelSpy.mock.calls[0];
             expect(channelId).toBe(ADMIN_REVIEW_CHANNEL_ID);
-            expect(sendOptions).toEqual({ priority: 'high', type: 'contact_approval' });
+            expect(sendOptions).toEqual({ type: 'contact_approval' });
         });
 
         test('a contact approval request that was not sent fails and leaves no pending request', async () => {
@@ -1857,10 +1857,8 @@ describe('createApp', () => {
                 service:     'discord',
                 destination: ADMIN_REVIEW_CHANNEL_ID,
                 payload:     { text: 'queued' },
-                priority:    'high',
                 dedupeKey:   'queued',
                 progress:    { attemptCount: 1 },
-                epoch:       1,
             };
             const action: staticServicesModule.ApprovedOutboundAction = {
                 id,
@@ -1882,9 +1880,8 @@ describe('createApp', () => {
             expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices").values()).toEqual([['saved notice']]);
             // Expiry reports through the same store, and the backend the drainer's batches are held in.
             const { outboxBackend } = createDrainer.mock.calls[0][0];
-            const expired = { ...item, ttl: staticStorageModule.createEpochSeconds(1) };
-            await outboxBackend.enqueue(expired);
-            expect(outboxBackend.deleteExpired(staticStorageModule.createEpochSeconds(1))).toBe(1);
+            await outboxBackend.enqueue(item);
+            expect(outboxBackend.deleteExpired(staticStorageModule.createEpochSeconds(Date.parse('2026-09-26T12:34:00Z') / 1000))).toBe(1);
             expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id DESC LIMIT 1").values()).toEqual([[expect.stringContaining('it expired 24 hours after it was queued or last tried')]]);
             db.run('DELETE FROM pending_notices WHERE id = (SELECT max(id) FROM pending_notices)');
             queueOutcome(action, { source: 'email-approval', key: id, text: 'saved outcome', wake: true });

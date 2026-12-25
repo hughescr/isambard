@@ -434,7 +434,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             try {
                 emailSetup = await setupEmail({
                     emailConfig:           config.email,
-                    client:                discordInfra.discordClient,
                     adminDiscordUserId:    config.adminDiscordUserId,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
@@ -546,7 +545,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 bskySetup = await setupBsky({
                     bskyClient,
                     db:                    storage.db,
-                    client:                discordInfra.discordClient,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     discordCapability,
@@ -824,7 +822,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let conversationJournal: SessionJournal | undefined;
     let conversationBootLostTasks: string[] | undefined;
     // R2: threaded into createDiscordBot below so clientReady can late-bind the Discord-backed
-    // wake-turn delivery function it builds once responseRouter/rateLimiter exist — see
+    // wake-turn delivery function it builds once its responseRouter exists — see
     // ConversationConductorResult.setWakeTurnDelivery's own doc.
     let conversationSetWakeTurnDelivery: ConversationConductorResult['setWakeTurnDelivery'] | undefined;
     {

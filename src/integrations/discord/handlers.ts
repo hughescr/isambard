@@ -7,12 +7,10 @@ import { inferImageContentType } from './content-type';
 import type { InboxManager } from './inbox';
 import type { IngressGate } from './ingress-gate';
 import type { MessageCoordinator } from './message-coordinator';
-import type { DiscordRateLimiter } from './rate-limiter';
 import { sendEnvelopeResponse } from './response-sender';
 import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
 import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type TimeHeaderProvider } from '@/agent';
-import { ResponseUnavailableError } from '@/errors';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
 /** Type guard: check if a channel supports typing indicators (has sendTyping). */
@@ -172,25 +170,23 @@ interface MessageHandlerOptions {
  * delivery (see `createPerchConductor`'s own boot-bundle recovery, `src/app/sessions.ts`).
  */
 export interface PerchRoutingDeps {
-    conductor:          Pick<Conductor, 'submit' | 'deliver'>
-    responseRouter:     ResponseRouter
-    client:             Client
-    rateLimiter:        DiscordRateLimiter
-    discordCapability?: DiscordCapability
+    conductor:         Pick<Conductor, 'submit' | 'deliver'>
+    responseRouter:    ResponseRouter
+    discordCapability: DiscordCapability
     /**
      * Resolves the author's stored timezone for the envelope stamp — the same `discord`-kind
      * envelope convention `conductor-processor.ts` uses for the conversation path. Omitted (or a
      * lookup that resolves `undefined`) falls back to `resolveTimezone()`'s own server-zone
      * default, exactly as before this field existed.
      */
-    contextBuilder?:    Pick<ContextBuilder, 'loadUserTimezone'>
+    contextBuilder?:   Pick<ContextBuilder, 'loadUserTimezone'>
     /**
      * Session-peers block 4: renders the perch-channel envelope's time header, called with the
      * author's resolved timezone. The composition root supplies the perch role's provider (which
      * appends the ambient other-session/quota lines); omitted, this falls back to the bare
      * `formatTimeHeader`, exactly as before that block.
      */
-    timeHeader?:        TimeHeaderProvider
+    timeHeader?:       TimeHeaderProvider
 }
 
 /**
@@ -524,33 +520,15 @@ async function submitPerchChannelMessage(
 
     if(result?.response) {
         try {
-            await perch.conductor.deliver(envelope.id, async () => {
-                const sendResult = await sendEnvelopeResponse({
-                    envelopeId:        envelope.id,
-                    kind:              'discord',
-                    channelId,
-                    // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
-                    text:              result.response!,
-                    responseRouter:    perch.responseRouter,
-                    client:            perch.client,
-                    rateLimiter:       perch.rateLimiter,
-                    discordCapability: perch.discordCapability,
-                });
-                switch(sendResult.status) {
-                    case 'sent': {
-                        return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': {
-                        return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': {
-                        return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': {
-                        throw new ResponseUnavailableError();
-                    }
-                }
-            });
+            await perch.conductor.deliver(envelope.id, () => sendEnvelopeResponse({
+                envelopeId:        envelope.id,
+                kind:              'discord',
+                channelId,
+                // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
+                text:              result.response!,
+                responseRouter:    perch.responseRouter,
+                discordCapability: perch.discordCapability,
+            }));
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel response delivery failed' });
         }

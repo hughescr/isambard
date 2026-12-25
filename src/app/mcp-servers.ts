@@ -435,10 +435,8 @@ export function createMcpServerInstances(shared: McpSharedDeps, params: CreateMc
         personAllowlist:  options.personAllowlist,
         outboundSender:   {
             isReady:  () => options.discordCapability.isReady(),
-            // 'high' matches the priority conversation replies are queued with.
             sendText: (channelId, content, sendOptions) => options.discordCapability.sendText(channelId, content, {
                 replyToMessageId: sendOptions.replyToMessageId,
-                priority:         'high',
                 type:             'agent_response',
                 ...(params.inNotificationTurn?.() === true ? { origin: 'notification' } : {}),
             }),

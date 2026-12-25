@@ -1,19 +1,14 @@
 /**
- * Tests for isSendableChannel type guard in email-setup.ts.
- *
- * The guard `isSendableChannel` is module-private — tested indirectly through the
- * `sendApprovalRequest` callback exposed in EmailSetupResult. These tests verify
- * the guard correctly rejects non-object values (killing the ConditionalExpression
- * mutant on `typeof channel === 'object'`).
+ * Tests for email-setup.ts: what it wires together, and what reaches the admin channel.
  *
  * The `_deps.sleep` override eliminates retryAsync backoff delays in tests.
  */
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn, jest } from 'bun:test';
-import type { ButtonInteraction, Client } from 'discord.js';
+import type { ButtonInteraction } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
-import { ChannelNotAccessibleError } from '@/errors';
+import { ChannelNotAccessibleError, DiscordError, ResponseUnavailableError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
@@ -142,14 +137,14 @@ function getToolHandler(result: Awaited<ReturnType<typeof setupEmail>>, toolName
     return async (args: unknown) => registered.handler(await registered.inputSchema.parseAsync(args));
 }
 
-describe('setupEmail — isSendableChannel type guard', () => {
+describe('setupEmail', () => {
     let options: EmailSetupOptions;
 
     beforeEach(async () => {
         mockLogger.info.mockClear();
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
-            client:                {} as unknown as Client,
+            discordCapability:     {} as EmailSetupOptions['discordCapability'],
             adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             // Provide a pre-created wildDuckClient so WildDuck init() is skipped
@@ -195,7 +190,7 @@ describe('setupEmail — isSendableChannel type guard', () => {
     it('gives cards a preview link only when a preview URL builder is passed', async () => {
         const token = 'A'.repeat(43);
         const sendToChannel = mock(async (_channelId: string, _payload: { components: { toJSON(): { components: { url?: string }[] } }[] }) => ({ status: 'queued', outboxId: 'o' }));
-        options.discordCapability = { sendToChannel } as never;
+        options.discordCapability = { sendToChannel } as unknown as EmailSetupOptions['discordCapability'];
         options.wildDuckClient = { ...options.wildDuckClient, getMessage: mock(async () => ({ id: 3, draft: true, metaData: { previewToken: token } })) } as unknown as WildDuckClient;
         const linkUrls = (): (string | undefined)[] => sendToChannel.mock.calls.at(-1)![1].components.flatMap(row => row.toJSON().components.map(c => c.url)).filter(url => url !== undefined);
 
@@ -289,7 +284,7 @@ describe('setupEmail — isSendableChannel type guard', () => {
                 throw new Error('delete failed');
             }),
         } as unknown as WildDuckClient;
-        options.discordCapability = { sendToChannel: mock(async () => ({ status: 'queued', outboxId: 'o' })) } as never;
+        options.discordCapability = { sendToChannel: mock(async () => ({ status: 'queued', outboxId: 'o' })) } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
         const response = await getToolHandler(result, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
@@ -298,29 +293,13 @@ describe('setupEmail — isSendableChannel type guard', () => {
         expect((response.content[0] as { text: string }).text).toBe('Message saved to Drafts, pending admin approval (draft UID: 55). Cc: 0 addresses (kept from the original draft). Attachments: 0 kept from the original draft, 0 removed, 0 added.');
     });
 
-    it('posts approval cards directly with the injected retry sleep when there is no Discord capability', async () => {
-        const sleep = mock(async (_ms: number) => undefined);
-        const fetch = mock(async () => {
-            throw new Error('Discord temporarily unavailable');
-        });
-        options.client = { channels: { fetch } } as unknown as Client;
-        options._deps = { sleep };
-        options.wildDuckClient = { ...options.wildDuckClient, getMessage: mock(async () => ({ id: 3, draft: true, metaData: {} })) } as unknown as WildDuckClient;
-        const result = await setupEmail(options);
-
-        expect(await result.approvalCards.present(3)).toBe('failed');
-
-        expect(fetch).toHaveBeenCalledTimes(3);
-        expect(sleep).toHaveBeenCalledTimes(2);
-    });
-
     it('wires its WildDuck client, preview URL function and retry sleep into the review and unsafe cards', async () => {
         const sleep = mock(async (_ms: number) => undefined);
         const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('wildduck down'));
         const sendToChannel = mock(async (_channelId: string, _content: unknown, _options?: unknown) => ({ status: 'sent' as const }));
         const inboundPreviewUrlFor = mock((folder: EmailFolder, uid: number, token: string): string | undefined => `https://preview.example/${folder}/${uid}/${token}`);
         options._deps = { sleep };
-        options.discordCapability = { sendToChannel } as never;
+        options.discordCapability = { sendToChannel } as unknown as EmailSetupOptions['discordCapability'];
         options.inboundPreviewUrlFor = inboundPreviewUrlFor;
         options.wildDuckClient = {
             ...options.wildDuckClient,
@@ -401,107 +380,61 @@ describe('buildEmailApprovalCardTransport', () => {
     const COMPLETION = { kind: 'email_approval_card', draftUid: 41, edits: 0 } as const;
     const REF = { channelId: 'admin-ch', messageId: 'card-1' };
 
-    function transport(client: unknown, discordCapability?: unknown, sleep = noopSleep): ReturnType<typeof buildEmailApprovalCardTransport> {
+    function transport(discordCapability: unknown): ReturnType<typeof buildEmailApprovalCardTransport> {
         return buildEmailApprovalCardTransport({
-            client:                client as Client,
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
-            discordCapability:     discordCapability as never,
-            retryDeps:             { deps: { sleep } },
+            discordCapability:     discordCapability as EmailSetupOptions['discordCapability'],
         });
     }
 
-    it('posts a card through the capability with high-priority approval outbox metadata', async () => {
+    it('posts a card through the capability with approval outbox metadata', async () => {
         const sendToChannel = mock(async (_channelId: string, _payload: unknown, _metadata: unknown) => ({ status: 'queued' as const, outboxId: 'o1' }));
 
-        expect(await transport({}, { sendToChannel }).postCard(CARD, COMPLETION)).toEqual({ status: 'queued', outboxId: 'o1' });
-        expect(sendToChannel.mock.calls).toEqual([[ADMIN_REVIEW_CHANNEL_ID, CARD, { priority: 'high', type: 'email_approval', completion: COMPLETION }]]);
-    });
-
-    it('posts a card straight to the admin review channel without a capability, returning the sent message', async () => {
-        const message = { id: 'card-9', channelId: ADMIN_REVIEW_CHANNEL_ID };
-        const send = mock(async (_payload: unknown) => message);
-        const fetch = mock(async (_channelId: string) => ({ send }));
-
-        expect(await transport({ channels: { fetch } }).postCard(CARD, COMPLETION)).toEqual({ status: 'sent', message: message as never });
-        expect(fetch.mock.calls).toEqual([[ADMIN_REVIEW_CHANNEL_ID]]);
-        expect(send.mock.calls).toEqual([[CARD]]);
-    });
-
-    it.each([
-        ['a non-object', 'not-a-channel'],
-        ['null', null],
-    ])('rejects with ChannelNotAccessibleError when the admin channel is %s, after retrying', async (_label, channel) => {
-        const sleep = mock(async (_ms: number) => undefined);
-        const fetch = mock(async () => channel);
-
-        await expect(transport({ channels: { fetch } }, undefined, sleep).postCard(CARD, COMPLETION)).rejects.toBeInstanceOf(ChannelNotAccessibleError);
-        expect(fetch).toHaveBeenCalledTimes(3);
-    });
-
-    it('does not finish a direct post until Discord has taken it', async () => {
-        const gate = makeDeferred();
-        const started = makeDeferred();
-        const send = mock(async () => {
-            started.resolve();
-            await gate.promise;
-            return { id: 'm' };
-        });
-        const operation = transport({ channels: { fetch: mock(async () => ({ send })) } }).postCard(CARD, COMPLETION);
-
-        await started.promise;
-        await drainMicrotasks();
-        expect(Bun.peek.status(operation)).toBe('pending');
-        gate.resolve();
-        expect(await operation).toEqual({ status: 'sent', message: { id: 'm' } as never });
+        expect(await transport({ sendToChannel }).postCard(CARD, COMPLETION)).toEqual({ status: 'queued', outboxId: 'o1' });
+        expect(sendToChannel.mock.calls).toEqual([[ADMIN_REVIEW_CHANNEL_ID, CARD, { type: 'email_approval', completion: COMPLETION }]]);
     });
 
     it('reads a card\'s channel through the capability, keeping only a text channel', async () => {
         const textChannel = { isTextBased: () => true };
         const fetchChannel = mock(async (_channelId: string) => textChannel);
 
-        expect(await transport({}, { fetchChannel }).fetchChannel('admin-ch')).toBe(textChannel as never);
+        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBe(textChannel as never);
         expect(fetchChannel.mock.calls).toEqual([['admin-ch']]);
 
         fetchChannel.mockImplementation(async () => ({ isTextBased: () => false }));
-        expect(await transport({}, { fetchChannel }).fetchChannel('admin-ch')).toBeNull();
+        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBeNull();
 
         fetchChannel.mockImplementation(async () => null as never);
-        expect(await transport({}, { fetchChannel }).fetchChannel('admin-ch')).toBeNull();
+        expect(await transport({ fetchChannel }).fetchChannel('admin-ch')).toBeNull();
     });
 
-    it('reads a card\'s channel straight from the client without a capability', async () => {
-        const textChannel = { isTextBased: () => true };
-        const fetch = mock(async (_channelId: string) => textChannel);
-
-        expect(await transport({ channels: { fetch } }).fetchChannel('admin-ch')).toBe(textChannel as never);
-        expect(fetch.mock.calls).toEqual([['admin-ch']]);
-    });
-
-    it('replies under a card through the capability, as a high-priority notification', async () => {
+    it('replies under a card through the capability, as a notification', async () => {
         const sendText = mock(async (_channelId: string, _text: string, _options: unknown) => ({ status: 'sent' }));
 
-        await transport({}, { sendText }).reply(REF, 'Edited');
+        await transport({ sendText }).reply(REF, 'Edited');
 
-        expect(sendText.mock.calls).toEqual([['admin-ch', 'Edited', { replyToMessageId: 'card-1', priority: 'high', type: 'email_notification' }]]);
+        expect(sendText.mock.calls).toEqual([['admin-ch', 'Edited', { replyToMessageId: 'card-1', type: 'email_notification' }]]);
     });
 
-    it('replies under a card straight to its channel without a capability, and skips a channel that cannot take messages', async () => {
-        const send = mock(async (_payload: unknown) => ({}));
-        const fetch = mock(async (_channelId: string) => ({ send }));
+    it('takes a queued reply as done', async () => {
+        const sendText = mock(async () => ({ status: 'queued', outboxId: 'o1' }));
 
-        await transport({ channels: { fetch } }).reply(REF, 'Edited');
-
-        expect(fetch.mock.calls).toEqual([['admin-ch']]);
-        expect(send.mock.calls).toEqual([[{ content: 'Edited', reply: { messageReference: 'card-1' } }]]);
-
-        fetch.mockImplementation(async () => null as never);
-        await expect(transport({ channels: { fetch } }).reply(REF, 'Edited')).resolves.toBeUndefined();
+        expect(await transport({ sendText }).reply(REF, 'Edited')).toBeUndefined();
     });
 
-    it.each([
-        ['through the capability', (send: () => Promise<unknown>) => transport({}, { sendText: send })],
-        ['straight to the channel', (send: () => Promise<unknown>) => transport({ channels: { fetch: mock(async () => ({ send })) } })],
-    ])('does not finish a reply %s until Discord has taken it', async (_label, build) => {
+    it('rejects when the reply failed, with the reason that Discord gave', async () => {
+        const sendText = mock(async () => ({ status: 'failed', error: 'Missing Permissions' }));
+
+        await expect(transport({ sendText }).reply(REF, 'Edited')).rejects.toStrictEqual(new DiscordError('Missing Permissions'));
+    });
+
+    it('rejects when the reply was neither sent nor queued', async () => {
+        const sendText = mock(async () => ({ status: 'unavailable' }));
+
+        await expect(transport({ sendText }).reply(REF, 'Edited')).rejects.toBeInstanceOf(ResponseUnavailableError);
+    });
+
+    it('does not finish a reply until Discord has taken it', async () => {
         const gate = makeDeferred();
         const started = makeDeferred();
         const send = mock(async () => {
@@ -509,7 +442,7 @@ describe('buildEmailApprovalCardTransport', () => {
             await gate.promise;
             return { status: 'sent' };
         });
-        const operation = build(send).reply(REF, 'Edited');
+        const operation = transport({ sendText: send }).reply(REF, 'Edited');
 
         await Promise.race([started.promise, operation]);
         await drainMicrotasks();
@@ -525,7 +458,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
     beforeEach(() => {
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
-            client:                { channels: { fetch: mock(async () => ({ send: mock(async () => undefined) })) } } as unknown as Client,
+            discordCapability:     {} as EmailSetupOptions['discordCapability'],
             adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             wildDuckClient:        {
@@ -587,7 +520,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
 
     it('sends restricted-mailbox notices through the capability with complete embed payload and metadata', async () => {
         const sendToChannel = mock<(channelId: string, payload: unknown, metadata: unknown) => Promise<{ status: 'sent' }>>(async () => ({ status: 'sent' as const }));
-        options.discordCapability = { sendToChannel } as never;
+        options.discordCapability = { sendToChannel } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
         const response = await getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:19' });
@@ -598,7 +531,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         expect(channelId).toBe(ADMIN_REVIEW_CHANNEL_ID);
         expect((payload as { embeds: unknown[], components: unknown[] }).embeds).toHaveLength(1);
         expect((payload as { embeds: unknown[], components: unknown[] }).components).toHaveLength(1);
-        expect(metadata).toEqual({ priority: 'high', type: 'email_notification' });
+        expect(metadata).toEqual({ type: 'email_notification' });
     });
 
     it('logs the restricted-mailbox delivery failure with its specific context', async () => {
@@ -607,7 +540,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
             sendToChannel: mock(async () => {
                 throw new Error('outbox unavailable');
             }),
-        } as never;
+        } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
         await getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:20' });
@@ -631,7 +564,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
                 deliveryFinished.resolve();
                 return { status: 'sent' as const };
             }),
-        } as never;
+        } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
         const operation = getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:21' });
         void operation.then(() => {
@@ -909,13 +842,7 @@ describe('buildEmailProcessorCallbacks', () => {
     });
 
     it('onSafe notifies with wake:false and a uid-keyed notify key, and posts the unchanged admin content', async () => {
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client:            {} as unknown as Client,
-            adminDiscordChannelId,
-            discordCapability: discordCapability as never,
-            notify,
-        });
+        const callbacks = buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify });
         const email = makeEmail({ uid: 7, from: { address: 'sender@example.com', name: 'Sender' }, subject: 'Hi there' });
 
         await callbacks.onSafe?.(email, makeVerdict({ verdict: ClassifierVerdictType.Safe }));
@@ -935,13 +862,7 @@ describe('buildEmailProcessorCallbacks', () => {
     });
 
     it('onReview notifies with wake:false and a uid-keyed notify key, and posts the unchanged review embed', async () => {
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client:            {} as unknown as Client,
-            adminDiscordChannelId,
-            discordCapability: discordCapability as never,
-            notify,
-        });
+        const callbacks = buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify });
         const email = makeEmail({ uid: 8 });
 
         const verdict = makeVerdict();
@@ -977,7 +898,7 @@ describe('buildEmailProcessorCallbacks', () => {
                 classifier:     { classify } as unknown as EmailClassifier,
                 wildDuckClient: { moveMessage } as unknown as WildDuckClient,
             },
-            buildEmailProcessorCallbacks({ ...cardDeps(), client: {} as unknown as Client, adminDiscordChannelId, discordCapability: discordCapability as never, notify })
+            buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify })
         );
 
         await Promise.allSettled([processor.processEmail(makeEmail({ uid: 9 }))]);
@@ -992,13 +913,7 @@ describe('buildEmailProcessorCallbacks', () => {
     });
 
     it('onAuthFailed notifies with wake:false and a key of the folder and uid, and posts the unchanged admin content', async () => {
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client:            {} as unknown as Client,
-            adminDiscordChannelId,
-            discordCapability: discordCapability as never,
-            notify,
-        });
+        const callbacks = buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify });
         const email = makeEmail({ uid: 9, from: { address: 'sender@example.com', name: 'Sender' }, subject: 'Auth fail' });
 
         await callbacks.onAuthFailed?.(email, EmailFolder.Junk);
@@ -1018,13 +933,7 @@ describe('buildEmailProcessorCallbacks', () => {
     });
 
     it('onUnsafe notifies with wake:true and a uid-keyed notify key, and posts the unchanged unsafe alert embed', async () => {
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client:            {} as unknown as Client,
-            adminDiscordChannelId,
-            discordCapability: discordCapability as never,
-            notify,
-        });
+        const callbacks = buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify });
         const email = makeEmail({ uid: 10 });
 
         const verdict = makeVerdict({ verdict: ClassifierVerdictType.Unsafe });
@@ -1059,9 +968,8 @@ describe('buildEmailProcessorCallbacks', () => {
         });
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
-            client:            {} as unknown as Client,
             adminDiscordChannelId,
-            discordCapability: { sendToChannel: orderedSendToChannel } as never,
+            discordCapability: { sendToChannel: orderedSendToChannel },
             notify:            orderedNotify,
         });
 
@@ -1081,7 +989,6 @@ describe('buildEmailProcessorCallbacks', () => {
         const deferredNotify = makeNotify();
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
-            client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: {
                 sendToChannel: mock(async () => {
@@ -1089,7 +996,7 @@ describe('buildEmailProcessorCallbacks', () => {
                     await gate.promise;
                     return { status: 'sent' as const };
                 }),
-            } as never,
+            },
             notify: deferredNotify,
         });
         const operation = invoke(callbacks);
@@ -1106,60 +1013,6 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(deferredNotify).toHaveBeenCalledTimes(1);
     });
 
-    it('waits for direct Discord delivery before notifying', async () => {
-        const gate = makeDeferred();
-        const started = makeDeferred();
-        const deferredNotify = makeNotify();
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client: {
-                channels: {
-                    fetch: mock(async () => ({
-                        send: mock(async () => {
-                            started.resolve();
-                            await gate.promise;
-                        }),
-                    })),
-                },
-            } as unknown as Client,
-            adminDiscordChannelId,
-            notify: deferredNotify,
-        });
-        const operation = callbacks.onSafe?.(makeEmail(), makeVerdict());
-
-        try {
-            await started.promise;
-            await drainMicrotasks();
-            expect(deferredNotify).not.toHaveBeenCalled();
-        } finally {
-            gate.resolve();
-            await operation;
-        }
-
-        expect(deferredNotify).toHaveBeenCalledTimes(1);
-    });
-
-    it('falls back to client.channels.fetch when discordCapability is not provided', async () => {
-        const mockSend = mock(async () => undefined);
-        const fetch = mock(async (_channelId: string) => ({ send: mockSend }));
-        const callbacks = buildEmailProcessorCallbacks({
-            ...cardDeps(),
-            client: { channels: { fetch } } as unknown as Client,
-            adminDiscordChannelId,
-            notify,
-        });
-
-        await callbacks.onSafe?.(makeEmail(), makeVerdict());
-
-        expect(fetch).toHaveBeenCalledWith(adminDiscordChannelId);
-        expect(mockSend).toHaveBeenCalledTimes(1);
-        // The channel receives the message payload, not the failure-log text.
-        expect(mockSend).toHaveBeenCalledWith({
-            content: 'Safe email from **sender@example.com** — not on allowlist.\nSubject: Test subject\n\nTo allowlist: first `/contact add` (if needed), then `/allowlist add <personId>`.',
-        });
-        expect(notify).toHaveBeenCalledTimes(1);
-    });
-
     it.each([
         ['onSafe',       (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onSafe?.(makeEmail(), makeVerdict()), 'Failed to send safe-but-not-allowlisted notification to admin channel'],
         ['onReview',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onReview?.(makeEmail(), makeVerdict()), 'Failed to send email review embed to admin channel'],
@@ -1169,7 +1022,7 @@ describe('buildEmailProcessorCallbacks', () => {
         mockLogger.error.mockClear();
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
-            client: { channels: { fetch: mock(async () => { throw new Error('offline'); }) } } as unknown as Client,
+            discordCapability: { sendToChannel: mock(() => failure('offline')) },
             adminDiscordChannelId,
             notify,
         });
@@ -1177,6 +1030,25 @@ describe('buildEmailProcessorCallbacks', () => {
         await invoke(callbacks);
 
         expect(mockLogger.error).toHaveBeenCalledWith({ error: 'offline', msg: expectedMessage });
+    });
+
+    it.each(['sent', 'queued', 'unavailable'] as const)('logs an admin notice only when it is neither sent nor queued: %s', async (status) => {
+        mockLogger.error.mockClear();
+        const result = { sent: { status: 'sent' }, queued: { status: 'queued', outboxId: 'o', mayBePosted: false }, unavailable: { status: 'unavailable' } } as const;
+        const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
+            discordCapability: { sendToChannel: mock(async () => result[status]) },
+            adminDiscordChannelId,
+            notify,
+        });
+
+        await callbacks.onSafe?.(makeEmail(), makeVerdict());
+
+        expect(mockLogger.error.mock.calls).toEqual(status === 'unavailable'
+            ? [[{ error: new ChannelNotAccessibleError(adminDiscordChannelId).message, msg: 'Failed to send safe-but-not-allowlisted notification to admin channel' }]]
+            : []);
+        // The notice for Izzy does not depend on the one for the admin channel.
+        expect(notify).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -1193,9 +1065,8 @@ describe('buildEmailProcessorCallbacks — inbound cards', () => {
     function callbacksWith(deps: PrepareInboundCardDeps): ReturnType<typeof buildEmailProcessorCallbacks> {
         return buildEmailProcessorCallbacks({
             ...deps,
-            client:            {} as unknown as Client,
             adminDiscordChannelId,
-            discordCapability: { sendToChannel } as never,
+            discordCapability: { sendToChannel },
             notify:            makeNotify(),
         });
     }
@@ -1303,7 +1174,7 @@ describe('setupEmail — listener timing', () => {
         const listMessages = mock(async () => []);
         const result = await setupEmail({
             emailConfig:           MINIMAL_EMAIL_CONFIG,
-            client:                {} as unknown as Client,
+            discordCapability:     {} as EmailSetupOptions['discordCapability'],
             adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             wildDuckClient:        {
