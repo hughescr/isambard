@@ -77,7 +77,8 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
     }
 
     protected parseId(raw: string): number | null {
-        if(!/^\d+$/.test(raw)) {
+        // Never empty: parseCustomId refuses that.
+        if(/\D/.test(raw)) {
             return null;
         }
         const uid = Number(raw);
@@ -102,13 +103,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
         return { err, uid, msg: 'Failed to persist email rejection to WildDuck — Discord message left active for retry' };
     }
 
-    protected async performRejection(
-        _prefix:     string,
-        _embed:      { description?: string | null, fields?: { name: string, value: string }[] } | undefined,
-        reason:      string,
-        interaction: ModalSubmitInteraction,
-        uid:         number
-    ): Promise<void> {
+    protected async performRejection(reason: string, interaction: ModalSubmitInteraction, uid: number): Promise<void> {
         const message = interaction.message;
         if(message === null) {
             await this.refuseCard(interaction, uid, 'unreadable');

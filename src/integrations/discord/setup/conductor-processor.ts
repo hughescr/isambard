@@ -121,7 +121,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- intentional: an empty-string memory block must collapse to undefined too, not just null/undefined, so `??` would be wrong here
             userMemoryBlock: userMemoryBlock || undefined,
             channelList:     channelList.length > 0 ? channelList.join('\n') : undefined,
-            images:          platformImages.length > 0 ? platformImages : undefined,
+            images:          platformImages,
             continuationNote,
         });
 

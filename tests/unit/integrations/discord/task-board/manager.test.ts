@@ -8,6 +8,7 @@ import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:t
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
+import { ChannelNotAccessibleError } from '@/errors';
 import { TaskBoardManager } from '@/integrations/discord/task-board/manager';
 import type { TaskBoardTask, TaskBoardView } from '@/integrations/discord/task-board/types';
 
@@ -772,8 +773,7 @@ describe('TaskBoardManager', () => {
             flushMicrotasks();
 
             expect(sendPayloadToChannel).not.toHaveBeenCalled();
-            const warns = (logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed; will retry on the next update');
-            expect(warns).toHaveLength(1);
+            expect(logger.warn.mock.calls).toEqual([[expect.objectContaining({ error: new ChannelNotAccessibleError('chan-1'), msg: 'Task board send failed; will retry on the next update' })]]);
         });
 
         test('a missing channel never sends and warns instead', async () => {

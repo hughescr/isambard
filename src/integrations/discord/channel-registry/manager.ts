@@ -78,12 +78,11 @@ export class ChannelRegistryManager {
 
     /**
      * Asks Discord for the stored direct-message channels that the client does not know, so that they
-     * get a name. A lookup can be slow, so nothing that handles messages waits for this. It does not
-     * reject: each failure is logged.
+     * get a name. A lookup can be slow, so only {@link getChannelsByScope} waits for its end. Each
+     * failure is logged.
      */
-    async lookUpDirectChannels(): Promise<void> {
+    lookUpDirectChannels(): void {
         this.lookups = this.lookUpUnknownDirectChannels();
-        await this.lookups;
     }
 
     private async lookUpUnknownDirectChannels(): Promise<void> {
@@ -221,7 +220,7 @@ export class ChannelRegistryManager {
         const channel = this.client.channels.cache.get(channelId);
         const parentId = channel?.isThread() ? channel.parentId : null;
         return await this.shouldProcess(channelId, isDM, false, false)
-          && (parentId === null || await this.shouldProcess(createChannelId(parentId), false, false, false));
+          && (parentId === null || this.shouldProcess(createChannelId(parentId), false, false, false));
     }
 
     /** The scope of a channel that takes messages; undefined for a thread, and for a channel that the client does not know. */

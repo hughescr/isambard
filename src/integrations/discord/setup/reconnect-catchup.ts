@@ -36,8 +36,8 @@ export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, r
     let catchUps = recovered;
 
     async function catchUp(): Promise<void> {
-        // Only for the names of the channels, so the search does not wait for it. It does not reject.
-        void channelRegistry.lookUpDirectChannels();
+        // Only for the names of the channels: the search does not wait for its end.
+        channelRegistry.lookUpDirectChannels();
         try {
             await inboxManager.loadUnread();
             // Without this test, every new connection would cost a turn.

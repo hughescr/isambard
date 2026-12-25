@@ -51,7 +51,7 @@ describe('setupReconnectCatchUp', () => {
         gateway = new EventEmitter();
         steps = [];
         inbox = createInbox();
-        lookUpDirectChannels = does('channels');
+        lookUpDirectChannels = notes('channels');
         submitCatchUp = does('submit');
     });
 
@@ -219,15 +219,6 @@ describe('setupReconnectCatchUp', () => {
         replaceSession();
         flushMicrotasks();
         expect(steps.at(-1)).toBe('submit');
-    });
-
-    test('does not wait for the names of the direct channels', async () => {
-        lookUpDirectChannels.mockImplementationOnce(() => Promise.withResolvers<never>().promise);
-        setup();
-        discord.emit('shardReconnecting');
-        replaceSession();
-        flushMicrotasks();
-        expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
     });
 
     test.each([

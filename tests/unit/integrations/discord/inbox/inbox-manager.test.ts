@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { ChannelNotAccessibleError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
@@ -79,6 +80,7 @@ function buildInbox({ registered = [channelId], stored = registered.map(id => ch
         recordUnreadReported: mock<CheckpointManager['recordUnreadReported']>(async () => undefined),
     };
     const searchMessages = mock<MessageSearchService['searchMessages']>(async params => searchResponse(found.filter(result => result.channelId === params.channelId)));
+    const getMessageById = mock<MessageSearchService['getMessageById']>(async () => null);
     const registry = {
         getChannelsToSearch:       mock<ChannelRegistryManager['getChannelsToSearch']>(() => registered.map(id => channelMetadata(id, `listed-${id}`))),
         channelName:               mock<ChannelRegistryManager['channelName']>(id => `name-of-${id}`),
@@ -86,11 +88,11 @@ function buildInbox({ registered = [channelId], stored = registered.map(id => ch
     };
     const inbox = new InboxManager({
         checkpointManager:    checkpoints as unknown as CheckpointManager,
-        messageSearchService: { searchMessages } as unknown as MessageSearchService,
+        messageSearchService: { searchMessages, getMessageById } as unknown as MessageSearchService,
         channelRegistry:      registry as unknown as ChannelRegistryManager,
         config,
     });
-    return { inbox, checkpoints, searchMessages, registry };
+    return { inbox, checkpoints, searchMessages, getMessageById, registry };
 }
 
 const idsOf = (messages: readonly { id: string }[]): string[] => messages.map(({ id }) => id);
@@ -169,6 +171,24 @@ describe('InboxManager', () => {
 
             const { inbox: withoutBotId } = buildInbox({ found: [message('111'), message('222')] });
             expect(await withoutBotId.loadUnread()).toBe(2);
+        });
+
+        test('lists what was missed before the last-seen message first, then what came after it', async () => {
+            const unrecovered: DiscordChannelCheckpoint['unrecovered'] = [{ kind: 'unread', after: { messageId: '100', at: minuteAgoIso }, through: { messageId: '150', at: minuteAgoIso } }];
+            const { inbox } = buildInbox({ stored: [checkpointOf({ lastSeenMessageId: '200', unrecovered })], found: [message('120'), message('180'), message('300')] });
+
+            await inbox.loadUnread();
+
+            expect(idsOf(inbox.getChannelMessages(channelId))).toEqual(['120', '300']);
+        });
+
+        test('does not list a message that came live days ago, with others since', async () => {
+            const { inbox } = buildInbox({ found: [message('111')] });
+            inbox.noteSeen(channelId, '111');
+            jest.setSystemTime(new Date('2025-02-01T12:00:00.000Z'));
+            inbox.noteSeen(secondId, '222');
+
+            expect(await inbox.loadUnread()).toBe(0);
         });
 
         test('shows the ID of a channel that the registry does not know', async () => {
@@ -674,6 +694,29 @@ describe('InboxManager', () => {
             expect(mockLogger.warn.mock.calls).toEqual([[{ channelId, error: failure, msg: 'Cannot replay unanswered messages: the search failed' }]]);
             expect(checkpoints.updateHandled).not.toHaveBeenCalled();
             expect(checkpoints.recordReplayed).not.toHaveBeenCalled();
+        });
+
+        test('in a muted channel, fetches the original messages of at most five replies at a time, and returns every reply to the bot', async () => {
+            const replies = ['101', '102', '103', '104', '105', '106'];
+            const { inbox, getMessageById, registry } = buildInbox({ stored: unanswered(channelId), found: replies.map(id => message(id, { replyTo: '50' })) });
+            inbox.setBotUserId(createUserId('user-50'));
+            registry.processesOrdinaryMessages.mockResolvedValue(false);
+            const original = Promise.withResolvers<DiscordSearchResult>();
+            getMessageById.mockReturnValue(original.promise);
+
+            const replay = inbox.replayUnhandled();
+            flushMicrotasks();
+            expect(getMessageById).toHaveBeenCalledTimes(5);
+
+            original.resolve(message('50'));
+            expect(idsOf(await replay)).toEqual(replies);
+        });
+
+        test('returns an ordinary message of a muted channel too while the ID of the bot is not known', async () => {
+            const { inbox, registry } = buildInbox({ stored: unanswered(channelId), found: [message('101')] });
+            registry.processesOrdinaryMessages.mockResolvedValue(false);
+
+            expect(idsOf(await inbox.replayUnhandled())).toEqual(['101']);
         });
 
         test('rejects when the checkpoints cannot be read', async () => {

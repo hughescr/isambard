@@ -96,13 +96,13 @@ describe('buildBskyApprovalEmbed', () => {
     // Discord allows 4096 units, and escaping doubles these.
     test('shows a text that is too long when it is escaped in a code block', () => {
         expect(card({ ...DM, text: '*'.repeat(2048) }).description).toBe(String.raw`\*`.repeat(2048));
-        expect(card({ ...DM, text: '*'.repeat(2049) }).description).toBe(`\`\`\`\n${'*'.repeat(2049)}\n\`\`\``);
+        expect(card({ ...DM, text: `${'*'.repeat(2048)}a` }).description).toBe(`\`\`\`\n${'*'.repeat(2048)}a\n\`\`\``);
         expect(card({ ...DM, text: '*'.repeat(4088) }).description).toHaveLength(4096);
     });
 
     test.each([
         ['does not fit in a code block either', '*'.repeat(4089)],
-        ['would end the code block', `${'*'.repeat(2049)}\`\`\``],
+        ['would end the code block', `${'*'.repeat(2049)}\`\`\` and more`],
     ])('makes no card for a text that is too long when it is escaped and %s', (_why, text) => {
         expect(() => card({ ...DM, text })).toThrow('Received one or more errors');
     });

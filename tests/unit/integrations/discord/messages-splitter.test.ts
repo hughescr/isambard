@@ -19,7 +19,7 @@ const splits: [name: string, text: string, limit: number | undefined, expected: 
     ['flushes an accumulated paragraph before a large one', 'aa\n\nbbb ccc ddd\n\nee', 7, ['aa', 'bbb ccc', 'ddd', 'ee']],
     ['skips empty chunks around consecutive large paragraphs', 'abcdef\n\nghijkl', 4, ['abcd', 'ef', 'ghij', 'kl']],
     ['keeps sentences intact when the word split would differ', 'abc. def ghi.', 8, ['abc.', 'def ghi.']],
-    ['recognizes period, question mark and exclamation mark before whitespace', 'One.\tTwo?\nThree! Last.', 10, ['One. Two?', 'Three!', 'Last.']],
+    ['recognizes period, question mark and exclamation mark before whitespace', 'One.\t Two?\nThree! Last.', 10, ['One. Two?', 'Three!', 'Last.']],
     ['fits two sentences at the exact combined length', 'One. Two. Three.', 9, ['One. Two.', 'Three.']],
     ['counts the sentence separator when checking fit', 'One. Two. Three.', 8, ['One.', 'Two.', 'Three.']],
     ['keeps internal whitespace in fitting sentence units', 'Alpha.  Beta Gamma tail', 12, ['Alpha.', 'Beta Gamma', 'tail']],

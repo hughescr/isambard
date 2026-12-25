@@ -97,11 +97,11 @@ export class InboxManager {
     /** The unread messages that Izzy marked as read: {@link noteSeen} refuses them. */
     private readonly readAsMail = new WeakSet<UnreadMessage>();
 
-    /** Counts the losses of the connection to Discord, so that each message belongs to the connection on which it arrived. */
-    private connection = 0;
+    /** Stands for the connection to Discord on which a message arrives: a new object after each loss, compared only by identity. */
+    private connection = {};
 
     /** Per channel, the connection of its last recorded live message: nothing after that message was missed on the same connection. */
-    private readonly receivedOn = new Map<ChannelId, number>();
+    private readonly receivedOn = new Map<ChannelId, object>();
 
     /** Whether there is no connection: it was lost, and neither resumed nor replaced yet. */
     private isLost = false;
@@ -162,7 +162,7 @@ export class InboxManager {
      * Call it at each loss, also when a new connection fails before it is ready.
      */
     noteConnectionLost(): void {
-        this.connection += 1;
+        this.connection = {};
         this.isLost = true;
     }
 
@@ -197,7 +197,7 @@ export class InboxManager {
      */
     noteServerAvailable(channelIds: readonly ChannelId[]): void {
         // As for a loss: the earlier live messages say nothing about what came after them.
-        this.connection += 1;
+        this.connection = {};
         for(const channelId of channelIds) {
             this.searched.delete(channelId);
             this.caughtUp.delete(channelId);
@@ -282,7 +282,7 @@ export class InboxManager {
                         channelId,
                         msg: 'Checkpoint missing after initialization',
                     });
-                    return { status: 'skipped' as const, channelId, messages: [] as UnreadMessage[] };
+                    return { status: 'skipped' as const, channelId, messages: [] as UnreadMessage[], error: undefined };
                 }
 
                 const stretches: SearchedStretch[] = this.unfinishedStretches(checkpoint, 'unread');
@@ -330,7 +330,7 @@ export class InboxManager {
             totalLoaded += this.addUnread(outcome.channelId, outcome.messages);
             if(outcome.status !== 'success') {
                 this.searched.delete(outcome.channelId);
-                if(outcome.status === 'skipped' || !(outcome.error instanceof ChannelNotAccessibleError)) {
+                if(!(outcome.error instanceof ChannelNotAccessibleError)) {
                     this.unsearched.add(outcome.channelId);
                 }
             }
@@ -440,7 +440,7 @@ export class InboxManager {
 
     /** Marks messages as read in memory. */
     private setRead(messages: readonly UnreadMessage[]): void {
-        for(const message of messages.filter(({ isRead }) => !isRead)) {
+        for(const message of messages) {
             message.isRead = true;
             this.readAsMail.add(message);
         }

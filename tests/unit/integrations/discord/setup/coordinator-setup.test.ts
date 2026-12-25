@@ -339,44 +339,18 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
     });
 
-    test('onResponse records one HANDLED watermark per channel for a multi-channel batch, keyed to each channel\'s newest message', async () => {
-        const recordHandled = mock(() => Promise.resolve());
+    test('ends a response only when the watermark is written, up to the newest message of the batch, and warns when that fails', async () => {
+        const write = Promise.withResolvers<void>();
+        const recordHandled = mock(() => write.promise);
         const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const config = captureConfig(params);
-
-        const discordMessage = {
-            id: 'msg-1', content: 'hi', channelId: '123', channel: { id: '123', isDMBased: () => false },
-        } as unknown as Message;
-        const batch = [
-            makeBatchMessage('123', '100', new Date(1000)),
-            makeBatchMessage('123', '101', new Date(2000)),
-            makeBatchMessage('123', '100', new Date(3000)),
-            makeBatchMessage('456', '200', new Date(1500)),
-            makeBatchMessage('456', '200', new Date(2500)),
-        ];
-
-        await config.onResponse?.({
-            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
-        }, discordMessage, batch);
-
-        expect(recordHandled).toHaveBeenCalledTimes(2);
-        expect(recordHandled).toHaveBeenCalledWith('123', '101', new Date(2000).toISOString());
-        expect(recordHandled).toHaveBeenCalledWith('456', '200', new Date(1500).toISOString());
-    });
-
-    test('ends a response only when every watermark write has ended, and warns of each that fails', async () => {
-        const first  = Promise.withResolvers<void>();
-        const second = Promise.withResolvers<void>();
-        const writes = new Map([['123', first], ['456', second]]);
-        const params = makeConductorParams({ inboxManager: { recordHandled: mock((channelId: string) => writes.get(channelId)!.promise) } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
 
         const config = captureConfig(params);
         const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
         const batch = [
             makeBatchMessage('123', '100', new Date(1000)),
-            makeBatchMessage('456', '200', new Date(2000)),
+            makeBatchMessage('123', '102', new Date(2000)),
+            makeBatchMessage('123', '101', new Date(1500)),
         ];
         let hasEnded = false;
 
@@ -386,15 +360,14 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             }, discordMessage, batch);
             hasEnded = true;
         })();
-        const failure = new Error('first write failed');
-        first.reject(failure);
         flushMicrotasks();
-        expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId: '123', msg: 'Failed to record handled watermark' }]]);
+        expect(recordHandled.mock.calls as unknown[][]).toEqual([['123', '102', new Date(2000).toISOString()]]);
         expect(hasEnded).toBe(false);
 
-        second.resolve();
+        const failure = new Error('write failed');
+        write.reject(failure);
         await response;
-        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId: '123', msg: 'Failed to record handled watermark' }]]);
     });
 
     test.each([

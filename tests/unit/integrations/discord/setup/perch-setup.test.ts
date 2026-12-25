@@ -6,6 +6,7 @@
  * `perch-time` channel.
  */
 import { afterEach, describe, expect, it, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import * as agentModule from '@/agent';
 import { type SendOutcome, type PerchConfig, type TurnResult  } from '@/agent';
@@ -214,7 +215,8 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('delivers a settled \'perch\'-kind turn\'s response to the well-known perch-time channel via conductor.deliver', async () => {
             const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+            const sent = Promise.withResolvers<SendOutcome>();
+            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockReturnValue(sent.promise);
             const innerSubmit = mock(async () => makeTurnResult({ envelopeId: 'env-perch-1', response: 'Perch summary text' }));
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
@@ -229,8 +231,16 @@ describe('setupPerchDriverAndScheduler', () => {
                 ...deps,
             });
 
-            const wrapped = getConductor();
-            await wrapped?.submit({ id: 'env-perch-1', kind: 'perch' }, { priority: 'normal' });
+            let hasEnded = false;
+            const turn = (async () => {
+                await getConductor()!.submit({ id: 'env-perch-1', kind: 'perch' }, { priority: 'normal' });
+                hasEnded = true;
+            })();
+            flushMicrotasks();
+            // The slot ends only after its delivery.
+            expect(hasEnded).toBe(false);
+            sent.resolve({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] });
+            await turn;
 
             expect(innerDeliver).toHaveBeenCalledTimes(1);
             expect(deliveredTarget).toEqual({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] });
