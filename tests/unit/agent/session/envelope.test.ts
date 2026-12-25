@@ -481,6 +481,16 @@ describe('buildCatchupEnvelope', () => {
         expect(without.text).not.toContain('## Events while you were away');
     });
 
+    test('names the channels that could not be searched before the events, without waking', () => {
+        const envelope = buildCatchupEnvelope({ channelCount: 0, now, timezone, timeHeader, unsearched: ['garden (3)', '@craig (1)'], eventsDelta: ['an event'] });
+
+        expect(envelope.text.split('\n\n').slice(2)).toEqual([
+            '## Channels that could not be searched\nMessages can be waiting there that you were not told of. The next start searches again.\ngarden (3)\n@craig (1)',
+            '## Events while you were away\nan event',
+        ]);
+        expect(envelope.mode).toBe('append');
+    });
+
     test('renders "## Background tasks lost at restart" only when lostTasks is non-empty', () => {
         const withLost = buildCatchupEnvelope({ unreadCount: 0, channelCount: 0, now, timezone, timeHeader, lostTasks: ['lost-task-1'] });
         expect(withLost.text).toContain('## Background tasks lost at restart\nlost-task-1');

@@ -157,6 +157,9 @@ export class InboxManager {
      */
     private readonly searched = new Set<ChannelId>();
 
+    /** The channels in which the last {@link loadUnread}, or a replay since then, could not search. */
+    private readonly unsearched = new Set<ChannelId>();
+
     /** The channels in which Izzy knows what was missed before the start, or before the last new connection. */
     private readonly caughtUp = new Set<ChannelId>();
 
@@ -306,6 +309,7 @@ export class InboxManager {
      * ```
      */
     async loadUnread(): Promise<number> {
+        this.unsearched.clear();
         const channels = this.channelRegistry.getChannelsToSearch();
         const startMs = Date.now();
 
@@ -385,6 +389,7 @@ export class InboxManager {
             totalLoaded += this.addUnread(outcome.channelId, outcome.messages);
             if(outcome.status !== 'success') {
                 this.searched.delete(outcome.channelId);
+                this.unsearched.add(outcome.channelId);
             }
         }
         const successCount = outcomes.filter(outcome => outcome.status === 'success').length;
@@ -682,6 +687,11 @@ export class InboxManager {
         return [...this.unreadMessages.values()].flat().filter(message => !message.isRead);
     }
 
+    /** The name and ID of each channel in which the last {@link loadUnread}, or a replay since then, could not search. */
+    listUnsearched(): string[] {
+        return [...this.unsearched].map(channelId => `${this.channelRegistry.channelName(channelId) ?? 'Unknown'} (${channelId})`);
+    }
+
     /** Whether there is unread mail of which Izzy does not know yet: see {@link recordUnreadReported}. */
     get hasUnreported(): boolean {
         return this.listUnread().some(message => !this.reported.has(message));
@@ -767,10 +777,9 @@ export class InboxManager {
      * whose last-seen message is not newer than its watermark has nothing unhandled, and one whose
      * last-seen message is older than `maxCatchUpAgeDays` (the limit of `loadUnread`) is too old;
      * both are skipped without querying Discord. No replay goes back further than that limit,
-     * so an older unanswered message is not replayed. A channel that Discord no longer gives
-     * access to (deleted, for example), or whose search does not end within 15 seconds, is logged
-     * and skipped, so that it cannot keep the others from being replayed; the next start tries it
-     * again. Any other search failure ends the replay.
+     * so an older unanswered message is not replayed. A channel whose search fails, or does not end
+     * within 15 seconds, is logged and skipped, so that it cannot keep the others from being
+     * replayed; {@link listUnsearched} then names it, and the next start tries it again.
      *
      * @returns Unread messages for every unhandled channel, channel-major (grouped per channel,
      * each channel's messages in ascending snowflake/id order)
@@ -789,15 +798,16 @@ export class InboxManager {
         const replayed: UnreadMessage[] = [];
         for(const { checkpoint, stretches } of eligible) {
             try {
-                // eslint-disable-next-line no-await-in-loop -- rate-limited Discord replay search; stop before later channels on failure
+                // eslint-disable-next-line no-await-in-loop -- rate-limited Discord replay search
                 replayed.push(...await withinSearchLimit(checkpoint.channelId, this.findUnhandled(checkpoint, stretches)));
             } catch (error) {
+                this.unsearched.add(checkpoint.channelId);
                 if(error instanceof ChannelNotAccessibleError) {
                     logger.warn({ channelId: checkpoint.channelId, msg: 'Cannot replay unanswered messages: Discord channel is not accessible' });
                 } else if(error instanceof SearchLimitError) {
                     logger.warn({ channelId: checkpoint.channelId, msg: `Cannot replay unanswered messages: ${error.message}` });
                 } else {
-                    throw error;
+                    logger.warn({ channelId: checkpoint.channelId, error, msg: 'Cannot replay unanswered messages: the search failed' });
                 }
             }
         }

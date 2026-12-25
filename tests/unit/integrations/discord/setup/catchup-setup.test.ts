@@ -37,6 +37,7 @@ function makeFakeInboxManager(overrides: Record<string, unknown> = {}) {
         replayUnhandled:      mock(async () => []),
         getUnreadOverview:    mock(() => ({ totalUnread: 0, channels: [] })),
         listUnread:           mock(() => []),
+        listUnsearched:       mock(() => []),
         recordReplayed:       mock(async () => undefined),
         recordUnreadReported: mock(async () => undefined),
         markReplayed:         mock((_channelId: string, _messageIds: ReadonlySet<string>) => undefined),
@@ -958,6 +959,48 @@ describe('runConductorInboxInit', () => {
             expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({
                 kind: 'catchup', mode: 'query', text: expect.stringContaining('Summarize last week') as unknown,
             }), { priority: 'normal' });
+        });
+
+        test('unsearched channels only: names them, as they are after the replay, without a turn', async () => {
+            const conductor = makeFakeConductor();
+            const unsearched: string[] = [];
+            const inboxManager = makeFakeInboxManager({
+                listUnsearched:  mock(() => [...unsearched]),
+                replayUnhandled: mock(async () => {
+                    unsearched.push('garden (3)');
+                    return [];
+                }),
+            });
+
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
+
+            expect(conductor.submit).not.toHaveBeenCalled();
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
+            const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ text: string }];
+            expect(envelope.text.split('\n\n## ').slice(2)).toEqual([
+                'Channels that could not be searched\nMessages can be waiting there that you were not told of. The next start searches again.\ngarden (3)',
+            ]);
+        });
+
+        test('a replay that fails as a whole is logged, and the lost tasks are reported all the same', async () => {
+            const err = new Error('disk I/O error');
+            const conductor = makeFakeConductor();
+            const ingressGate = makeFakeIngressGate();
+            const errorSpy = spyOn(loggerModule.logger, 'error');
+            errorSpy.mockClear();
+            spies.push(errorSpy, spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+
+            await runConductorInboxInit(conductorParams({
+                conductor:    conductor as never,
+                ingressGate:  ingressGate as never,
+                inboxManager: makeFakeInboxManager({ replayUnhandled: mock(() => Promise.reject(err)) }) as never,
+                lostTasks:    ['Summarize last week'],
+            }));
+
+            expect(errorSpy.mock.calls).toEqual([[{ err, msg: 'Cannot replay unanswered messages at the start: the next start has to find them' }]]);
+            expect(ingressGate.open.mock.calls as unknown[]).toEqual([[new Set()]]);
+            expect(conductor.submit).toHaveBeenCalledTimes(1);
+            expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'catchup', text: expect.stringContaining('Summarize last week') as unknown }), { priority: 'normal' });
         });
 
         test('commits a queued reply and reports it even when there is no other boot news', async () => {
