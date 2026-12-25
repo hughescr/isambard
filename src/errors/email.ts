@@ -6,7 +6,6 @@
  */
 
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 
 // ============================================================================
 // Base Email Error
@@ -15,12 +14,7 @@ import { ErrorCode } from './codes';
 /**
  * Base error class for all email integration errors.
  */
-export class EmailError extends IsambardError {
-    constructor(message: string, code: ErrorCode = ErrorCode.EMAIL_ERROR, context?: Record<string, unknown>) {
-        super(message, code, context);
-        this.name = 'EmailError';
-    }
-}
+export class EmailError extends IsambardError {}
 
 // ============================================================================
 // Email Processing Errors
@@ -29,34 +23,19 @@ export class EmailError extends IsambardError {
 /**
  * Error thrown when email classification fails.
  */
-export class ClassifierError extends EmailError {
-    constructor(message: string, context?: Record<string, unknown>) {
-        super(message, ErrorCode.CLASSIFIER_ERROR, context);
-        this.name = 'ClassifierError';
-    }
-}
+export class ClassifierError extends EmailError {}
 
 /**
  * Error thrown when email processing fails.
  */
-export class EmailProcessingError extends EmailError {
-    constructor(message: string, context?: Record<string, unknown>) {
-        super(message, ErrorCode.EMAIL_PROCESSING_ERROR, context);
-        this.name = 'EmailProcessingError';
-    }
-}
+export class EmailProcessingError extends EmailError {}
 
 /**
  * Thrown before an approved draft is submitted when the draft no longer matches what the admin
  * approved (its Message-ID, Date or approval marker, it was rejected, or an amend replaced it): it is not sent,
  * and the approved send fails for good rather than being retried.
  */
-export class ApprovedDraftChangedError extends EmailError {
-    constructor(message: string) {
-        super(message, ErrorCode.APPROVED_DRAFT_CHANGED);
-        this.name = 'ApprovedDraftChangedError';
-    }
-}
+export class ApprovedDraftChangedError extends EmailError {}
 
 /**
  * Error thrown when the draft-preview setup (the Tailscale CLI, its status and serve config)
@@ -64,8 +43,7 @@ export class ApprovedDraftChangedError extends EmailError {
  */
 export class EmailPreviewError extends EmailError {
     constructor(message: string, cause?: unknown) {
-        super(message, ErrorCode.EMAIL_PREVIEW_ERROR);
-        this.name = 'EmailPreviewError';
+        super(message);
         if(cause !== undefined) {
             this.cause = cause;
         }
@@ -103,18 +81,13 @@ export interface WildDuckErrorContext {
 export class WildDuckError extends EmailError {
     declare public readonly context?: WildDuckErrorContext;
 
-    constructor(message: string, code: ErrorCode = ErrorCode.WILDDUCK_ERROR, context?: WildDuckErrorContext) {
-        super(message, code, context);
-        this.name = 'WildDuckError';
+    // eslint-disable-next-line no-useless-constructor -- It gives the context a type, which the parent class leaves open.
+    constructor(message: string, context?: WildDuckErrorContext, options?: ErrorOptions) {
+        super(message, context, options);
     }
 }
 
 /**
  * Error thrown when WildDuck authentication fails.
  */
-export class WildDuckAuthError extends WildDuckError {
-    constructor(message: string, context?: WildDuckErrorContext) {
-        super(message, ErrorCode.WILDDUCK_AUTH_ERROR, context);
-        this.name = 'WildDuckAuthError';
-    }
-}
+export class WildDuckAuthError extends WildDuckError {}

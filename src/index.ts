@@ -7,7 +7,7 @@ import env from 'env-var';
 import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthNotifier, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, logOnlyOwnErrorTexts, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
-import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError, readerText } from '@/errors';
+import { ChannelNotAccessibleError, EmailError, IdentityUnreadableError, InvariantViolationError, readerText, ShutdownError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
@@ -101,11 +101,11 @@ async function runShutdownSteps(steps: readonly ShutdownStep[]): Promise<void> {
 }
 
 function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: unknown }[]): void {
-    const fatalFailures: { name: string, error: Error }[] = [];
+    const fatalFailures: ShutdownError[] = [];
     for(const { step, error } of failures) {
         switch(step.onFailure) {
             case 'propagate': {
-                fatalFailures.push({ name: step.name, error: error instanceof Error ? error : new Error(String(error)) });
+                fatalFailures.push(new ShutdownError(`${step.name} shutdown failed`, undefined, { cause: error }));
                 break;
             }
             case 'log-and-continue': {
@@ -123,12 +123,10 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
         return;
     }
     if(fatalFailures.length === 1) {
-        throw first.error;
+        // A single error is passed on as it is; a thrown value that is no error stays the cause.
+        throw first.cause instanceof Error ? first.cause : first;
     }
-    throw new AggregateError(
-        fatalFailures.map(({ name, error }) => new Error(`${name} shutdown failed`, { cause: error })),
-        'Application shutdown failed'
-    );
+    throw new ShutdownError('Application shutdown failed', { failures: fatalFailures });
 }
 
 /** The stop of the whole application, for a session that is lost for good (#282). */
@@ -363,7 +361,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let stopEmailPreview: ShutdownStep['run'] | undefined;
     function trackEmailInit(client: WildDuckClient): Promise<void> {
         if(emailStopping) {
-            return Promise.reject(new Error('Email integration is stopping'));
+            return Promise.reject(new EmailError('Email integration is stopping'));
         }
         const attempt = client.init();
         emailInitInFlight = attempt;

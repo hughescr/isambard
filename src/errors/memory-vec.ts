@@ -4,7 +4,6 @@
  * All errors extend MemoryVecError which extends IsambardError.
  */
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 
 /** @see ModelSlug in src/storage/memory-vec/types.ts */
 type ModelSlug = '0.6b' | '4b';
@@ -15,16 +14,7 @@ type ModelQuant = 'Q8_0' | 'Q4_K_M';
 /**
  * Base error class for all memory-vec errors.
  */
-export class MemoryVecError extends IsambardError {
-    constructor(
-        message: string,
-        code: ErrorCode = ErrorCode.MEMORY_VEC_ERROR,
-        context?: Record<string, unknown>
-    ) {
-        super(message, code, context);
-        this.name = 'MemoryVecError';
-    }
-}
+export class MemoryVecError extends IsambardError {}
 
 /**
  * Error thrown when the GGUF model file is not found on disk.
@@ -37,10 +27,8 @@ export class ModelFileNotFoundError extends MemoryVecError {
         super(
             `Model file not found: ${modelPath}\n`
             + `Run \`tools/generate-embedding-gguf.sh ${slug} ${quant}\` to generate it.`,
-            ErrorCode.MODEL_FILE_NOT_FOUND,
             { modelPath, slug, quant }
         );
-        this.name = 'ModelFileNotFoundError';
     }
 }
 
@@ -84,7 +72,6 @@ export class IncompatibleLlamaCppError extends MemoryVecError {
           + 'Otherwise upgrade node-llama-cpp.';
         super(
             message,
-            ErrorCode.INCOMPATIBLE_LLAMA_CPP,
             {
                 repo:           loaded.repo,
                 release:        loaded.release,
@@ -93,7 +80,6 @@ export class IncompatibleLlamaCppError extends MemoryVecError {
                 minimumRelease: required.minimumRelease,
             }
         );
-        this.name = 'IncompatibleLlamaCppError';
     }
 }
 
@@ -102,10 +88,6 @@ export class IncompatibleLlamaCppError extends MemoryVecError {
  */
 export class EmbedderClosedError extends MemoryVecError {
     constructor() {
-        super(
-            'Embedder has been closed. Create a new Embedder with loadEmbedder().',
-            ErrorCode.EMBEDDER_CLOSED
-        );
-        this.name = 'EmbedderClosedError';
+        super('Embedder has been closed. Create a new Embedder with loadEmbedder().');
     }
 }

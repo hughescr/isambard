@@ -2,6 +2,7 @@ import { logger } from '@hughescr/logger';
 import type { ChannelRegistryManager } from './channel-registry';
 import { DM_SCOPE, isDmScope, type ChannelId } from './types';
 import type { HistoryEntry, HistoryFetchFailure, HistoryFetchParams, HistoryFetchResult, MCPMessageSearchService, PlatformHistoryProvider } from '@/agent';
+import { DiscordError } from '@/errors';
 import { normalizeIdentifierValue } from '@/storage';
 
 /** The part of the channel registry that the history reads; neither method creates a channel. */
@@ -125,7 +126,7 @@ async function searchDM(
     const botUserId = getBotUserId();
     if(dmChannel.recipientId === undefined || botUserId === undefined) {
         logger.warn({ channelId: dmChannel.channelId }, 'DiscordHistoryProvider: DM participant ID is unavailable');
-        return [lookupFailure(DM_SOURCE, new Error('Discord DM participant ID is unavailable'))];
+        return [lookupFailure(DM_SOURCE, new DiscordError('Discord DM participant ID is unavailable'))];
     }
     return [await search(dmChannel.channelId, DM_SOURCE, { author: { ids: [dmChannel.recipientId, botUserId] }, skipEmpty: true })];
 }

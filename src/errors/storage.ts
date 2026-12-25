@@ -6,7 +6,6 @@
  */
 
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 import { caughtForLog } from './error-log';
 import { readerString, withReaderText } from './reader-text';
 
@@ -17,16 +16,7 @@ import { readerString, withReaderText } from './reader-text';
 /**
  * Base error class for all storage-related errors.
  */
-export class StorageError extends IsambardError {
-    constructor(
-        message: string,
-        code: ErrorCode = ErrorCode.STORAGE_ERROR,
-        context?: Record<string, unknown>
-    ) {
-        super(message, code, context);
-        this.name = 'StorageError';
-    }
-}
+export class StorageError extends IsambardError {}
 
 /**
  * Error thrown when an item is not found in storage.
@@ -35,8 +25,7 @@ export class ItemNotFoundError extends StorageError {
     declare public readonly context: { itemId: string };
 
     constructor(itemId: string) {
-        super(`Item not found: ${itemId}`, ErrorCode.ITEM_NOT_FOUND, { itemId });
-        this.name = 'ItemNotFoundError';
+        super(`Item not found: ${itemId}`, { itemId });
     }
 }
 
@@ -47,8 +36,7 @@ export class ValidationError extends StorageError {
     declare public readonly context: { issues: unknown[] };
 
     constructor(issues: unknown[]) {
-        super(`Validation failed: ${JSON.stringify(issues)}`, ErrorCode.VALIDATION_ERROR, { issues });
-        this.name = 'ValidationError';
+        super(`Validation failed: ${JSON.stringify(issues)}`, { issues });
     }
 }
 
@@ -78,8 +66,7 @@ export class DatabaseOpenRefusedError extends StorageError {
 
     constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown, report = cause === undefined ? undefined : readerString(cause)) {
         const messageWith = (details: string): string => `Refusing to open the database ${path} (${reason}): ${details}.${DATABASE_OPEN_GUIDANCE[reason]}`;
-        super(messageWith(detail), ErrorCode.DATABASE_OPEN_REFUSED, { path, reason, detail });
-        this.name = 'DatabaseOpenRefusedError';
+        super(messageWith(detail), { path, reason, detail });
         if(cause !== undefined) {
             this.cause = cause;
         }
@@ -99,11 +86,9 @@ export class TransactionRollbackFailedError extends StorageError {
     constructor(error: unknown, rollbackError: unknown) {
         super(
             'A write transaction failed and rolling it back failed too; the cause is the transaction failure',
-            ErrorCode.TRANSACTION_ROLLBACK_FAILED,
-            { rollbackError: caughtForLog(rollbackError) }
+            { rollbackError: caughtForLog(rollbackError) },
+            { cause: error }
         );
-        this.name = 'TransactionRollbackFailedError';
-        this.cause = error;
         withReaderText(this, `A write transaction failed (${String(error)}) and rolling it back failed too (${String(rollbackError)}); the cause is the transaction failure`);
     }
 }
@@ -124,9 +109,7 @@ function failureNameAndCode(failure: unknown): string {
  */
 export class IdentityUnreadableError extends StorageError {
     constructor(cause: unknown) {
-        super(`Izzy's identity could not be read in two attempts, so no session can open with it: ${failureNameAndCode(cause)}`);
-        this.name = 'IdentityUnreadableError';
-        this.cause = cause;
+        super(`Izzy's identity could not be read in two attempts, so no session can open with it: ${failureNameAndCode(cause)}`, undefined, { cause });
     }
 }
 
@@ -139,12 +122,7 @@ export class ColumnDecryptionError extends StorageError {
     declare public readonly context: { table: string, column: string, row: readonly string[] };
 
     constructor({ table, column, row }: { readonly table: string, readonly column: string, readonly row: readonly string[] }) {
-        super(
-            `The value stored in ${table}.${column} cannot be decrypted with the configured key`,
-            ErrorCode.COLUMN_DECRYPTION_FAILED,
-            { table, column, row }
-        );
-        this.name = 'ColumnDecryptionError';
+        super(`The value stored in ${table}.${column} cannot be decrypted with the configured key`, { table, column, row });
     }
 }
 
@@ -153,19 +131,13 @@ export class ColumnDecryptionError extends StorageError {
 // ============================================================================
 
 /**
- * Base error class for all contact-related errors.
- */
-// REMOVED: ContactError intermediate base class — ContactNotFoundError and ContactLastIdentifierError now extend StorageError directly
-
-/**
  * Error thrown when a contact is not found.
  */
 export class ContactNotFoundError extends StorageError {
     declare public readonly context: { personId: string };
 
     constructor(personId: string) {
-        super(`Contact not found: ${personId}`, ErrorCode.CONTACT_NOT_FOUND, { personId });
-        this.name = 'ContactNotFoundError';
+        super(`Contact not found: ${personId}`, { personId });
     }
 }
 
@@ -176,12 +148,7 @@ export class ContactLastIdentifierError extends StorageError {
     declare public readonly context: { personId: string };
 
     constructor(personId: string) {
-        super(
-            `Cannot remove last identifier from contact: ${personId}`,
-            ErrorCode.CONTACT_LAST_IDENTIFIER,
-            { personId }
-        );
-        this.name = 'ContactLastIdentifierError';
+        super(`Cannot remove last identifier from contact: ${personId}`, { personId });
     }
 }
 
@@ -193,11 +160,6 @@ export class ContactNoIdentifiersError extends StorageError {
     declare public readonly context: { personId: string };
 
     constructor(personId: string) {
-        super(
-            `Contact "${personId}" must have at least one identifier`,
-            ErrorCode.CONTACT_NO_IDENTIFIERS,
-            { personId }
-        );
-        this.name = 'ContactNoIdentifiersError';
+        super(`Contact "${personId}" must have at least one identifier`, { personId });
     }
 }

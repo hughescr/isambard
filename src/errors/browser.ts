@@ -6,7 +6,6 @@
  */
 
 import { IsambardError } from './base';
-import { ErrorCode } from './codes';
 import { withReaderText } from './reader-text';
 
 // ============================================================================
@@ -16,12 +15,7 @@ import { withReaderText } from './reader-text';
 /**
  * Base error class for all browser automation errors.
  */
-export class BrowserError extends IsambardError {
-    constructor(message: string, code: ErrorCode = ErrorCode.BROWSER_ERROR, context?: Record<string, unknown>) {
-        super(message, code, context);
-        this.name = 'BrowserError';
-    }
-}
+export class BrowserError extends IsambardError {}
 
 // ============================================================================
 // Navigate Errors
@@ -37,12 +31,7 @@ export class BrowserNavigateTimeoutError extends BrowserError {
     /** The whole URL is only in the text for the reader: its path and query can be private, so the log must not hold them. */
     constructor(url: string, attempts: number) {
         const outcome = `timed out after ${attempts} attempts; view closed, next call will lazy-reinit`;
-        super(
-            `navigate() ${outcome}`,
-            ErrorCode.BROWSER_NAVIGATE_TIMEOUT,
-            { host: URL.parse(url)?.host, attempts }
-        );
-        this.name = 'BrowserNavigateTimeoutError';
+        super(`navigate() ${outcome}`, { host: URL.parse(url)?.host, attempts });
         withReaderText(this, `navigate(${url}) ${outcome}`);
     }
 }

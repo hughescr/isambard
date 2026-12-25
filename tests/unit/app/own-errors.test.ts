@@ -34,7 +34,7 @@ describe('logOnlyOwnErrorTexts', () => {
 
 describe('what the log prints', () => {
     test.each([
-        ['an error of the application', new DiscordError('Own words'), { name: 'DiscordError', code: 'DISCORD_ERROR', message: 'Own words' }],
+        ['an error of the application', new DiscordError('Own words'), { name: 'DiscordError', message: 'Own words' }],
         ['a time limit', new DeadlineExceededError('open() timed out'), { name: 'DeadlineExceededError', message: 'open() timed out' }],
         ['a send after the stop', new DirectSendsStoppedError(), { name: 'DirectSendsStoppedError', message: expect.stringMatching(/./u) }],
     ])('%s in full', (_name, error, printed) => {

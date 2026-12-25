@@ -205,7 +205,7 @@ function isDeleted(data: Record<string, unknown>): boolean {
 function totalResultsOf(response: ZoteroResponse<unknown[]>, path: string): number {
     // Stryker disable next-line LlmLogical: totalResults is number | undefined and only ever comes from intHeader, which yields undefined or a non-negative number (possibly positive infinity), never null and never negative, so an added `|| totalResults < 0` test is never true. The other comparison proposals on this line are not covered.
     if(response.totalResults === undefined) {
-        throw new ZoteroError(`Zotero did not report Total-Results for ${path}`, undefined, { path });
+        throw new ZoteroError(`Zotero did not report Total-Results for ${path}`, { path });
     }
     return response.totalResults;
 }
@@ -363,11 +363,7 @@ export class ZoteroClient {
             {},
             zoteroItemListSchema,
             MAX_CHILD_PAGES,
-            total => new ZoteroError(
-                `${parentKey} has ${total} children, more than the ${MAX_CHILD_PAGES * PAGE_SIZE} this client reads; nothing was returned`,
-                undefined,
-                { parentKey, totalResults: total }
-            )
+            total => new ZoteroError(`${parentKey} has ${total} children, more than the ${MAX_CHILD_PAGES * PAGE_SIZE} this client reads; nothing was returned`, { parentKey, totalResults: total })
         ))));
         // Stryker disable next-line LlmMethod: lists has one entry per element of unique (it is Promise.all over unique.map), so i is always a valid non-negative index and lists.at(i) returns lists[i]. The other LlmMethod mutant of this line that compiles is observable and is pinned by client.test.ts "getChildren pages a PDF with 130 annotations over two requests".
         return new Map(unique.map((key, i) => [key, lists[i]!]));
@@ -380,7 +376,7 @@ export class ZoteroClient {
             options.includeTrashed ? { includeTrashed: 1 } : {},
             zoteroCollectionListSchema,
             MAX_COLLECTION_PAGES,
-            total => new ZoteroError(`the group has ${total} collections, more than the ${MAX_COLLECTION_PAGES * PAGE_SIZE} this client reads`, undefined, { totalResults: total })
+            total => new ZoteroError(`the group has ${total} collections, more than the ${MAX_COLLECTION_PAGES * PAGE_SIZE} this client reads`, { totalResults: total })
         );
     }
 
@@ -604,7 +600,7 @@ export class ZoteroClient {
             const response = await this.#get(path, { [param]: keyChunk.join(','), includeTrashed: 1, limit: KEYED_CHUNK }, schema);
             const total = totalResultsOf(response, path);
             if(total > response.body.length) {
-                throw new ZoteroError(`incomplete keyed read from ${path}: Zotero reported ${total} results but returned ${response.body.length}`, undefined, { path });
+                throw new ZoteroError(`incomplete keyed read from ${path}: Zotero reported ${total} results but returned ${response.body.length}`, { path });
             }
             return response.body;
         })));
@@ -633,7 +629,7 @@ export class ZoteroClient {
                 return collected;
             }
             if(response.body.length === 0) {
-                throw new ZoteroError(`incomplete paged read from ${path}: got ${collected.length} of ${total}`, undefined, { path });
+                throw new ZoteroError(`incomplete paged read from ${path}: got ${collected.length} of ${total}`, { path });
             }
         }
     }
@@ -648,11 +644,11 @@ export class ZoteroClient {
         const first = await page(0);
         const libraryVersion = first.libraryVersion;
         if(libraryVersion === undefined) {
-            throw new ZoteroError(`Zotero did not report a library version for ${path}`, undefined, { path });
+            throw new ZoteroError(`Zotero did not report a library version for ${path}`, { path });
         }
         const total = totalResultsOf(first, path);
         if(total > MAX_SCAN_PAGES * PAGE_SIZE) {
-            throw new ZoteroError(`the library has ${total} top-level items, more than the ${MAX_SCAN_PAGES * PAGE_SIZE} a duplicate check reads`, undefined, { totalResults: total });
+            throw new ZoteroError(`the library has ${total} top-level items, more than the ${MAX_SCAN_PAGES * PAGE_SIZE} a duplicate check reads`, { totalResults: total });
         }
         const limit = pLimit(this.#readConcurrency);
         const starts: number[] = [];
@@ -670,7 +666,7 @@ export class ZoteroClient {
         const items = [first, ...rest].flatMap(response => response.body);
         const distinctCount = new Set(items.map(item => item.key)).size;
         if(distinctCount !== total) {
-            throw new ZoteroError(`incomplete duplicate check scan: got ${distinctCount} distinct top-level items, expected ${total}`, undefined, { path });
+            throw new ZoteroError(`incomplete duplicate check scan: got ${distinctCount} distinct top-level items, expected ${total}`, { path });
         }
         return { items, libraryVersion };
     }
@@ -720,7 +716,7 @@ export class ZoteroClient {
         const seen = new Set<string>();
         for(const edit of edits) {
             if(seen.has(edit.key)) {
-                throw new ZoteroError(`${edit.key} appears more than once in one batch; combine the edits`, undefined, { key: edit.key });
+                throw new ZoteroError(`${edit.key} appears more than once in one batch; combine the edits`, { key: edit.key });
             }
             seen.add(edit.key);
         }

@@ -1403,9 +1403,9 @@ describe('BlueskyClient', () => {
         });
 
         test.each([
-            [401, { name: 'BskyAuthError', code: 'BSKY_AUTH_ERROR' }],
-            [429, { name: 'BskyRateLimitError', code: 'BSKY_RATE_LIMIT_ERROR' }],
-            [500, { name: 'BskyError', code: 'BSKY_ERROR', context: { status: 500 } }],
+            [401, { name: 'BskyAuthError' }],
+            [429, { name: 'BskyRateLimitError' }],
+            [500, { name: 'BskyError', context: { status: 500 } }],
         ])('the log prints no text of a %i answer, neither its message nor its code', async (status, printed) => {
             mockLogin.mockRejectedValueOnce(makeXRPCError(status, 'Invalid login for alice', 'Dear Alice'));
 

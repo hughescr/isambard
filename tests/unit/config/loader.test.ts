@@ -200,9 +200,9 @@ describe('loadConfig', () => {
             return expect.unreachable('loadConfig should have thrown');
         }
 
-        /** Everything the error exposes: its text, its stack, its serialisation, its code, its name and its whole structure. */
+        /** Everything the error exposes: its text, its stack, its serialisation, its name and its whole structure. */
         function everythingExposedBy(error: ConfigValidationError): string[] {
-            return [error.message, String(error.stack), JSON.stringify(error), JSON.stringify(error.context), error.code, error.name, inspect(error, { depth: null, showHidden: true })];
+            return [error.message, String(error.stack), JSON.stringify(error), JSON.stringify(error.context), error.name, inspect(error, { depth: null, showHidden: true })];
         }
 
         /** The secrets that are set in `source`, as markers. */

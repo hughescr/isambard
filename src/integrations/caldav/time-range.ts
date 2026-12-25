@@ -14,12 +14,13 @@
 
 import { DateTime } from 'luxon';
 import type { CalendarTimeRange, LocalDateTime } from './types';
+import { CaldavError, withReaderText } from '@/errors';
 
 /** A floating wall-clock time as an instant in `displayZone`, under the module's DST policy. */
 export function resolveFloating(value: LocalDateTime, displayZone: string): DateTime {
     const resolved = DateTime.fromISO(value, { zone: displayZone });
     if(!resolved.isValid) {
-        throw new RangeError(`Invalid calendar display zone: ${displayZone}`);
+        throw withReaderText(new CaldavError('Invalid calendar display zone'), `Invalid calendar display zone: ${displayZone}`);
     }
     // Luxon lists an ambiguous (repeated) wall time's instants earliest first; any other time has one.
     return resolved.getPossibleOffsets()[0]!;

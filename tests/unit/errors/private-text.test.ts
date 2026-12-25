@@ -106,7 +106,6 @@ const urlFetch = (options: Partial<UrlFetchOptions>) => () => fetchUnderHostPoli
 
 const urlFetchError = (outcome: string, reason: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({
     name:    'ZoteroUrlFetchError',
-    code:    'ZOTERO_URL_FETCH_ERROR',
     message: `Fetching a URL ${outcome}: ${reason}`,
     context: { host: 'files.example.com', reason },
     ...more,
@@ -125,26 +124,26 @@ const cases: PrivateTextCase[] = [
     {
         name:    'a failed read of Discord messages',
         run:     () => createMessageFetcher({ channels: { fetch: async () => { throw foreign(); } } } as unknown as Client).fetchMessages({ channelId: createChannelId('123') }),
-        printed: { name: 'MessageFetchError', code: 'MESSAGE_FETCH_ERROR', message: 'Failed to fetch messages from channel 123', context: { channelId: '123' }, cause: FOREIGN_CAUSE },
+        printed: { name: 'MessageFetchError', message: 'Failed to fetch messages from channel 123', context: { channelId: '123' }, cause: FOREIGN_CAUSE },
         reader:  `Failed to fetch messages from channel 123: ${SECRET}`,
     },
     {
         name: 'a calendar server that cannot be reached',
         run:  () => new CalDAVClient({ dependencies: { createDAVClient: async () => { throw foreign(); } } })
             .discoverCalendars('https://alice:pass@calendar.example.com/alice/', 'u', 'p'),
-        printed: { name: 'CaldavAuthError', code: 'CALDAV_AUTH_ERROR', message: 'Failed to connect to CalDAV server', cause: FOREIGN_CAUSE },
+        printed: { name: 'CaldavAuthError', message: 'Failed to connect to CalDAV server', cause: FOREIGN_CAUSE },
         reader:  'Failed to connect to CalDAV server: https://alice:pass@calendar.example.com/alice/',
     },
     {
         name:    'a calendar server named ambiguously',
         run:     () => resolveServer([server('one'), server('two')], SECRET),
-        printed: { name: 'AmbiguousCalendarMatchError', code: 'CALDAV_AMBIGUOUS_MATCH', message: 'The given name matches 2 servers. Please use the exact ID.', context: { entityType: 'server', matchCount: 2 } },
+        printed: { name: 'AmbiguousCalendarMatchError', message: 'The given name matches 2 servers. Please use the exact ID.', context: { entityType: 'server', matchCount: 2 } },
         reader:  `Multiple servers match "${SECRET}": "${SECRET}" (one), "${SECRET}" (two). Please use the exact ID.`,
     },
     {
         name:    'a calendar named ambiguously',
         run:     () => resolveCalendar(server('one'), SECRET),
-        printed: { name: 'AmbiguousCalendarMatchError', code: 'CALDAV_AMBIGUOUS_MATCH', message: 'The given name matches 2 calendars. Please use the exact ID.', context: { entityType: 'calendar', matchCount: 2 } },
+        printed: { name: 'AmbiguousCalendarMatchError', message: 'The given name matches 2 calendars. Please use the exact ID.', context: { entityType: 'calendar', matchCount: 2 } },
         reader:  `Multiple calendars match "${SECRET}": "${SECRET}" (/${SECRET}/1), "${SECRET}" (/2). Please use the exact ID.`,
     },
     {
@@ -152,7 +151,6 @@ const cases: PrivateTextCase[] = [
         run:     () => configureConnection(failingDatabase, '/db'),
         printed: {
             name:    'DatabaseOpenRefusedError',
-            code:    'DATABASE_OPEN_REFUSED',
             message: 'Refusing to open the database /db (wal-unavailable): setting journal_mode = WAL failed. See "When Izzy refuses to start" in docs/storage-operations.md.',
             context: { path: '/db', reason: 'wal-unavailable', detail: 'setting journal_mode = WAL failed' },
             cause:   FOREIGN_CAUSE,
@@ -164,7 +162,6 @@ const cases: PrivateTextCase[] = [
         run:     () => verifyDatabase(failingDatabase, '/db'),
         printed: {
             name:    'DatabaseOpenRefusedError',
-            code:    'DATABASE_OPEN_REFUSED',
             message: 'Refusing to open the database /db (quick-check-failed): PRAGMA quick_check failed. See "When Izzy refuses to start" in docs/storage-operations.md.',
             context: { path: '/db', reason: 'quick-check-failed', detail: 'PRAGMA quick_check failed' },
             cause:   FOREIGN_CAUSE,
@@ -176,7 +173,6 @@ const cases: PrivateTextCase[] = [
         run:     () => verifyDatabase({ query: () => ({ all: () => [{ quick_check: SECRET }] }) } as unknown as Database, '/db'),
         printed: {
             name:    'DatabaseOpenRefusedError',
-            code:    'DATABASE_OPEN_REFUSED',
             message: 'Refusing to open the database /db (quick-check-failed): PRAGMA quick_check reported damage. See "When Izzy refuses to start" in docs/storage-operations.md.',
             context: { path: '/db', reason: 'quick-check-failed', detail: 'PRAGMA quick_check reported damage' },
         },
@@ -187,7 +183,6 @@ const cases: PrivateTextCase[] = [
         run:     () => { throw new TransactionRollbackFailedError(foreign(), foreign()); },
         printed: {
             name:    'TransactionRollbackFailedError',
-            code:    'TRANSACTION_ROLLBACK_FAILED',
             message: 'A write transaction failed and rolling it back failed too; the cause is the transaction failure',
             context: { rollbackError: FOREIGN_CAUSE },
             cause:   FOREIGN_CAUSE,
@@ -197,49 +192,49 @@ const cases: PrivateTextCase[] = [
     {
         name:    'a page that did not load in time',
         run:     () => { throw new BrowserNavigateTimeoutError(PRIVATE_URL, 3); },
-        printed: { name: 'BrowserNavigateTimeoutError', code: 'BROWSER_NAVIGATE_TIMEOUT', message: 'navigate() timed out after 3 attempts; view closed, next call will lazy-reinit', context: { host: 'files.example.com', attempts: 3 } },
+        printed: { name: 'BrowserNavigateTimeoutError', message: 'navigate() timed out after 3 attempts; view closed, next call will lazy-reinit', context: { host: 'files.example.com', attempts: 3 } },
         reader:  `navigate(${PRIVATE_URL}) timed out after 3 attempts; view closed, next call will lazy-reinit`,
     },
     {
         name:    'an email that the classifier service refuses',
         run:     () => new EmailClassifier({ generateText: async () => { throw foreign(); } }).classify(email),
-        printed: { name: 'ClassifierError', code: 'CLASSIFIER_ERROR', message: 'Classification API call failed', cause: FOREIGN_CAUSE },
+        printed: { name: 'ClassifierError', message: 'Classification API call failed', cause: FOREIGN_CAUSE },
         reader:  'Classification API call failed',
     },
     {
         name:    'an email that could not be classified',
         run:     () => emailProcessor(async () => { throw foreign(); }).processEmail(email),
-        printed: { name: 'EmailProcessingError', code: 'EMAIL_PROCESSING_ERROR', message: 'Classification failed (uid=7)', context: { uid: 7 }, cause: FOREIGN_CAUSE },
+        printed: { name: 'EmailProcessingError', message: 'Classification failed (uid=7)', context: { uid: 7 }, cause: FOREIGN_CAUSE },
         reader:  'Classification failed (uid=7)',
     },
     {
         name:    'an email of an allowed sender that could not be moved',
         run:     () => emailProcessor(async () => undefined, true).processEmail({ ...email, verificationResults: { spf: 'example.com', dkim: 'example.com' } }),
-        printed: { name: 'EmailProcessingError', code: 'EMAIL_PROCESSING_ERROR', message: 'Failed to move allowlist-bypassed email (uid=7)', context: { uid: 7 }, cause: FOREIGN_CAUSE },
+        printed: { name: 'EmailProcessingError', message: 'Failed to move allowlist-bypassed email (uid=7)', context: { uid: 7 }, cause: FOREIGN_CAUSE },
         reader:  'Failed to move allowlist-bypassed email (uid=7)',
     },
     {
         name:    'a classified email that could not be moved',
         run:     () => emailProcessor(async () => ({ verdict: 'safe', confidence: 1, reason: SECRET })).processEmail(email),
-        printed: { name: 'EmailProcessingError', code: 'EMAIL_PROCESSING_ERROR', message: `Failed to move email (uid=7, destination=${EmailFolder.CleanInbox})`, context: { uid: 7, destination: EmailFolder.CleanInbox }, cause: FOREIGN_CAUSE },
+        printed: { name: 'EmailProcessingError', message: `Failed to move email (uid=7, destination=${EmailFolder.CleanInbox})`, context: { uid: 7, destination: EmailFolder.CleanInbox }, cause: FOREIGN_CAUSE },
         reader:  `Failed to move email (uid=7, destination=${EmailFolder.CleanInbox})`,
     },
     {
         name:    'a Tailscale command that failed',
         run:     () => tailscaleSelf(failingProgram),
-        printed: { name: 'EmailPreviewError', code: 'EMAIL_PREVIEW_ERROR', message: '`tailscale status --json` failed (exit 3); run it by hand to see why' },
+        printed: { name: 'EmailPreviewError', message: '`tailscale status --json` failed (exit 3); run it by hand to see why' },
         reader:  '`tailscale status --json` failed (exit 3); run it by hand to see why',
     },
     {
         name:    'a Tailscale command that did not finish',
         run:     () => tailscaleSelf(async () => { throw foreign(); }),
-        printed: { name: 'EmailPreviewError', code: 'EMAIL_PREVIEW_ERROR', message: '`tailscale status --json` did not finish', cause: FOREIGN_CAUSE },
+        printed: { name: 'EmailPreviewError', message: '`tailscale status --json` did not finish', cause: FOREIGN_CAUSE },
         reader:  '`tailscale status --json` did not finish',
     },
     {
         name:    'Tailscale in a state that it names itself',
         run:     () => tailscaleSelf(async () => ({ exitCode: 0, stdout: JSON.stringify({ BackendState: SECRET }), stderr: '' })),
-        printed: { name: 'EmailPreviewError', code: 'EMAIL_PREVIEW_ERROR', message: 'Tailscale is not connected on this Mac; open Tailscale and sign in' },
+        printed: { name: 'EmailPreviewError', message: 'Tailscale is not connected on this Mac; open Tailscale and sign in' },
         reader:  'Tailscale is not connected on this Mac; open Tailscale and sign in',
     },
     {
@@ -249,37 +244,37 @@ const cases: PrivateTextCase[] = [
             const cli = await tailscaleCli(async () => ({ exitCode: 0, stdout: JSON.stringify({ Web }), stderr: '' }));
             return cli.preflight('mac.example', 7777);
         },
-        printed: { name: 'EmailPreviewError', code: 'EMAIL_PREVIEW_ERROR', message: OTHER_MOUNT },
+        printed: { name: 'EmailPreviewError', message: OTHER_MOUNT },
         reader:  OTHER_MOUNT,
     },
     {
         name:    'a spectrogram that ffmpeg could not make',
         run:     () => generateSpectrogram('/v', async () => ({ exitCode: 3, stdout: Buffer.alloc(0), stderr: SECRET })),
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'Spectrogram generation failed with exit code 3', context: { operation: 'ffmpeg-spectrogram' } },
+        printed: { name: 'MediaProcessingError', message: 'Spectrogram generation failed with exit code 3', context: { operation: 'ffmpeg-spectrogram' } },
         reader:  `Spectrogram generation failed with exit code 3: ${SECRET}`,
     },
     {
         name:    'subtitles that ffmpeg could not read',
         run:     () => extractEmbeddedSubtitles('/v', 0, failingProgram),
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'Subtitle extraction failed with exit code 3', context: { operation: 'ffmpeg-subtitle' } },
+        printed: { name: 'MediaProcessingError', message: 'Subtitle extraction failed with exit code 3', context: { operation: 'ffmpeg-subtitle' } },
         reader:  `Subtitle extraction failed with exit code 3: ${SECRET}`,
     },
     {
         name:    'a stream that ffmpeg could not download',
         run:     () => downloadVideo(`https://video.example.com/a.m3u8?token=${SECRET}`, '/out', failingProgram),
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'HLS download failed with exit code 3', context: { operation: 'ffmpeg-hls' } },
+        printed: { name: 'MediaProcessingError', message: 'HLS download failed with exit code 3', context: { operation: 'ffmpeg-hls' } },
         reader:  `HLS download failed with exit code 3: ${SECRET}`,
     },
     {
         name:    'a video that ffprobe could not read',
         run:     () => extractMetadata('/v', failingProgram),
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'ffprobe failed with exit code 3', context: { operation: 'ffprobe' } },
+        printed: { name: 'MediaProcessingError', message: 'ffprobe failed with exit code 3', context: { operation: 'ffprobe' } },
         reader:  `ffprobe failed with exit code 3: ${SECRET}`,
     },
     {
         name:    'an answer of ffprobe that is not JSON',
         run:     () => parseFfprobeOutput(SECRET),
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'Failed to parse ffprobe output', context: { operation: 'ffprobe' }, cause: { name: 'SyntaxError' } },
+        printed: { name: 'MediaProcessingError', message: 'Failed to parse ffprobe output', context: { operation: 'ffprobe' }, cause: { name: 'SyntaxError' } },
         reader:  `Failed to parse ffprobe output: ${SECRET}`,
     },
     {
@@ -288,55 +283,55 @@ const cases: PrivateTextCase[] = [
             mockHeicConvert.mockRejectedValueOnce(foreign());
             return convert(Buffer.from('x'), 'image/heic');
         },
-        printed: { name: 'MediaProcessingError', code: 'MEDIA_PROCESSING_ERROR', message: 'HEIC conversion failed', context: { operation: 'heic-convert' }, cause: FOREIGN_CAUSE },
+        printed: { name: 'MediaProcessingError', message: 'HEIC conversion failed', context: { operation: 'heic-convert' }, cause: FOREIGN_CAUSE },
         reader:  `HEIC conversion failed: ${SECRET}`,
     },
     {
         name:    'a Zotero request that got no answer',
         run:     zoteroGet(() => { throw foreign(); }),
-        printed: { name: 'ZoteroServerError', code: 'ZOTERO_SERVER_ERROR', message: `Zotero request to /items failed${AMBIGUOUS_WRITE}`, context: { idempotent: false, path: '/items' }, cause: FOREIGN_CAUSE },
+        printed: { name: 'ZoteroServerError', message: `Zotero request to /items failed${AMBIGUOUS_WRITE}`, context: { idempotent: false, path: '/items' }, cause: FOREIGN_CAUSE },
         reader:  `Zotero request to /items failed: ${SECRET}${AMBIGUOUS_WRITE}`,
     },
     {
         name:    'a Zotero request without access',
         run:     zoteroGet(() => status(403, SECRET)),
-        printed: { name: 'ZoteroAuthError', code: 'ZOTERO_AUTH_ERROR', message: 'Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 5.', context: { status: 403, path: '/items' } },
+        printed: { name: 'ZoteroAuthError', message: 'Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 5.', context: { status: 403, path: '/items' } },
         reader:  `Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 5. ${SECRET}`,
     },
     {
         name:    'a Zotero version conflict',
         run:     zoteroGet(() => status(412, SECRET)),
-        printed: { name: 'ZoteroVersionConflictError', code: 'ZOTERO_VERSION_CONFLICT', message: 'Zotero rejected a version precondition on /items (HTTP 412)', context: { path: '/items' } },
+        printed: { name: 'ZoteroVersionConflictError', message: 'Zotero rejected a version precondition on /items (HTTP 412)', context: { path: '/items' } },
         reader:  `Zotero rejected a version precondition on /items (HTTP 412): ${SECRET}`,
     },
     {
         name:    'a Zotero server error',
         run:     zoteroGet(() => status(500, SECRET)),
-        printed: { name: 'ZoteroServerError', code: 'ZOTERO_SERVER_ERROR', message: `Zotero server error on /items (HTTP 500)${AMBIGUOUS_WRITE}`, context: { status: 500, idempotent: false, path: '/items' } },
+        printed: { name: 'ZoteroServerError', message: `Zotero server error on /items (HTTP 500)${AMBIGUOUS_WRITE}`, context: { status: 500, idempotent: false, path: '/items' } },
         reader:  `Zotero server error on /items (HTTP 500): ${SECRET}${AMBIGUOUS_WRITE}`,
     },
     {
         name:    'a rejected Zotero request',
         run:     zoteroGet(() => status(400, SECRET)),
-        printed: { name: 'ZoteroError', code: 'ZOTERO_ERROR', message: 'Zotero rejected the request to /items (HTTP 400)', context: { status: 400, path: '/items' } },
+        printed: { name: 'ZoteroError', message: 'Zotero rejected the request to /items (HTTP 400)', context: { status: 400, path: '/items' } },
         reader:  `Zotero rejected the request to /items (HTTP 400): ${SECRET}`,
     },
     {
         name:    'a Crossref lookup that got no answer',
         run:     () => new CrossrefResolver({ fetch: async () => { throw foreign(); } }).lookupDois(['10.1/x']),
-        printed: { name: 'ZoteroMetadataError', code: 'ZOTERO_METADATA_ERROR', message: 'Crossref lookup failed', context: { source: 'crossref' }, cause: FOREIGN_CAUSE },
+        printed: { name: 'ZoteroMetadataError', message: 'Crossref lookup failed', context: { source: 'crossref' }, cause: FOREIGN_CAUSE },
         reader:  `Crossref lookup failed: ${SECRET}`,
     },
     {
         name:    'a request that Crossref rejected',
         run:     () => new CrossrefResolver({ fetch: async () => json({ status: 'failed', message: [{ message: SECRET }] }) }).lookupDois(['10.1/x']),
-        printed: { name: 'ZoteroMetadataError', code: 'ZOTERO_METADATA_ERROR', message: 'Crossref rejected the request', context: { source: 'crossref', status: 200, reason: 'request rejected' } },
+        printed: { name: 'ZoteroMetadataError', message: 'Crossref rejected the request', context: { source: 'crossref', status: 200, reason: 'request rejected' } },
         reader:  `Crossref rejected the request: ${SECRET}`,
     },
     {
         name:    'an arXiv lookup that got no answer',
         run:     () => new ArxivResolver({ fetch: async () => { throw foreign(); }, sleep: async () => undefined, now: () => 0 }).lookupIds(['1706.03762']),
-        printed: { name: 'ZoteroMetadataError', code: 'ZOTERO_METADATA_ERROR', message: 'arXiv lookup failed: the export API and the abs page for 1706.03762 did not give an answer', context: { source: 'arxiv' }, cause: FOREIGN_CAUSE },
+        printed: { name: 'ZoteroMetadataError', message: 'arXiv lookup failed: the export API and the abs page for 1706.03762 did not give an answer', context: { source: 'arxiv' }, cause: FOREIGN_CAUSE },
         reader:  `arXiv lookup failed: export API ${SECRET}; abs page for 1706.03762 ${SECRET}`,
     },
     {

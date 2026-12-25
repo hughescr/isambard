@@ -290,7 +290,7 @@ export class BlueskyClient {
             const posts    = response.data.posts;
             // Stryker disable next-line llm: posts is PostView[] by the @atproto getPosts output schema, so a nullish guard and `|| 0` on its length are both no-ops
             if(posts.length === 0) {
-                throw new BskyError('Post not found', undefined, { uri });
+                throw new BskyError('Post not found', { uri });
             }
             const post = posts[0];
             if(post === undefined) {
@@ -927,7 +927,7 @@ export class BlueskyClient {
             if(status === HTTP_STATUS.RATE_LIMITED) {
                 return withCause(new BskyRateLimitError(message, rateLimitTiming(err.headers)), err);
             }
-            return withCause(new BskyError(message, undefined, { status }), err);
+            return withCause(new BskyError(message, { status }), err);
         }
 
         logger.error({ err }, message);

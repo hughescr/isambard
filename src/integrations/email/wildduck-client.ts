@@ -23,7 +23,7 @@ export function isWildDuckAttachmentId(id: unknown): id is string {
 /** Refuses an attachment id WildDuck could not have issued, before any request is made. */
 function assertAttachmentId(id: string): void {
     if(!isWildDuckAttachmentId(id)) {
-        throw new WildDuckError('WildDuck: not a valid attachment id', undefined, { kind: 'invalid_request' });
+        throw new WildDuckError('WildDuck: not a valid attachment id', { kind: 'invalid_request' });
     }
 }
 
@@ -465,7 +465,7 @@ export class WildDuckClient {
      */
     async searchPage(request: WildDuckSearchPageRequest): Promise<WildDuckSearchPage> {
         if(request.thread !== undefined && !THREAD_ID_PATTERN.test(request.thread)) {
-            throw new WildDuckError('WildDuck: not a valid thread id', undefined, { kind: 'invalid_request' });
+            throw new WildDuckError('WildDuck: not a valid thread id', { kind: 'invalid_request' });
         }
         const searchParams = this.searchQuery(request);
         searchParams.set('limit', String(request.limit));
@@ -481,7 +481,7 @@ export class WildDuckClient {
         const response = await this.request<SearchResponse>(`/users/me/search?${searchParams.toString()}`, { method: 'GET' });
         const mailboxId = searchParams.get('mailbox');
         if(mailboxId !== null && response.results.some(result => result.mailbox !== mailboxId)) {
-            throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', undefined, { kind: 'bad_response' });
+            throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', { kind: 'bad_response' });
         }
         const results = response.results.map(result => ({ ...this.mapSearchResult(result), uid: searchResultUid(result), mailboxId: result.mailbox, intro: result.intro ?? '' }));
         return typeof response.nextCursor === 'string' && response.nextCursor !== '' ? { results, nextCursor: response.nextCursor } : { results };
@@ -597,11 +597,7 @@ export class WildDuckClient {
         const pair    = response.id?.find(([sourceUid]) => sourceUid === uid);
         const destUid = pair?.[1];
         if(typeof destUid !== 'number') {
-            throw new WildDuckError(
-                `WildDuck move response missing destination uid for source uid ${uid}`,
-                undefined,
-                { kind: 'bad_response' }
-            );
+            throw new WildDuckError(`WildDuck move response missing destination uid for source uid ${uid}`, { kind: 'bad_response' });
         }
         return destUid;
     }
@@ -901,7 +897,7 @@ export class WildDuckClient {
         const mailboxId = this.reverseMailboxMap.get(mailboxPath);
         if(!mailboxId) {
             const failure = 'WildDuck: unknown mailbox path';
-            throw withReaderText(new WildDuckError(failure, undefined, { kind: 'invalid_request' }), `${failure}: ${mailboxPath}`);
+            throw withReaderText(new WildDuckError(failure, { kind: 'invalid_request' }), `${failure}: ${mailboxPath}`);
         }
         return mailboxId;
     }
@@ -974,7 +970,7 @@ export class WildDuckClient {
     private async fetchAttachmentStream(path: string, signal?: AbortSignal): Promise<AttachmentStream | null> {
         const headerDeadline = new AbortController();
         const timer = setTimeout(() => {
-            headerDeadline.abort(new WildDuckError('WildDuck attachment request timed out before its headers arrived', undefined, { kind: 'timeout' }));
+            headerDeadline.abort(new WildDuckError('WildDuck attachment request timed out before its headers arrived', { kind: 'timeout' }));
         }, REQUEST_TIMEOUT_MS);
         let response: Response;
         try {
@@ -998,7 +994,7 @@ export class WildDuckClient {
         if(!response.ok) {
             // The error body is never read: it is released unread, so it is neither buffered nor echoed
             await releaseUnreadBody(response);
-            throw new WildDuckError(`WildDuck API error: ${response.status}`, undefined, { status: response.status, kind: 'http' });
+            throw new WildDuckError(`WildDuck API error: ${response.status}`, { status: response.status, kind: 'http' });
         }
 
         // A decoded (content-encoded) body's length differs from the header's, so it is only passed through for an identity body.
@@ -1051,7 +1047,7 @@ export class WildDuckClient {
                 const bodySuffix = body ? `: ${body}` : '';
                 const failure = `WildDuck API error: ${response.status}`;
                 throw withReaderText(
-                    new WildDuckError(failure, undefined, {
+                    new WildDuckError(failure, {
                         status:    response.status,
                         kind:      skipAuth ? 'auth' : 'http',
                         retryAtMs: retryAfterDeadline(response.headers.get('Retry-After'), Date.now()),

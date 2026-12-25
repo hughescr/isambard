@@ -1611,7 +1611,7 @@ describe('ZoteroClient file download', () => {
 
         const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
 
-        expect(error.reason).toBe('too_large');
+        expect(error.context.reason).toBe('too_large');
         expect(cancelled).toBe(true);
     });
 
@@ -1681,7 +1681,7 @@ describe('ZoteroClient file download', () => {
 
         const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
 
-        expect(error.reason).toBe('download_failed');
+        expect(error.context.reason).toBe('download_failed');
         expect(error.message).toBe(message);
         expect(error.context.key).toBe('ATTC2345');
     });

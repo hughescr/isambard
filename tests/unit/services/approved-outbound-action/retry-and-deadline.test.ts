@@ -188,7 +188,7 @@ describe('a refused send', () => {
 
     test.each([
         ['Bluesky', 'bsky_reply', new BskyRateLimitError('slow down', { retryAtMs: START + (40 * MINUTE) })],
-        ['WildDuck', 'email_send', new WildDuckError('slow down', undefined, { status: 429, kind: 'http', retryAtMs: START + (40 * MINUTE) })],
+        ['WildDuck', 'email_send', new WildDuckError('slow down', { status: 429, kind: 'http', retryAtMs: START + (40 * MINUTE) })],
     ] as const)('waits longer when %s names a later time', async (_service, type, err) => {
         registry.sendEvent('email', { type: 'CONFIGURE' });
         registry.sendEvent('email', { type: 'CONNECT_SUCCESS' });
