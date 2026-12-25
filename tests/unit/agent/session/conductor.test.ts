@@ -6,13 +6,14 @@
  */
 import { afterEach, describe, expect, it, jest } from 'bun:test';
 import type { SDKMessage, SDKNotificationMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { eventLoopTurn } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
 import { fakeQueryFn, type FakeQuery, type FakeQueryFnOptions } from '../../../helpers/fake-query';
 import { FakeResumeStore } from '../../../helpers/fake-resume-store';
 import { printedError, printedLine } from '../../../helpers/printed-log';
 import * as frames from '../../../helpers/sdk-frames';
-import { createConductor, type BootBundleRequest, type Conductor, type CreateConductorParams, type TurnResult } from '@/agent/session/conductor';
+import { createConductor, type BootBundleRequest, type Conductor, type CreateConductorParams, type SendOutcome, type TurnResult } from '@/agent/session/conductor';
 import { createCostCeiling } from '@/agent/session/cost-ceiling';
 import { buildCompactEnvelope } from '@/agent/session/envelope';
 import { createLedgerStore, type LedgerEvent, type LedgerStore } from '@/agent/session/ledger';
@@ -35,12 +36,11 @@ async function flush(): Promise<void> {
     }
 }
 
-/** As {@link flush}, but long enough for a shutdown, which leaves a late delivery 50 steps to start. */
+/** As {@link flush}, but also through the end of a shutdown, which leaves a late delivery one turn of the event loop to start. */
 async function flushShutdown(): Promise<void> {
-    for(let round = 0; round < 7; round += 1) {
-        // eslint-disable-next-line no-await-in-loop -- as in flush
-        await flush();
-    }
+    await flush();
+    await eventLoopTurn();
+    await flush();
 }
 
 function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (error: unknown) => void } {
@@ -4695,30 +4695,6 @@ describe('createConductor', () => {
             expect(h.clock.pending()).toBe(0);
         });
 
-        it('a naturally-ended turn reaches the terminal journal entries without an extra no-op interrupt await before the hard deadline', async () => {
-            const h = build();
-            await openWith(h);
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 1 });
-            await flush();
-            h.instances[0].emit(frames.resultSuccess());
-
-            // Drain the reader, turn waiter, the 50 steps in which a delivery can still start, and
-            // the winning shutdown race through the terminal append. Awaiting an unnecessary
-            // interrupt adds one more microtask.
-            let steps = 0;
-            while(h.journal.byKind('shutdown').length === 0 && steps < 100) {
-                // eslint-disable-next-line no-await-in-loop -- each turn is the behavior asserted
-                await Promise.resolve();
-                steps += 1;
-            }
-            expect(steps).toBe(57);
-
-            h.clock.advance(1);
-            await shutdownPromise;
-        });
-
         it('rejects submit() once shutdown has begun', async () => {
             const h = build();
             await openWith(h);
@@ -4731,14 +4707,18 @@ describe('createConductor', () => {
             await shutdownPromise;
         });
 
-        it('accepts deliveries that start some promise steps after a turn that ended during the shutdown, and after one another (#281)', async () => {
+        it('accepts deliveries that start many promise steps after a turn that ended during the shutdown, and after a slow send (#281)', async () => {
             const h = build();
             await openWith(h);
             const deliverLate = async (envelopeId: string): Promise<unknown> => {
-                await flush();
-                await flush();
-                await flush();
-                return h.conductor.deliver(envelopeId, async () => ({ kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: ['one'] }));
+                for(let round = 0; round < 20; round += 1) {
+                    // eslint-disable-next-line no-await-in-loop -- as in flush
+                    await flush();
+                }
+                return h.conductor.deliver(envelopeId, async () => {
+                    await eventLoopTurn();
+                    return { kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: ['one'] };
+                });
             };
             const answer = async (): Promise<unknown> => {
                 const { envelopeId } = await h.conductor.submit(discordEnvelope(), { priority: 'normal' });
@@ -4811,9 +4791,28 @@ describe('createConductor', () => {
             gate.resolve();
             await expect(delivery).resolves.toEqual({ outcome: 'skipped' });
             expect(h.logger.warn).toHaveBeenCalledWith({ envelopeId: 'stuck' }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
-            await flush();
+            await flushShutdown();
             expect(h.journal.byKind('response_delivered')).toHaveLength(0);
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
+        });
+
+        it('a delivery that starts just before the deadline does not open the shutdown to later ones again', async () => {
+            const h = build();
+            await openWith(h);
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
+            await flush();
+            const gate = deferred<SendOutcome>();
+            const slow = h.conductor.deliver('slow', () => gate.promise);
+            h.clock.advance(5000);
+            await stopping;
+            await flushShutdown();
+
+            const send = jest.fn();
+            await expect(h.conductor.deliver('late', send)).resolves.toEqual({ outcome: 'skipped' });
+            expect(send).not.toHaveBeenCalled();
+            gate.resolve({ kind: 'skipped', reason: 'no-response' });
+            await expect(slow).resolves.toEqual({ outcome: 'skipped' });
+            await flushShutdown();
         });
 
         it('a hard deadline forces close even if the turn never ends and interrupt never resolves', async () => {
@@ -8808,8 +8807,6 @@ describe('createConductor', () => {
             expect(h.conductor.appendWithoutTurn(notificationEnvelope())).toBe(false);
 
             h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.clock.runAll();
             await shutdownPromise;
 
             expect(turnPrompts(h.instances[1])).toHaveLength(0);
@@ -9831,9 +9828,9 @@ describe('createConductor', () => {
 
                 expect(h.clock.pending()).toBe(before);
                 h.instances[0].emit(frames.resultSuccess());
-                await flush();
-                h.clock.runAll();
                 await shutdownPromise;
+                h.clock.runAll();
+                await flush();
                 expect(h.instances).toHaveLength(1);
             });
 

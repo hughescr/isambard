@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { Collection, type Client } from 'discord.js';
 import { writeChannel } from '../helpers/channel-rows';
+import { eventLoopTurn } from '../helpers/event-loop';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import { networkGuard } from '../helpers/network-guard';
 import * as frames from '../helpers/sdk-frames';
@@ -63,7 +64,7 @@ const CONFIG = {
     adminDiscordChannelId: ADMIN,
 } as unknown as Config; // boundary cast: plain strings stand for the branded ids of a parsed configuration
 
-/** Runs pending promise steps until `condition` holds, and moves the clock by `stepMs` now and then. A missing step fails instead of waiting for ever. */
+/** Runs pending promise steps until `condition` holds, and now and then moves the clock by `stepMs` and lets the event loop turn once. A missing step fails instead of waiting for ever. */
 async function until(what: string, condition: () => boolean, stepMs = 25): Promise<void> {
     for(let turn = 0; turn < 3000; turn += 1) {
         if(condition()) {
@@ -73,6 +74,8 @@ async function until(what: string, condition: () => boolean, stepMs = 25): Promi
         await Promise.resolve();
         if(turn % 50 === 0) {
             jest.advanceTimersByTime(stepMs);
+            // eslint-disable-next-line no-await-in-loop -- a stop waits for a turn of the event loop
+            await eventLoopTurn();
         }
     }
     throw new Error(`never happened: ${what}; errors ${JSON.stringify(mockLogger.error.mock.calls)}`);

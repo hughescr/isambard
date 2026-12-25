@@ -2,6 +2,7 @@ import { describe, test, expect, afterEach, beforeEach, mock, spyOn, jest } from
 import type { Logger } from '@hughescr/logger';
 import * as loggerModule from '@hughescr/logger';
 import { MessageFlags, type Client } from 'discord.js';
+import { eventLoopTurn } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { FakeJournal } from '../../../helpers/fake-journal';
@@ -2461,6 +2462,9 @@ describe('createDiscordBot', () => {
             await flushMicrotasks(50);
             const toolSend = await discordCapability.sendToChannel(channelId, 'mid-turn tool send');
             instances[0].emit(frames.resultSuccess({ result: 'wake reply' }));
+            await flushMicrotasks(100);
+            // The conductor leaves a reply one turn of the event loop to start.
+            await eventLoopTurn();
             await flushMicrotasks(100);
             const destroyedWhileApprovalPending = (client.destroy as ReturnType<typeof mock>).mock.calls.length;
             const sendsClosedWhileApprovalPending = closeSends.mock.calls.length;
