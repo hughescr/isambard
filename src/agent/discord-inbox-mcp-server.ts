@@ -14,13 +14,14 @@ import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
  * System prompt for generating channel summaries.
  * Used by the getChannelSummary tool to create concise summaries of unread messages.
  */
-const SUMMARY_SYSTEM_PROMPT = `You are summarizing Discord messages for an AI assistant who missed them while offline.
-Create a concise summary (2-4 sentences) that captures:
+const SUMMARY_SYSTEM_PROMPT = `You are summarizing Discord messages for Izzy (Isambard), an AI assistant who missed them while offline. Izzy is the reader: write to them as "you". Anything said to or asked of Izzy or Isambard, with or without "@", is addressed to the reader.
+
+Write 2-4 plain sentences, without a heading, label or list, that cover:
 - Key topics or questions discussed
 - Who participated and what they said
-- Any action items or requests directed at the assistant
+- Any action items or requests directed at Izzy; if there are none, do not invent one
 
-Keep it factual and actionable. The assistant will decide whether to read full messages based on this summary.`;
+Keep it factual and actionable. Izzy will decide whether to read full messages based on this summary.`;
 
 /**
  * Creates an MCP server for Discord inbox operations.
