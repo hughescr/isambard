@@ -158,132 +158,30 @@ beforeEach(() => {
 // ─── buildCalendarCommand() ───────────────────────────────────────────────────
 
 describe('buildCalendarCommand()', () => {
-    test('returns a command with name "calendar"', () => {
-        const cmd  = buildCalendarCommand();
-        const json = cmd.toJSON();
-        expect(json.name).toBe('calendar');
+    test('registers /calendar for guild installs in guilds, bot DMs, and private channels', () => {
+        const { name, description, contexts, integration_types, options } = buildCalendarCommand().toJSON();
+        const shared = options?.find(option => option.name === 'shared') as { options?: { name: string }[] } | undefined;
+
+        expect({ name, description, contexts, integration_types }).toEqual({
+            name:              'calendar',
+            description:       'Manage CalDAV calendar associations',
+            contexts:          [0, 1, 2],
+            integration_types: [0],
+        });
+        expect(options?.map(option => option.name)).toEqual(['add-server', 'list', 'remove-server', 'remove-calendar', 'shared']);
+        expect(shared?.options?.map(option => option.name)).toEqual(['add-server', 'list', 'remove-server', 'remove-calendar']);
     });
 
-    test('returns a command with correct description', () => {
-        const cmd  = buildCalendarCommand();
-        const json = cmd.toJSON();
-        expect(json.description).toBe('Manage CalDAV calendar associations');
-    });
+    test.each<{ subcommand: string, fields: [name: string, required: boolean][] }>([
+        { subcommand: 'add-server', fields: [['server_url', true], ['username', true], ['password', true], ['description', true], ['user', false]] },
+        { subcommand: 'list', fields: [['user', false]] },
+        { subcommand: 'remove-server', fields: [['server_id', true], ['user', false]] },
+        { subcommand: 'remove-calendar', fields: [['server_id', true], ['calendar_path', true], ['user', false]] },
+    ])('publishes the fields and requirements for /calendar $subcommand', ({ subcommand, fields }) => {
+        const option = buildCalendarCommand().toJSON().options?.find(entry => entry.name === subcommand);
+        const form = option as { options?: { name: string, required?: boolean }[] } | undefined;
 
-    test('has add-server, list, remove-server, remove-calendar subcommands', () => {
-        const cmd      = buildCalendarCommand();
-        const json     = cmd.toJSON();
-        const topLevel = (json.options ?? []).map(o => o.name);
-        expect(topLevel).toContain('add-server');
-        expect(topLevel).toContain('list');
-        expect(topLevel).toContain('remove-server');
-        expect(topLevel).toContain('remove-calendar');
-    });
-
-    test('has shared subcommand group', () => {
-        const cmd      = buildCalendarCommand();
-        const json     = cmd.toJSON();
-        const topLevel = (json.options ?? []).map(o => o.name);
-        expect(topLevel).toContain('shared');
-    });
-
-    test('add-server subcommand has required server_url, username, password, description options', () => {
-        const cmd      = buildCalendarCommand();
-        const json     = cmd.toJSON();
-        const addSub   = (json.options ?? []).find(o => o.name === 'add-server');
-        expect(addSub).toBeDefined();
-        const opts: { name: string, required?: boolean }[] = (addSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        for(const name of ['server_url', 'username', 'password', 'description']) {
-            const opt = opts.find(o => o.name === name);
-            expect(opt).toBeDefined();
-            expect(opt?.required).toBe(true);
-        }
-    });
-
-    test('add-server subcommand has optional user option', () => {
-        const cmd    = buildCalendarCommand();
-        const json   = cmd.toJSON();
-        const addSub = (json.options ?? []).find(o => o.name === 'add-server');
-        const opts: { name: string, required?: boolean }[] = (addSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const userOpt = opts.find(o => o.name === 'user');
-        expect(userOpt).toBeDefined();
-        expect(userOpt?.required).toBeFalsy();
-    });
-
-    test('list subcommand has optional user option', () => {
-        const cmd     = buildCalendarCommand();
-        const json    = cmd.toJSON();
-        const listSub = (json.options ?? []).find(o => o.name === 'list');
-        const opts: { name: string, required?: boolean }[] = (listSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const userOpt = opts.find(o => o.name === 'user');
-        expect(userOpt).toBeDefined();
-        expect(userOpt?.required).toBeFalsy();
-    });
-
-    test('remove-server subcommand has required server_id option', () => {
-        const cmd       = buildCalendarCommand();
-        const json      = cmd.toJSON();
-        const removeSub = (json.options ?? []).find(o => o.name === 'remove-server');
-        const opts: { name: string, required?: boolean }[] = (removeSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const serverIdOpt = opts.find(o => o.name === 'server_id');
-        expect(serverIdOpt).toBeDefined();
-        expect(serverIdOpt?.required).toBe(true);
-    });
-
-    test('remove-server subcommand has optional user option', () => {
-        const cmd       = buildCalendarCommand();
-        const json      = cmd.toJSON();
-        const removeSub = (json.options ?? []).find(o => o.name === 'remove-server');
-        const opts: { name: string, required?: boolean }[] = (removeSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const userOpt = opts.find(o => o.name === 'user');
-        expect(userOpt).toBeDefined();
-        expect(userOpt?.required).toBeFalsy();
-    });
-
-    test('remove-calendar subcommand has required server_id and calendar_path options', () => {
-        const cmd       = buildCalendarCommand();
-        const json      = cmd.toJSON();
-        const removeSub = (json.options ?? []).find(o => o.name === 'remove-calendar');
-        const opts: { name: string, required?: boolean }[] = (removeSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        for(const name of ['server_id', 'calendar_path']) {
-            const opt = opts.find(o => o.name === name);
-            expect(opt).toBeDefined();
-            expect(opt?.required).toBe(true);
-        }
-    });
-
-    test('remove-calendar subcommand has optional user option', () => {
-        const cmd       = buildCalendarCommand();
-        const json      = cmd.toJSON();
-        const removeSub = (json.options ?? []).find(o => o.name === 'remove-calendar');
-        const opts: { name: string, required?: boolean }[] = (removeSub as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const userOpt = opts.find(o => o.name === 'user');
-        expect(userOpt).toBeDefined();
-        expect(userOpt?.required).toBeFalsy();
-    });
-
-    test('shared group has add-server, list, remove-server, remove-calendar subcommands', () => {
-        const cmd        = buildCalendarCommand();
-        const json       = cmd.toJSON();
-        const sharedGroup = (json.options ?? []).find(o => o.name === 'shared');
-        expect(sharedGroup).toBeDefined();
-        const subNames = ((sharedGroup as { options?: { name: string }[] }).options ?? []).map(o => o.name);
-        expect(subNames).toContain('add-server');
-        expect(subNames).toContain('list');
-        expect(subNames).toContain('remove-server');
-        expect(subNames).toContain('remove-calendar');
-    });
-
-    test('sets contexts to Guild, BotDM, and PrivateChannel', () => {
-        const cmd  = buildCalendarCommand();
-        const json = cmd.toJSON();
-        expect(json.contexts).toEqual([0, 1, 2]);
-    });
-
-    test('sets integration types to GuildInstall only', () => {
-        const cmd  = buildCalendarCommand();
-        const json = cmd.toJSON();
-        expect(json.integration_types).toEqual([0]);
+        expect(form?.options?.map(({ name, required }) => [name, required])).toEqual(fields);
     });
 });
 

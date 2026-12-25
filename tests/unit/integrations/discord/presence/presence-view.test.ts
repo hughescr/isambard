@@ -228,120 +228,46 @@ describe('presence-view', () => {
             activeRole: 'conversation',
         };
 
-        test('undefined digest returns just the prefix', () => {
-            expect(renderPresenceText(baseView, undefined)).toBe('💬');
-        });
-
-        test('joins prefix and digest with a separator', () => {
-            expect(renderPresenceText(baseView, 'short digest')).toBe('💬 • short digest');
-        });
-
-        test('inserts the compacting marker between prefix and digest', () => {
-            const view: PresenceView = { ...baseView, compacting: true };
-            expect(renderPresenceText(view, 'thinking hard')).toBe('💬 • compacting • thinking hard');
-        });
-
-        test('compacting marker present even with no digest', () => {
-            const view: PresenceView = { ...baseView, compacting: true };
-            expect(renderPresenceText(view, undefined)).toBe('💬 • compacting');
+        test.each([
+            { name: 'bare prefix without a digest', compacting: false, digest: undefined, expected: '💬' },
+            { name: 'prefix joined to the digest', compacting: false, digest: 'short digest', expected: '💬 • short digest' },
+            { name: 'compacting marker before the digest', compacting: true, digest: 'thinking hard', expected: '💬 • compacting • thinking hard' },
+            { name: 'compacting marker without a digest', compacting: true, digest: undefined, expected: '💬 • compacting' },
+        ])('renders the $name', ({ compacting, digest, expected }) => {
+            expect(renderPresenceText({ ...baseView, compacting }, digest)).toBe(expected);
         });
 
         test('digest is truncated at a word boundary to fit the 128 code-unit budget', () => {
-            const longDigest = 'word '.repeat(40).trim(); // way over budget, all spaces
-            const result = renderPresenceText(baseView, longDigest);
+            const longDigest = 'word '.repeat(40).trim();
 
-            expect(result.length).toBeLessThanOrEqual(128);
-            expect(result).toStartWith('💬 • word word');
-            expect(result).toEndWith('…');
+            expect(renderPresenceText(baseView, longDigest)).toBe(`💬 • ${'word '.repeat(24).trim()}…`);
         });
 
-        test('digest is dropped when fewer than 12 characters would remain', () => {
-            // Build a prefix that leaves less than 12 chars of budget for the digest.
-            const bigPrefix = 'X'.repeat(120);
-            const view: PresenceView = { ...baseView, prefix: bigPrefix };
+        test.each([
+            { name: '12 units left', prefixLength: 113, digest: 'twelve chars', suffix: ' • twelve chars' },
+            { name: '11 units left', prefixLength: 114, digest: 'twelve chars', suffix: '' },
+            { name: '5 units left', prefixLength: 120, digest: 'this would not fit', suffix: '' },
+            { name: 'prefix already over budget', prefixLength: 200, digest: 'anything at all here', suffix: '' },
+        ])('preserves the prefix and fits the digest when $name', ({ prefixLength, digest, suffix }) => {
+            const prefix = 'X'.repeat(prefixLength);
 
-            const result = renderPresenceText(view, 'this would not fit');
-
-            expect(result).toBe(bigPrefix);
-        });
-
-        test('prefix is never truncated even with a very long digest and a long prefix', () => {
-            const bigPrefix = 'X'.repeat(200);
-            const view: PresenceView = { ...baseView, prefix: bigPrefix };
-
-            const result = renderPresenceText(view, 'anything at all here');
-
-            expect(result).toBe(bigPrefix);
-            expect(result).toHaveLength(200);
-        });
-
-        test('digest included when exactly 12 code units remain (the boundary)', () => {
-            // 128 - 3 (separator) - 12 (remaining) = 113. "twelve chars" is exactly 12 code
-            // units, so it survives truncateToWordBoundary unchanged when it fits.
-            const prefix = 'X'.repeat(113);
-            const view: PresenceView = { ...baseView, prefix };
-
-            const result = renderPresenceText(view, 'twelve chars');
-
-            expect(result).toBe(`${prefix} • twelve chars`);
-        });
-
-        test('digest dropped when exactly 11 code units remain (one below the boundary)', () => {
-            // 128 - 3 (separator) - 11 (remaining) = 114
-            const prefix = 'X'.repeat(114);
-            const view: PresenceView = { ...baseView, prefix };
-
-            const result = renderPresenceText(view, 'twelve chars');
-
-            expect(result).toBe(prefix);
+            expect(renderPresenceText({ ...baseView, prefix }, digest)).toBe(`${prefix}${suffix}`);
         });
     });
 
     describe('createPresenceThrottle', () => {
-        test('allows the first update with no prior record', () => {
+        test.each([
+            { name: 'an explicit 12-second window', interval: 12_000 },
+            { name: 'the default 12-second window', interval: undefined },
+        ])('admits the first update and reopens at the end of $name', ({ interval }) => {
             const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(12_000, clock.now);
+            const throttle = createPresenceThrottle(interval, clock.now);
 
             expect(throttle.shouldUpdate()).toBe(true);
-        });
-
-        test('blocks an update inside the throttle window after recording', () => {
-            const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(12_000, clock.now);
-
             throttle.record();
             clock.advance(11_999);
-
             expect(throttle.shouldUpdate()).toBe(false);
-        });
-
-        test('allows an update exactly at the throttle window boundary', () => {
-            const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(12_000, clock.now);
-
-            throttle.record();
-            clock.advance(12_000);
-
-            expect(throttle.shouldUpdate()).toBe(true);
-        });
-
-        test('undefined throttleMs defaults to a 12_000ms window: blocks one ms before it', () => {
-            const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(undefined, clock.now);
-
-            throttle.record();
-            clock.advance(11_999);
-
-            expect(throttle.shouldUpdate()).toBe(false);
-        });
-
-        test('undefined throttleMs defaults to a 12_000ms window: allows exactly at it', () => {
-            const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(undefined, clock.now);
-
-            throttle.record();
-            clock.advance(12_000);
-
+            clock.advance(1);
             expect(throttle.shouldUpdate()).toBe(true);
         });
     });
