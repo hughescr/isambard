@@ -1,28 +1,18 @@
-import { AtpAgent, RichText, type AppBskyFeedDefs, type AppBskyActorDefs, type AppBskyFeedPost, AppBskyEmbedRecord, AppBskyEmbedImages, AppBskyEmbedVideo, AppBskyEmbedExternal, AppBskyEmbedRecordWithMedia, type AppBskyRichtextFacet, ChatBskyConvoDefs, type ChatBskyActorDefs } from '@atproto/api';
+import { AtpAgent, RichText, type AppBskyFeedDefs, type AppBskyActorDefs, type AppBskyFeedPost, AppBskyEmbedRecord, AppBskyEmbedImages, AppBskyEmbedVideo, AppBskyEmbedExternal, AppBskyEmbedRecordWithMedia, type AppBskyRichtextFacet, ChatBskyConvoDefs, type ChatBskyActorDefs, XRPCError } from '@atproto/api';
 import { logger } from '@hughescr/logger';
 import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError, InvariantViolationError } from '@/errors';
 import { createBskyClassifier } from '@/integrations/bsky/classifier';
 import { type BskyEmbeddedRecord, type BskyPostEmbed, type BskyFacet, type BskyFacetFeature } from '@/integrations/bsky/embeds';
 import { type BskyAuthor, type BskyPost, type BskyFeedItem, type BskyNotification, type BskyViewerState, type BskyConversationMember, type BskyDirectMessage, type BskyConversation, type BskyStrongRef, type BskyReplyInput, createAtUri, createCid } from '@/integrations/bsky/types';
 import type { ServiceHealthRegistry } from '@/services';
-import { retryAsync, type RetryDeps, type RetryPolicy } from '@/utils';
+import { retryAfterDeadline, retryAsync, type RetryDeps, type RetryPolicy } from '@/utils';
 
 // HTTP status codes for error classification (mirrors @atproto/xrpc ResponseType)
 const HTTP_STATUS = {
+    BAD_REQUEST:   400,
     AUTH_REQUIRED: 401,
     RATE_LIMITED:  429,
 } as const;
-
-/**
- * Minimal duck-type for the XRPCError shape from @atproto/xrpc.
- * Avoids importing the transitive @atproto/xrpc package directly.
- */
-interface XRPCErrorLike {
-    status:   number
-    error:    string
-    message:  string
-    headers?: Record<string, string | string[] | undefined>
-}
 
 /** One message in a conversation's log, as a delivery check sees it. */
 export interface BskyMessageLogEntry {
@@ -79,52 +69,48 @@ const BSKY_READ_RETRY_POLICY: Partial<RetryPolicy> = {
     jitterFraction:    0.1,
 };
 
-function isXRPCError(err: unknown): err is XRPCErrorLike {
-    if(!(err instanceof Error)) {
-        return false;
-    }
-    // boundary cast: @atproto/xrpc is a transitive dep not directly importable; XRPC error envelope attaches `.status`/`.error` to Error instances at runtime; widening to Record allows safe drilling
-    const errRecord = err as unknown as Record<string, unknown>;
-    return typeof errRecord.status === 'number' && typeof errRecord.error === 'string';
-}
-
 /**
- * Extract a retry-after delay in milliseconds from XRPC error response headers.
+ * What a rate-limit refusal's headers say about when to ask again, for the error's context.
  *
- * Bluesky rate-limit responses include a `ratelimit-reset` header (Unix epoch seconds).
- * We convert that to a relative delay by subtracting the current time.
- * If the header is absent or unparseable, returns undefined (exponential backoff is used).
+ * Bluesky rate-limit responses include a `ratelimit-reset` header (Unix epoch seconds) and may
+ * include a `Retry-After`; the later of the readable ones counts. `retryAtMs` is that instant in
+ * epoch milliseconds, and `retryAfterMs` the delay until then for a caller that waits, at most 5
+ * minutes. If neither header is readable, returns undefined (exponential backoff is used).
  */
-function extractRateLimitRetryAfterMs(headers: XRPCErrorLike['headers']): number | undefined {
+function rateLimitTiming(headers: XRPCError['headers']): { retryAtMs: number, retryAfterMs: number } | undefined {
     // Stryker disable next-line llm: the SDK XRPC producer supplies Object.fromEntries(...) or undefined, so null cannot occur.
     if(headers === undefined) {
         return undefined;
     }
 
-    // Bluesky sends `ratelimit-reset` as a Unix epoch timestamp (seconds)
-    const resetRaw = headers['ratelimit-reset'];
-    const resetStr = Array.isArray(resetRaw) ? resetRaw[0] : resetRaw;
-    if(typeof resetStr !== 'string') {
+    const now = Date.now();
+    // An absent header becomes the text "undefined", which is neither a number nor a date.
+    const textOf = (name: string): string => String(headers[name]);
+    const named = [
+        Number.parseInt(textOf('ratelimit-reset'), 10) * 1000,
+        retryAfterDeadline(textOf('retry-after'), now),
+    ].filter((time): time is number => Number.isFinite(time));
+    if(named.length === 0) {
         return undefined;
     }
 
-    const resetEpochSec = Number.parseInt(resetStr, 10);
-    // Stryker disable next-line llm: parseInt yields an integer or NaN, making the finite and integer predicates equivalent here.
-    if(!Number.isFinite(resetEpochSec)) {
-        return undefined;
-    }
-
-    const nowSec    = Math.floor(Date.now() / 1000);
-    const delaySec  = resetEpochSec - nowSec;
-    // Clamp to [0, 300] seconds — never negative, never longer than 5 minutes
-    return Math.max(0, Math.min(delaySec, 300)) * 1000;
+    const retryAtMs = Math.max(...named);
+    // Measured from the start of the current second; clamped to [0, 300] seconds — never negative, never longer than 5 minutes
+    const delayMs = retryAtMs - (Math.floor(now / 1000) * 1000);
+    return { retryAtMs, retryAfterMs: Math.max(0, Math.min(delayMs, 300_000)) };
 }
 
 const DISCOVER_FEED_URI = 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot';
 const FOR_YOU_FEED_URI  = 'at://did:plc:3guzzweuqraryl3rdkimjamk/app.bsky.feed.generator/for-you';
 
-const BSKY_MAX_GRAPHEME_LENGTH = 300;
-const BSKY_DM_MAX_GRAPHEME_LENGTH = 1000;
+/** What a text is for, and the most graphemes that Bluesky accepts there. */
+interface TextLimit {
+    kind:      'Post' | 'DM'
+    graphemes: number
+}
+
+const POST_LIMIT: TextLimit = { kind: 'Post', graphemes: 300 };
+const DM_LIMIT: TextLimit   = { kind: 'DM', graphemes: 1000 };
 
 interface BlueskyClientOptions {
     handle:          string
@@ -180,11 +166,26 @@ export class BlueskyClient {
     }
 
     /**
-     * Wraps a read operation in retryAsync with the Bluesky rate-limit classifier.
-     * Only use for idempotent read methods — NOT for write operations.
+     * Runs an operation once and reports a failure as a BskyError that carries `message`.
+     * It never repeats: a repeated write could appear twice.
      */
-    private async withRateLimitRetry<T>(operation: () => Promise<T>): Promise<T> {
-        return retryAsync(operation, {
+    private async call<T>(message: string, operation: () => Promise<T>): Promise<T> {
+        try {
+            return await operation();
+        } catch (err: unknown) {
+            if(err instanceof BskyError) {
+                throw err;
+            }
+            throw this.mapError(err, message);
+        }
+    }
+
+    /**
+     * Like {@link call}, but asks again when Bluesky says "too many requests", and only then.
+     * Only for operations that change nothing.
+     */
+    private async read<T>(message: string, operation: () => Promise<T>): Promise<T> {
+        return retryAsync(() => this.call(message, operation), {
             classifier: createBskyClassifier(),
             policy:     BSKY_READ_RETRY_POLICY,
             deps:       this.retryDeps,
@@ -235,34 +236,30 @@ export class BlueskyClient {
         limit?:    number,
         cursor?:   string
     ): Promise<{ items: BskyFeedItem[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const didCache = this.createDIDCache();
-                if(feedName === undefined || feedName === 'following') {
-                    const response = await this.agent.getTimeline({ limit, cursor });
-                    return {
-                        items:  await Promise.all(response.data.feed.map(item => this.normalizeFeedItem(item, didCache))),
-                        cursor: response.data.cursor,
-                    };
-                }
-
-                let feedUri: string;
-                if(feedName === 'for-you') {
-                    feedUri = FOR_YOU_FEED_URI;
-                } else if(feedName === 'discover') {
-                    feedUri = DISCOVER_FEED_URI;
-                } else {
-                    feedUri = feedName;
-                }
-
-                const response = await this.agent.app.bsky.feed.getFeed({ feed: feedUri, limit, cursor });
+        return this.read('Failed to fetch feed', async () => {
+            const didCache = this.createDIDCache();
+            if(feedName === undefined || feedName === 'following') {
+                const response = await this.agent.getTimeline({ limit, cursor });
                 return {
                     items:  await Promise.all(response.data.feed.map(item => this.normalizeFeedItem(item, didCache))),
                     cursor: response.data.cursor,
                 };
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to fetch feed');
             }
+
+            let feedUri: string;
+            if(feedName === 'for-you') {
+                feedUri = FOR_YOU_FEED_URI;
+            } else if(feedName === 'discover') {
+                feedUri = DISCOVER_FEED_URI;
+            } else {
+                feedUri = feedName;
+            }
+
+            const response = await this.agent.app.bsky.feed.getFeed({ feed: feedUri, limit, cursor });
+            return {
+                items:  await Promise.all(response.data.feed.map(item => this.normalizeFeedItem(item, didCache))),
+                cursor: response.data.cursor,
+            };
         });
     }
 
@@ -274,17 +271,13 @@ export class BlueskyClient {
         limit?:  number,
         cursor?: string
     ): Promise<{ items: BskyFeedItem[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const didCache = this.createDIDCache();
-                const response = await this.agent.getAuthorFeed({ actor, limit, cursor });
-                return {
-                    items:  await Promise.all(response.data.feed.map(item => this.normalizeFeedItem(item, didCache))),
-                    cursor: response.data.cursor,
-                };
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to fetch author feed');
-            }
+        return this.read('Failed to fetch author feed', async () => {
+            const didCache = this.createDIDCache();
+            const response = await this.agent.getAuthorFeed({ actor, limit, cursor });
+            return {
+                items:  await Promise.all(response.data.feed.map(item => this.normalizeFeedItem(item, didCache))),
+                cursor: response.data.cursor,
+            };
         });
     }
 
@@ -292,25 +285,18 @@ export class BlueskyClient {
      * Fetch a single post by AT URI.
      */
     async getPost(uri: string): Promise<BskyPost> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const response = await this.agent.getPosts({ uris: [uri] });
-                const posts    = response.data.posts;
-                // Stryker disable next-line llm: posts is PostView[] by the @atproto getPosts output schema, so a nullish guard and `|| 0` on its length are both no-ops
-                if(posts.length === 0) {
-                    throw new BskyError('Post not found', undefined, { uri });
-                }
-                const post = posts[0];
-                if(post === undefined) {
-                    throw new InvariantViolationError('getPost', 'posts[0] undefined after posts.length === 0 guard');
-                }
-                return await this.normalizePost(post);
-            } catch (err: unknown) {
-                if(err instanceof BskyError) {
-                    throw err;
-                }
-                throw this.mapError(err, 'Failed to fetch post');
+        return this.read('Failed to fetch post', async () => {
+            const response = await this.agent.getPosts({ uris: [uri] });
+            const posts    = response.data.posts;
+            // Stryker disable next-line llm: posts is PostView[] by the @atproto getPosts output schema, so a nullish guard and `|| 0` on its length are both no-ops
+            if(posts.length === 0) {
+                throw new BskyError('Post not found', undefined, { uri });
             }
+            const post = posts[0];
+            if(post === undefined) {
+                throw new InvariantViolationError('getPost', 'posts[0] undefined after posts.length === 0 guard');
+            }
+            return this.normalizePost(post);
         });
     }
 
@@ -321,18 +307,14 @@ export class BlueskyClient {
         limit?:  number,
         cursor?: string
     ): Promise<{ notifications: BskyNotification[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const response = await this.agent.listNotifications({ limit, cursor });
-                return {
-                    notifications: response.data.notifications
-                        .filter(n => this.isKnownNotificationReason(n.reason))
-                        .map(n => this.normalizeNotification(n)),
-                    cursor: response.data.cursor,
-                };
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to fetch notifications');
-            }
+        return this.read('Failed to fetch notifications', async () => {
+            const response = await this.agent.listNotifications({ limit, cursor });
+            return {
+                notifications: response.data.notifications
+                    .filter(n => this.isKnownNotificationReason(n.reason))
+                    .map(n => this.normalizeNotification(n)),
+                cursor: response.data.cursor,
+            };
         });
     }
 
@@ -341,24 +323,18 @@ export class BlueskyClient {
      * If no timestamp is provided, the current time is used.
      */
     async updateNotificationsSeen(seenAt?: string): Promise<void> {
-        try {
+        return this.call('Failed to update notifications seen', async () => {
             await this.agent.updateSeenNotifications(seenAt ?? new Date().toISOString());
-        } catch (err: unknown) {
-            throw this.mapError(err, 'Failed to update notifications seen');
-        }
+        });
     }
 
     /**
      * Fetch a user profile by DID or handle.
      */
     async getProfile(actor: string): Promise<BskyAuthor> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const response = await this.agent.getProfile({ actor });
-                return this.normalizeDetailedProfile(response.data);
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to fetch profile');
-            }
+        return this.read('Failed to fetch profile', async () => {
+            const response = await this.agent.getProfile({ actor });
+            return this.normalizeDetailedProfile(response.data);
         });
     }
 
@@ -370,17 +346,13 @@ export class BlueskyClient {
         limit?:  number,
         cursor?: string
     ): Promise<{ posts: BskyPost[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const didCache = this.createDIDCache();
-                const response = await this.agent.app.bsky.feed.searchPosts({ q: query, limit, cursor });
-                return {
-                    posts:  await Promise.all(response.data.posts.map(post => this.normalizePost(post, didCache))),
-                    cursor: response.data.cursor,
-                };
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to search posts');
-            }
+        return this.read('Failed to search posts', async () => {
+            const didCache = this.createDIDCache();
+            const response = await this.agent.app.bsky.feed.searchPosts({ q: query, limit, cursor });
+            return {
+                posts:  await Promise.all(response.data.posts.map(post => this.normalizePost(post, didCache))),
+                cursor: response.data.cursor,
+            };
         });
     }
 
@@ -388,11 +360,9 @@ export class BlueskyClient {
      * Like a post identified by a strong ref (AT URI + CID).
      */
     async likePost(ref: BskyStrongRef): Promise<void> {
-        try {
+        return this.call('Failed to like post', async () => {
             await this.agent.like(ref.uri, ref.cid);
-        } catch (err: unknown) {
-            throw this.mapError(err, 'Failed to like post');
-        }
+        });
     }
 
     /**
@@ -401,7 +371,7 @@ export class BlueskyClient {
      * Throws BskyValidationError if the text is too long.
      */
     async validatePostText(text: string): Promise<void> {
-        await this.buildValidatedRichText(text);
+        await this.buildValidatedRichText(text, POST_LIMIT);
     }
 
     /**
@@ -410,31 +380,17 @@ export class BlueskyClient {
      * Throws BskyValidationError if the text is too long.
      */
     async validateDMText(text: string): Promise<void> {
-        await this.buildValidatedDMRichText(text);
+        await this.buildValidatedRichText(text, DM_LIMIT);
     }
 
     /**
-     * Build a validated RichText instance for posting.
-     * Detects facets and validates grapheme length against the post limit.
+     * Build a RichText instance, detect its facets and validate its grapheme length against the limit.
      */
-    private async buildValidatedRichText(text: string): Promise<RichText> {
+    private async buildValidatedRichText(text: string, limit: TextLimit): Promise<RichText> {
         const rt = new this.api.RichText({ text });
         await rt.detectFacets(this.agent);
-        if(rt.graphemeLength > BSKY_MAX_GRAPHEME_LENGTH) {
-            throw new BskyValidationError(`Post exceeds ${BSKY_MAX_GRAPHEME_LENGTH} graphemes (${rt.graphemeLength})`, { graphemeLength: rt.graphemeLength });
-        }
-        return rt;
-    }
-
-    /**
-     * Build a validated RichText instance for direct messages.
-     * Detects facets and validates grapheme length against the DM limit.
-     */
-    private async buildValidatedDMRichText(text: string): Promise<RichText> {
-        const rt = new this.api.RichText({ text });
-        await rt.detectFacets(this.agent);
-        if(rt.graphemeLength > BSKY_DM_MAX_GRAPHEME_LENGTH) {
-            throw new BskyValidationError(`DM exceeds ${BSKY_DM_MAX_GRAPHEME_LENGTH} graphemes (${rt.graphemeLength})`, { graphemeLength: rt.graphemeLength });
+        if(rt.graphemeLength > limit.graphemes) {
+            throw new BskyValidationError(`${limit.kind} exceeds ${limit.graphemes} graphemes (${rt.graphemeLength})`, { graphemeLength: rt.graphemeLength });
         }
         return rt;
     }
@@ -444,16 +400,11 @@ export class BlueskyClient {
      * Detects RichText facets (mentions, links, tags) and validates grapheme length.
      */
     async sendPost(text: string): Promise<BskyStrongRef> {
-        try {
-            const rt       = await this.buildValidatedRichText(text);
+        return this.call('Failed to send post', async () => {
+            const rt       = await this.buildValidatedRichText(text, POST_LIMIT);
             const response = await this.agent.post({ text: rt.text, facets: rt.facets });
             return { uri: createAtUri(response.uri), cid: createCid(response.cid) };
-        } catch (err: unknown) {
-            if(err instanceof BskyValidationError) {
-                throw err;
-            }
-            throw this.mapError(err, 'Failed to send post');
-        }
+        });
     }
 
     /**
@@ -462,8 +413,8 @@ export class BlueskyClient {
      * Detects RichText facets and validates grapheme length.
      */
     async replyToPost(text: string, reply: BskyReplyInput, signal?: AbortSignal): Promise<BskyStrongRef> {
-        try {
-            const rt       = await this.buildValidatedRichText(text);
+        return this.call('Failed to reply to post', async () => {
+            const rt       = await this.buildValidatedRichText(text, POST_LIMIT);
             const root     = reply.root ?? reply.parent;
             const response = await this.agent.com.atproto.repo.createRecord({
                 repo:       this.agent.assertDid,
@@ -480,12 +431,7 @@ export class BlueskyClient {
                 },
             }, { signal });
             return { uri: createAtUri(response.data.uri), cid: createCid(response.data.cid) };
-        } catch (err: unknown) {
-            if(err instanceof BskyValidationError) {
-                throw err;
-            }
-            throw this.mapError(err, 'Failed to reply to post');
-        }
+        });
     }
 
     /**
@@ -494,7 +440,7 @@ export class BlueskyClient {
      * Returns { alreadyFollowing: false } when a new follow was created.
      */
     async follow(actor: string): Promise<{ alreadyFollowing: boolean }> {
-        try {
+        return this.call('Failed to follow user', async () => {
             const response  = await this.agent.getProfile({ actor });
             const followUri = response.data.viewer?.following;
 
@@ -504,9 +450,7 @@ export class BlueskyClient {
 
             await this.agent.follow(response.data.did);
             return { alreadyFollowing: false };
-        } catch (err: unknown) {
-            throw this.mapError(err, 'Failed to follow user');
-        }
+        });
     }
 
     /**
@@ -515,7 +459,7 @@ export class BlueskyClient {
      * Returns { wasFollowing: true } when the follow was removed.
      */
     async unfollow(actor: string): Promise<{ wasFollowing: boolean }> {
-        try {
+        return this.call('Failed to unfollow user', async () => {
             const response  = await this.agent.getProfile({ actor });
             const followUri = response.data.viewer?.following;
 
@@ -525,9 +469,7 @@ export class BlueskyClient {
 
             await this.agent.deleteFollow(followUri);
             return { wasFollowing: true };
-        } catch (err: unknown) {
-            throw this.mapError(err, 'Failed to unfollow user');
-        }
+        });
     }
 
     /**
@@ -539,20 +481,13 @@ export class BlueskyClient {
         readState?: string,
         status?:    string
     ): Promise<{ conversations: BskyConversation[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const didCache = this.createDIDCache();
-                const response = await this.requireChatAgent().chat.bsky.convo.listConvos({ limit, cursor, readState, status });
-                return {
-                    conversations: await Promise.all(response.data.convos.map(convo => this.normalizeConversation(convo, didCache))),
-                    cursor:        response.data.cursor,
-                };
-            } catch (err: unknown) {
-                if(err instanceof BskyError) {
-                    throw err;
-                }
-                throw this.mapError(err, 'Failed to list conversations');
-            }
+        return this.read('Failed to list conversations', async () => {
+            const didCache = this.createDIDCache();
+            const response = await this.requireChatAgent().chat.bsky.convo.listConvos({ limit, cursor, readState, status });
+            return {
+                conversations: await Promise.all(response.data.convos.map(convo => this.normalizeConversation(convo, didCache))),
+                cursor:        response.data.cursor,
+            };
         });
     }
 
@@ -560,16 +495,11 @@ export class BlueskyClient {
      * Get or create a conversation for a set of member DIDs.
      */
     async getConversationForMembers(memberDids: string[]): Promise<BskyConversation> {
-        try {
+        return this.call('Failed to get conversation for members', async () => {
             const response = await this.requireChatAgent().chat.bsky.convo.getConvoForMembers({ members: memberDids });
             // Stryker disable next-line LlmNullish: the lexicon output requires convo, so it is always an object; if it were absent, undefined and null both throw a TypeError at the first `convo.id` read in normalizeConversation and reach the same BskyError, differing only in the engine's wording of originalMessage.
-            return await this.normalizeConversation(response.data.convo);
-        } catch (err: unknown) {
-            if(err instanceof BskyError) {
-                throw err;
-            }
-            throw this.mapError(err, 'Failed to get conversation for members');
-        }
+            return this.normalizeConversation(response.data.convo);
+        });
     }
 
     /**
@@ -580,24 +510,17 @@ export class BlueskyClient {
         limit?:  number,
         cursor?: string
     ): Promise<{ messages: BskyDirectMessage[], cursor?: string }> {
-        return this.withRateLimitRetry(async () => {
-            try {
-                const didCache = this.createDIDCache();
-                const response = await this.requireChatAgent().chat.bsky.convo.getMessages({ convoId, limit, cursor });
-                return {
-                    messages: await Promise.all(
-                        response.data.messages
-                            .filter(msg => this.api.ChatBskyConvoDefs.isMessageView(msg))
-                            .map(msg => this.normalizeMessage(msg as ChatBskyConvoDefs.MessageView, didCache))
-                    ),
-                    cursor: response.data.cursor,
-                };
-            } catch (err: unknown) {
-                if(err instanceof BskyError) {
-                    throw err;
-                }
-                throw this.mapError(err, 'Failed to get messages');
-            }
+        return this.read('Failed to get messages', async () => {
+            const didCache = this.createDIDCache();
+            const response = await this.requireChatAgent().chat.bsky.convo.getMessages({ convoId, limit, cursor });
+            return {
+                messages: await Promise.all(
+                    response.data.messages
+                        .filter(msg => this.api.ChatBskyConvoDefs.isMessageView(msg))
+                        .map(msg => this.normalizeMessage(msg as ChatBskyConvoDefs.MessageView, didCache))
+                ),
+                cursor: response.data.cursor,
+            };
         });
     }
 
@@ -611,24 +534,17 @@ export class BlueskyClient {
         options: { limit?: number, cursor?: string, signal?: AbortSignal } = {}
     ): Promise<{ messages: BskyMessageLogEntry[], cursor?: string }> {
         const { limit, cursor, signal } = options;
-        return this.withRateLimitRetry(async () => {
-            try {
-                const response = await this.requireChatAgent().chat.bsky.convo.getMessages({ convoId, limit, cursor }, { signal });
-                const messages: BskyMessageLogEntry[] = [];
-                for(const msg of response.data.messages) {
-                    if(this.api.ChatBskyConvoDefs.isMessageView(msg)) {
-                        messages.push({ id: msg.id, senderDid: msg.sender.did, sentAt: msg.sentAt, text: msg.text, deleted: false });
-                    } else if(this.api.ChatBskyConvoDefs.isDeletedMessageView(msg)) {
-                        messages.push({ id: msg.id, senderDid: msg.sender.did, sentAt: msg.sentAt, deleted: true });
-                    }
+        return this.read('Failed to get message log', async () => {
+            const response = await this.requireChatAgent().chat.bsky.convo.getMessages({ convoId, limit, cursor }, { signal });
+            const messages: BskyMessageLogEntry[] = [];
+            for(const msg of response.data.messages) {
+                if(this.api.ChatBskyConvoDefs.isMessageView(msg)) {
+                    messages.push({ id: msg.id, senderDid: msg.sender.did, sentAt: msg.sentAt, text: msg.text, deleted: false });
+                } else if(this.api.ChatBskyConvoDefs.isDeletedMessageView(msg)) {
+                    messages.push({ id: msg.id, senderDid: msg.sender.did, sentAt: msg.sentAt, deleted: true });
                 }
-                return { messages, cursor: response.data.cursor };
-            } catch (err: unknown) {
-                if(err instanceof BskyError) {
-                    throw err;
-                }
-                throw this.mapError(err, 'Failed to get message log');
             }
+            return { messages, cursor: response.data.cursor };
         });
     }
 
@@ -640,16 +556,12 @@ export class BlueskyClient {
         options: { limit?: number, cursor?: string, signal?: AbortSignal } = {}
     ): Promise<{ records: BskyOwnPostRecord[], cursor?: string }> {
         const { limit, cursor, signal } = options;
-        return this.withRateLimitRetry(async () => {
-            try {
-                const response = await this.agent.com.atproto.repo.listRecords(
-                    { repo: this.agent.assertDid, collection: 'app.bsky.feed.post', limit, cursor },
-                    { signal }
-                );
-                return { records: response.data.records.map(record => toOwnPostRecord(record.uri, record.value)), cursor: response.data.cursor };
-            } catch (err: unknown) {
-                throw this.mapError(err, 'Failed to list own post records');
-            }
+        return this.read('Failed to list own post records', async () => {
+            const response = await this.agent.com.atproto.repo.listRecords(
+                { repo: this.agent.assertDid, collection: 'app.bsky.feed.post', limit, cursor },
+                { signal }
+            );
+            return { records: response.data.records.map(record => toOwnPostRecord(record.uri, record.value)), cursor: response.data.cursor };
         });
     }
 
@@ -663,33 +575,23 @@ export class BlueskyClient {
      * Validates text length against the 1000-grapheme DM limit.
      */
     async sendDirectMessage(convoId: string, text: string, signal?: AbortSignal): Promise<BskyDirectMessage> {
-        try {
-            const rt = await this.buildValidatedDMRichText(text);
+        return this.call('Failed to send direct message', async () => {
+            const rt = await this.buildValidatedRichText(text, DM_LIMIT);
             const response = await this.requireChatAgent().chat.bsky.convo.sendMessage({
                 convoId,
                 message: { text: rt.text, facets: rt.facets },
             }, { signal });
-            return await this.normalizeMessage(response.data);
-        } catch (err: unknown) {
-            if(err instanceof BskyError) {
-                throw err;
-            }
-            throw this.mapError(err, 'Failed to send direct message');
-        }
+            return this.normalizeMessage(response.data);
+        });
     }
 
     /**
      * Mark a conversation as read.
      */
     async markConversationRead(convoId: string): Promise<void> {
-        try {
+        return this.call('Failed to mark conversation as read', async () => {
             await this.requireChatAgent().chat.bsky.convo.updateRead({ convoId });
-        } catch (err: unknown) {
-            if(err instanceof BskyError) {
-                throw err;
-            }
-            throw this.mapError(err, 'Failed to mark conversation as read');
-        }
+        });
     }
 
     // ---------------------------------------------------------------------------
@@ -915,7 +817,7 @@ export class BlueskyClient {
         // rejects (failed lookups fall back to the raw DID), which means the cached promise is
         // safe to reuse even when the profile lookup fails — no thundering-herd retry.
         // Using this.getProfile() (the public wrapper) instead of this.agent.getProfile() directly
-        // so that 429 responses are retried via withRateLimitRetry before the catch fallback fires.
+        // so that 429 responses are retried via read() before the catch fallback fires.
         const promise = this.getProfile(did)
             .then(author => author.handle)
             .catch((error: unknown) => {
@@ -1013,22 +915,23 @@ export class BlueskyClient {
     // ---------------------------------------------------------------------------
 
     private mapError(err: unknown, message: string, notifyHealthRegistry = true): BskyError {
-        if(isXRPCError(err)) {
-            if(err.status === HTTP_STATUS.AUTH_REQUIRED) {
+        if(err instanceof XRPCError) {
+            const status: number = err.status;
+            // The agent renews an expired session itself; when that fails too, the 400 that named it comes back.
+            if(status === HTTP_STATUS.AUTH_REQUIRED || (status === HTTP_STATUS.BAD_REQUEST && err.error === 'ExpiredToken')) {
                 if(notifyHealthRegistry) {
                     this.healthRegistry?.sendEvent('bsky', { type: 'CONNECTION_LOST', error: err.message });
                 }
                 return new BskyAuthError(message, { originalMessage: err.message, error: err.error });
             }
-            if(err.status === HTTP_STATUS.RATE_LIMITED) {
-                const retryAfterMs = extractRateLimitRetryAfterMs(err.headers);
+            if(status === HTTP_STATUS.RATE_LIMITED) {
                 return new BskyRateLimitError(message, {
                     originalMessage: err.message,
                     error:           err.error,
-                    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+                    ...rateLimitTiming(err.headers),
                 });
             }
-            return new BskyError(message, undefined, { originalMessage: err.message, error: err.error, status: err.status });
+            return new BskyError(message, undefined, { originalMessage: err.message, error: err.error, status });
         }
 
         if(err instanceof Error) {

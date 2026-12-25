@@ -130,7 +130,7 @@ function realHarness(generator: SynopsisGenerator, options: { beforeAttach?: (st
 }
 
 function envelope(overrides: Partial<EnvelopeMeta> = {}): EnvelopeMeta {
-    return { id: 'env-1', kind: 'discord', queuedAt: T1, ...overrides };
+    return { id: 'env-1', kind: 'discord', ...overrides };
 }
 
 /** A promise the test settles by hand, so generations can complete out of order. */
@@ -247,7 +247,7 @@ describe('attachTurnSynopsis', () => {
         h.ledgerStore.dispatch({ type: 'turn_submitted', envelope: envelope(), at: T1 });
 
         h.ledgerStore.dispatch({ type: 'sdk_frame', frame: frames.assistantText('thinking'), at: T2 });
-        h.ledgerStore.dispatch({ type: 'interrupt_requested', at: T2 });
+        h.ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: 1, at: T2 });
 
         expect(h.handlers).toHaveLength(1);
     });
@@ -282,7 +282,7 @@ describe('attachTurnSynopsis', () => {
         expect(h.handlers[0]?.deps.userMessage).toBe('already running');
 
         // The adopted turn is tracked, so its own later ledger events do not open a second one.
-        h.ledgerStore.dispatch({ type: 'tick', rssBytes: 1, at: T2 });
+        h.ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: 1, at: T2 });
         expect(h.handlers).toHaveLength(1);
 
         // And frames still route to it.

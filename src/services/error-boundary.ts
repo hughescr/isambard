@@ -16,7 +16,7 @@ export interface ErrorBoundaryLogger {
 
 /**
  * Result returned by registerErrorBoundaries, allowing the caller to
- * remove the handlers (e.g., during hot-reload or test teardown).
+ * remove the handlers (e.g., during test teardown).
  */
 export interface ErrorBoundaryRegistration {
     /** Remove both process handlers registered by registerErrorBoundaries. */
@@ -32,8 +32,7 @@ export interface ErrorBoundaryRegistration {
  * - `uncaughtException`: logs the error then calls `process.exit(1)` to ensure
  *   the process terminates after an unrecoverable synchronous exception.
  *
- * Returns an `unregister()` function that removes both handlers. Call it during
- * hot-reload teardown to prevent duplicate handlers accumulating over time.
+ * Returns an `unregister()` function that removes both handlers.
  *
  * @param boundaryLogger - Structured logger to use for error output
  * @returns Registration object with an `unregister()` method

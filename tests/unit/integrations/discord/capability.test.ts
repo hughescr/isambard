@@ -1,8 +1,8 @@
 import { afterEach, describe, test, expect, expectTypeOf, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
-import { ChannelNotFoundByIdError } from '../../../../src/errors';
-import { DiscordCapabilityImpl, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
+import { ChannelNotAccessibleError, ChannelNotFoundByIdError } from '../../../../src/errors';
+import { DiscordCapabilityImpl, sendApprovalCard, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
@@ -52,10 +52,8 @@ function makeOutboxItem(overrides: Partial<OutboxItem>): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     {},
-        priority:    'medium',
         dedupeKey:   'dedupe',
         progress:    { attemptCount: 0 },
-        epoch:       0,
         ...overrides,
     };
 }
@@ -79,15 +77,11 @@ function makeClient(channel?: TextChannel | null): Client {
 
 function makeCapability(
     registryAvailable: boolean,
-    outboxBackend?: OutboxBackend
+    outboxBackend = makeOutboxBackend()
 ): { cap: DiscordCapabilityImpl, registry: ServiceHealthRegistry, logger: DiscordCapabilityLogger } {
     const registry = makeRegistry(registryAvailable);
     const logger   = makeLogger();
-    const deps: DiscordCapabilityDeps = {
-        registry,
-        logger,
-        ...(outboxBackend === undefined ? {} : { outboxBackend }),
-    };
+    const deps: DiscordCapabilityDeps = { registry, logger, outboxBackend };
     const cap = new DiscordCapabilityImpl(deps);
     return { cap, registry, logger };
 }
@@ -220,7 +214,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         if(result.status === 'sent') {
             expect(result.message).toBe(sentMessage);
         }
-        expect(channel.send).toHaveBeenCalledWith('Hello world');
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({ content: expect.stringMatching(/^Hello world /u), nonce: expect.any(String), enforceNonce: true });
     });
 
     test('when ready and channel found: sends object content (embeds/components)', async () => {
@@ -233,7 +227,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const content = { embeds: [], components: [] };
         const result  = await cap.sendToChannel(createChannelId('channel-1'), content);
         expect(result).toEqual({ status: 'sent', message: sentMessage });
-        expect(channel.send).toHaveBeenCalledWith(content);
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({ ...content, content: expect.any(String), nonce: expect.any(String), enforceNonce: true });
     });
 
     test('accepts text, or embeds and components, but never both in one payload', async () => {
@@ -258,7 +252,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
     test('copies a completion onto the queued item and omits it when none is given', async () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
-        const completion = { kind: 'email_approval_card', draftUid: 9, edits: 1 } as const;
+        const completion = { kind: 'email_approval_card', draftUid: 9 } as const;
 
         await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { completion });
         await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
@@ -272,10 +266,10 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
 
-        await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { priority: 'high' });
+        await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { type: 'perch_output' });
 
         const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0]?.[0] as OutboxItem;
-        expect(item.priority).toBe('high');
+        expect(item.type).toBe('perch_output');
         expect(Object.keys(item)).not.toContain('completion');
     });
 
@@ -455,37 +449,6 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
     });
 
-    test('when not ready and no outbox: returns {status: unavailable}', async () => {
-        const { cap } = makeCapability(false);
-        // No client, no outbox
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
-        expect(result.status).toBe('unavailable');
-    });
-
-    test('when not ready with skipOutbox=true: returns {status: unavailable}', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { skipOutbox: true });
-        expect(result.status).toBe('unavailable');
-        expect(outbox.enqueue).not.toHaveBeenCalled();
-    });
-
-    test('when send fails with skipOutbox=true: returns {status: unavailable} without queuing', async () => {
-        const channel = makeChannel(async () => {
-            throw new Error('fail');
-        });
-        const client  = makeClient(channel);
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(true, outbox);
-        cap.setClient(client);
-
-        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { skipOutbox: true });
-        expect(result.status).toBe('unavailable');
-        expect(outbox.enqueue).not.toHaveBeenCalled();
-    });
-
     test('outbox item has correct service=discord and destination=channelId', async () => {
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
@@ -517,25 +480,6 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(item.type).toBe('perch_output');
     });
 
-    test('outbox item default priority is medium', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello');
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.priority).toBe('medium');
-    });
-
-    test('outbox item custom priority overrides default', async () => {
-        const outbox   = makeOutboxBackend();
-        const { cap }  = makeCapability(false, outbox);
-        const options: SendOptions = { priority: 'high' };
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', options);
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.priority).toBe('high');
-    });
-
     test('outbox item has valid uuid id and ISO createdAt', async () => {
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
@@ -565,30 +509,11 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(randomUuid).toHaveBeenCalledTimes(3);
     });
 
-    test('outbox item custom epoch overrides default 0', async () => {
-        const outbox   = makeOutboxBackend();
-        const { cap }  = makeCapability(false, outbox);
-        const options: SendOptions = { epoch: 5 };
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', options);
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.epoch).toBe(5);
-    });
-
-    test('outbox item default epoch is 0', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello');
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.epoch).toBe(0);
-    });
-
     test('every queued item gets its own dedupeKey, which no sender can choose', async () => {
         expectTypeOf<TextSendOptions>().not.toHaveProperty('dedupeKey');
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
-        const shared  = { priority: 'high', dedupeKey: 'shared' } as const;
+        const shared  = { type: 'agent_response', dedupeKey: 'shared' } as const;
 
         await cap.sendToChannel(createChannelId('ch-1'), 'Hello', shared);
         await cap.sendText(createChannelId('ch-1'), 'Hello', shared);
@@ -661,6 +586,60 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(item.payload.components?.[0]).not.toBeInstanceOf(ActionRowBuilder);
         // eslint-disable-next-line unicorn/prefer-structured-clone -- JSON round trip verifies durable JSON serialisability, not cloning.
         expect(JSON.parse(JSON.stringify(item.payload))).toEqual(item.payload);
+    });
+});
+
+describe('sendApprovalCard', () => {
+    const adminChannel = createChannelId('admin');
+    const card = { embeds: [new EmbedBuilder().setTitle('Approval needed')] };
+
+    test('resolves for a card that was sent, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const channel = makeChannel();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(channel));
+
+        await sendApprovalCard(cap, adminChannel, card, 'bsky_approval');
+
+        expect(channel.send).toHaveBeenCalledTimes(1);
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('resolves for a card that was queued, with its type', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+
+        await sendApprovalCard(cap, adminChannel, card, 'contact_approval');
+
+        expect(outbox.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ destination: adminChannel, type: 'contact_approval' }));
+    });
+
+    test('rejects when the channel cannot take messages, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(null));
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toEqual(new ChannelNotAccessibleError(adminChannel));
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('rejects once sending has stopped, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+        await cap.stop();
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toEqual(new ChannelNotAccessibleError(adminChannel));
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('passes on a failure to queue the card', async () => {
+        const outbox = makeOutboxBackend();
+        outbox.enqueue = mock(async () => {
+            throw new Error('outbox down');
+        });
+        const { cap } = makeCapability(false, outbox);
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toThrow('outbox down');
     });
 });
 
@@ -946,6 +925,22 @@ describe('DiscordCapabilityImpl.fetchChannel', () => {
         const result = await cap.fetchChannel(createChannelId('ch-1'));
         expect(result).toBeNull();
         expect(logger.warn).toHaveBeenCalledWith({ error: 'network error', channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
+    });
+
+    test('when Discord says that the channel does not exist: passes its error on', async () => {
+        const deleted = Object.assign(new Error('Unknown Channel'), { status: 404, code: 10_003 });
+        const { cap, logger } = makeCapability(true);
+        cap.setClient({ channels: { fetch: mock().mockRejectedValue(deleted) } } as unknown as Client);
+
+        await expect(cap.fetchChannel(createChannelId('ch-1'))).rejects.toBe(deleted);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test('when Discord refuses access: returns null, because access can come back', async () => {
+        const { cap } = makeCapability(true);
+        cap.setClient({ channels: { fetch: mock().mockRejectedValue(Object.assign(new Error('Missing Access'), { status: 403, code: 50_001 })) } } as unknown as Client);
+
+        expect(await cap.fetchChannel(createChannelId('ch-1'))).toBeNull();
     });
 
     test('when fetch throws: logs a warning', async () => {

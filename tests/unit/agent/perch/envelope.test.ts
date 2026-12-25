@@ -1,11 +1,10 @@
 import { describe, test, expect } from 'bun:test';
 import {
     buildPerchSlotEnvelope,
-    buildPerchWrapUpEnvelope,
     computeSlotEndsAt
 } from '@/agent/perch/envelope';
 
-const now = new Date('2026-09-04T22:07:00Z');
+const now = new Date('2026-09-04T21:07:00Z');
 const timezone = 'America/Los_Angeles';
 const timeHeader = '## Current Time\n- Izzy: 2026-09-04T14:07:00 America/Los_Angeles (Friday afternoon)';
 
@@ -17,7 +16,7 @@ describe('computeSlotEndsAt', () => {
 
     test('uses a distinct duration correctly (ArithmeticOperator survivor guard)', () => {
         const endsAt = computeSlotEndsAt(now, 5);
-        expect(endsAt).toEqual(new Date('2026-09-04T22:12:00Z'));
+        expect(endsAt).toEqual(new Date('2026-09-04T21:12:00Z'));
     });
 });
 
@@ -28,7 +27,7 @@ describe('buildPerchSlotEnvelope', () => {
             slot: 'evening', now, timezone, endsAt, timeHeader, perchContext: 'Nothing urgent is pending.',
         });
 
-        const header = '[PERCH · Evening (6-8pm Pacific) slot · 2026-09-04 14:07 PT · ends 14:52]';
+        const header = '[PERCH · Evening (6pm-8pm Pacific) slot · 2026-09-04 14:07 PT · ends 14:52]';
         expect(envelope.text.startsWith(`${header}\n\n${timeHeader}`)).toBe(true);
         expect(envelope.kind).toBe('perch');
     });
@@ -103,26 +102,10 @@ describe('buildPerchSlotEnvelope', () => {
         // The FULL block passed in comes through unchanged...
         expect(envelope.text).toContain(perchContext);
         // ...and there is no bracketed Discord-delta-style section this builder could even
-        // render one of: buildPerchSlotEnvelope/buildPerchEnvelope have no calendarChanged/
+        // render one of: buildPerchSlotEnvelope/buildPerchEnvelope have no calendarAgenda/
         // stateChanged/healthNote params to source one from (see BuildPerchSlotEnvelopeParams).
         expect(envelope.text).not.toContain('[Calendar]');
         expect(envelope.text).not.toContain('[State changed]');
         expect(envelope.text).not.toContain('[Service health]');
-    });
-});
-
-describe('buildPerchWrapUpEnvelope', () => {
-    test('renders the wrap-up header with leadMinutes', () => {
-        const envelope = buildPerchWrapUpEnvelope({ now, leadMinutes: 5 });
-
-        expect(envelope.text).toContain('[WRAP-UP · perch slot ends in 5 min]');
-        expect(envelope.kind).toBe('wrapup');
-    });
-
-    test('uses a distinct leadMinutes value correctly (literal survivor guard)', () => {
-        const envelope = buildPerchWrapUpEnvelope({ now, leadMinutes: 9 });
-
-        expect(envelope.text).toContain('9 min');
-        expect(envelope.text).not.toContain('5 min');
     });
 });

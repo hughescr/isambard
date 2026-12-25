@@ -11,6 +11,7 @@ import { createFakeOperationalStateStore, type FakeOperationalStateStore } from 
 import { mockLogger } from '../../../../setup';
 import { systemClock, type Conductor } from '@/agent';
 import { createBootRecoveryRuntime } from '@/app/runtime';
+import type { DiscordCapability } from '@/integrations/discord/capability';
 import type { ChannelRegistryManager, ResponseRouter } from '@/integrations/discord/channel-registry';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
@@ -18,7 +19,6 @@ import { createIngressGate } from '@/integrations/discord/ingress-gate';
 import { createMessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { runConductorInboxInit } from '@/integrations/discord/setup/catchup-setup';
 import { createChannelId, createGuildId, DM_SCOPE, type ChannelId } from '@/integrations/discord/types';
 
@@ -70,8 +70,12 @@ describe('messages found again after a restart', () => {
     /** The channels that the registry knows. One whose lookup failed is not among them. */
     let registered: ChannelId[];
     let channelRequests: string[];
+    let maxCatchUpMessages: number;
+    const summarizeMessageBatch = mock(async () => []);
 
     beforeEach(() => {
+        maxCatchUpMessages = 100;
+        summarizeMessageBatch.mockClear();
         jest.useFakeTimers();
         jest.setSystemTime(new Date(T0 + HOUR_MS));
         store = createFakeOperationalStateStore();
@@ -138,8 +142,9 @@ describe('messages found again after a restart', () => {
             checkpointManager:    new CheckpointManager({ store }),
             messageSearchService: createMessageSearchService({
                 fetcher:    createMessageFetcher(fakeClient()),
-                summarizer: { summarizeMessageBatch: async () => [] },
+                summarizer: { summarizeMessageBatch },
             }),
+            config:          { maxCatchUpMessages },
             channelRegistry: {
                 getUnmutedChannels:        async () => registered.map(channelId => ({ channelId, channelName: `#${channelId}`, guildId, isMuted: false })),
                 processesOrdinaryMessages: async (channelId: ChannelId, isDM: boolean) => isDM || !muted.has(channelId),
@@ -182,6 +187,24 @@ describe('messages found again after a restart', () => {
         await receive(inbox, interrupted);
 
         expect(await replayedIds()).toEqual([interrupted.id]);
+    });
+
+    test('no summary is made of the missed messages beyond the limit, by the replay or by the unread load', async () => {
+        const inbox = start();
+        const [answered, first, second] = [post(0), post(5000), post(6000)];
+        await receive(inbox, answered);
+        await answer(inbox, answered);
+        await receive(inbox, first, second);
+        discord.push(post(7000), post(8000));
+        // Each search also finds the message at which it starts, and that one counts.
+        maxCatchUpMessages = 2;
+
+        const restarted = start();
+        await restarted.replayUnhandled();
+        await restarted.loadUnread();
+
+        expect(restarted.getChannelMessages(general).map(message => message.timestamp)).toEqual(['2026-01-10T12:00:07.000Z']);
+        expect(summarizeMessageBatch).not.toHaveBeenCalled();
     });
 
     test('every unanswered message is found, oldest first, and nothing newer than the last receipt', async () => {
@@ -1166,7 +1189,7 @@ describe('messages found again after a restart', () => {
                 conversationConductor: { submit, appendWithoutTurn: () => undefined } as unknown as Conductor,
                 recoveryRuntime:       createBootRecoveryRuntime(journal, systemClock, logger, new Date()),
                 responseRouter:        {} as ResponseRouter,
-                rateLimiter:           {} as DiscordRateLimiter,
+                discordCapability:     {} as DiscordCapability,
             });
             return { live, prompts, unread: inbox.getChannelMessages(general).map(message => message.id) };
         }

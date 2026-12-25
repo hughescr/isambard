@@ -177,6 +177,7 @@ describe('DMTracker', () => {
             expect(upsertCall.channelId).toBe(channelId);
             expect(upsertCall.guildId).toBe('DM');
             expect(upsertCall.channelName).toBe('@alice');
+            expect(upsertCall.recipientId).toBe('123456789');
             expect(upsertCall.isMuted).toBe(false);
             expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
             expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
@@ -466,6 +467,7 @@ describe('DMTracker', () => {
             expect(upsertCall.channelId).toBe(channelId);
             expect(upsertCall.guildId).toBe('DM');
             expect(upsertCall.channelName).toBe('@alice');
+            expect(upsertCall.recipientId).toBe('123456789');
             expect(upsertCall.isMuted).toBe(false);
             expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
             expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);

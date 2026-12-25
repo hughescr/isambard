@@ -1,12 +1,10 @@
 /**
- * Tests for {@link createStreamEventLogger}, the per-instance stream-event logger lifted
- * verbatim out of agent.ts so two long-lived sessions never share `pendingToolRequests`
- * correlation state. Also covers {@link createRoleLogger}, the tiny wrapper that stamps a
+ * Tests for {@link createStreamEventLogger}, which keeps tool-correlation state separate
+ * for each long-lived session. Also covers {@link createRoleLogger}, which stamps a
  * `role` field onto every log call it forwards.
  */
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { createStreamEventLogger, createRoleLogger, logAssistantErrors, logResultErrors, logToolUsage } from '../../../src/agent/stream-event-logger';
+import { createStreamEventLogger, createRoleLogger } from '../../../src/agent/stream-event-logger';
 import type { AgentStreamEvent } from '../../../src/agent/types';
 import { mockLogger } from '../../setup';
 
@@ -31,103 +29,6 @@ const assistantTextEvent: AgentStreamEvent = {
     type:    'assistant',
     message: { content: [{ type: 'text', text: 'hello there' }] },
 };
-
-describe('one-shot stream log helpers', () => {
-    test('logs result errors with their subtype and errors', () => {
-        const errors = [new Error('failed')];
-
-        logResultErrors({ type: 'result', is_error: true, subtype: 'error_max_turns', errors });
-
-        expect(mockLogger.error).toHaveBeenCalledWith({
-            subtype: 'error_max_turns',
-            errors,
-            msg:     'Agent SDK returned error result',
-        });
-    });
-
-    test('only result frames marked as errors produce a result error log', () => {
-        logResultErrors({ type: 'assistant', is_error: true, errors: ['wrong frame'] });
-        logResultErrors({ type: 'result', is_error: false, errors: ['success'] });
-        logResultErrors({ type: 'result', errors: ['unmarked'] });
-        expect(mockLogger.error).not.toHaveBeenCalled();
-
-        logResultErrors({ type: 'result', is_error: true });
-        expect(mockLogger.error).toHaveBeenCalledWith({
-            subtype: undefined,
-            errors:  [],
-            msg:     'Agent SDK returned error result',
-        });
-    });
-
-    test('preserves an explicitly undefined errors field', () => {
-        logResultErrors({ type: 'result', is_error: true, errors: undefined });
-
-        expect(mockLogger.error).toHaveBeenCalledWith({
-            subtype: undefined,
-            errors:  undefined,
-            msg:     'Agent SDK returned error result',
-        });
-    });
-
-    test('logs assistant errors', () => {
-        const error = new Error('assistant failed');
-
-        logAssistantErrors({ type: 'assistant', error });
-
-        expect(mockLogger.error).toHaveBeenCalledWith({
-            error,
-            msg: 'Agent SDK assistant message error',
-        });
-    });
-
-    test('only assistant frames with an error produce an assistant error log', () => {
-        logAssistantErrors({ type: 'result', error: 'wrong frame' });
-        logAssistantErrors({ type: 'assistant' });
-        logAssistantErrors({ type: 'assistant', error: null });
-        expect(mockLogger.error).not.toHaveBeenCalled();
-    });
-
-    test('logs every one-shot tool use', () => {
-        logToolUsage({
-            type:    'assistant',
-            message: { content: [{ type: 'tool_use', id: 'tool_read', name: 'mcp__memory__view', input: { path: '/state' } }] },
-        } as SDKMessage);
-
-        expect(mockLogger.debug).toHaveBeenCalledWith({
-            module: 'memory',
-            tool:   'view',
-            args:   { path: '/state' },
-        });
-    });
-});
-
-describe('logToolUsage details', () => {
-    test('keeps the case of the module and tool names exactly as the SDK reported them', () => {
-        logToolUsage({
-            type:    'assistant',
-            message: { content: [{ type: 'tool_use', id: 'tool_case', name: 'mcp__DevTools__Find_Symbol', input: {} }] },
-        } as SDKMessage);
-
-        expect(mockLogger.debug).toHaveBeenCalledWith({ module: 'DevTools', tool: 'Find_Symbol', args: {} });
-    });
-
-    test('redacts credential-like argument values, including nested ones, before logging', () => {
-        logToolUsage({
-            type:    'assistant',
-            message: {
-                content: [{
-                    type: 'tool_use', id: 'tool_secret', name: 'mcp__web__fetch', input: { url: 'https://example.com', apiKey: 'sk-live-123', options: { password: 'hunter2', depth: 2 } },
-                }],
-            },
-        } as SDKMessage);
-
-        expect(mockLogger.debug).toHaveBeenCalledWith({
-            module: 'web',
-            tool:   'fetch',
-            args:   { url: 'https://example.com', apiKey: '[REDACTED]', options: { password: '[REDACTED]', depth: 2 } },
-        });
-    });
-});
 
 describe('createRoleLogger', () => {
     test('stamps role onto every field object passed to debug/info/warn/error', () => {

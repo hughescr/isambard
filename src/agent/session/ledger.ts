@@ -15,7 +15,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger, type Logger } from '@hughescr/logger';
 import type { ChannelId } from '../types';
 import { type ActivityPhase, phaseFromFrame } from './activity-phase';
-import type { ContextUsageSummary, EnvelopeKind, EnvelopeMeta, EnvelopeOrigin, SessionRole } from './types';
+import type { ContextUsageSummary, EnvelopeKind, EnvelopeMeta, SessionRole } from './types';
 
 /**
  * How many finished tasks a {@link Ledger} keeps. The task board renders finished rows from them,
@@ -26,26 +26,21 @@ const FINISHED_TASKS_CAP = 20;
 /** One in-flight turn: opened by `turn_submitted`, or spontaneously by an unsolicited assistant frame. */
 export interface LedgerTurn {
     /** Stable id for this turn: the submitting envelope's `id`, or a synthesized id for a spontaneously-opened notification turn. Matched against a {@link LedgerEvent} `turn_synopsis`'s `turnId` so a stale synopsis (from a turn that has since ended) is dropped rather than misapplied to whatever turn is open now. */
-    id:            string
-    kind:          EnvelopeKind
-    startedAt:     Date
-    queuedAt?:     Date
-    envelopeId?:   string
-    channelId?:    ChannelId
-    /** The submitting envelope's {@link import('./types').Envelope.origin}, carried through for symmetry with {@link EnvelopeMeta.origin}. No current reader consumes this — the ledger's `queued.human` accounting reads {@link EnvelopeMeta.origin} directly, before this turn exists. */
-    origin?:       EnvelopeOrigin
-    phase:         ActivityPhase | null
-    firstTokenAt?: Date
-    interrupting:  boolean
+    id:          string
+    kind:        EnvelopeKind
+    startedAt:   Date
+    envelopeId?: string
+    channelId?:  ChannelId
+    phase:       ActivityPhase | null
     /** The submitting envelope's {@link import('./types').Envelope.synopsisSeed} — header-free, capped content the turn synopsis producer (`turn-synopsis.ts`) seeds its first Haiku generation from. Absent for a spontaneously-opened notification turn (no envelope exists) and for a seedless envelope. */
-    seed?:         string
+    seed?:       string
     /**
      * The turn synopsis: a one-line Haiku description of what this turn is doing, set by a
      * matching `turn_synopsis` event (`turn-synopsis.ts`'s producer). It is a turn-level fact, so
      * phase flips and compaction never touch it; a new turn starts without one. Read by Discord
      * presence (the custom status) and by the OTHER session's ambient line ("working on …").
      */
-    synopsis?:     string
+    synopsis?:   string
 }
 
 /** The latest `task_progress` payload for a task, plus the final `usage` a `task_notification` carries. */
@@ -82,8 +77,8 @@ export interface LedgerTaskWorkflow {
 
 /**
  * One tracked task — foreground or background — from `task_started`, advanced by `task_progress`,
- * and finished by a `task_notification`, a `tool_result` for its `toolUseId` (foreground only),
- * disappearing from `background_tasks_changed`, or a `task_lost` event.
+ * and finished by a `task_notification`, a `tool_result` for its `toolUseId` (foreground only), or
+ * disappearing from `background_tasks_changed`.
  */
 export interface LedgerTask {
     id:          string
@@ -96,7 +91,6 @@ export interface LedgerTask {
     runId?:      string
     /** The `tool_use_id` of the Task tool call that launched this task; the join key for a foreground task's finishing `tool_result`. */
     toolUseId?:  string
-    taskType:    string
     kind:        'subagent' | 'workflow' | 'shell' | 'monitor' | 'other'
     description: string
     /** `subagent_type` for sub-agents, `workflow_name` for workflows. */
@@ -118,7 +112,7 @@ export interface LedgerTask {
 
 /**
  * One rate-limit window as the ledger holds it. `utilization` is normalised to a 0-100 PERCENT:
- * both sources report a 0-1 fraction (block-0 probe P4 — the CLI reads the
+ * the SDK reports a 0-1 fraction (seen in a probe of 2026-09-09 — the CLI reads the
  * `anthropic-ratelimit-unified-*-utilization` headers through `n => Math.min(1, n)`), and the
  * ledger is the place that conversion happens exactly once.
  */
@@ -129,49 +123,31 @@ export interface QuotaWindow {
 }
 
 /**
- * The set of rate-limit windows one quota update can carry. Every member is optional: a source
- * may know only some of them, and {@link reduceLedger} merges per window rather than replacing
- * the whole set, so a partial update never erases a window another source already established.
+ * The unified rate-limit windows one `rate_limit_event` can carry. Every member is optional: a
+ * frame may name only one, and {@link reduceLedger} merges per window rather than replacing the
+ * whole set, so a partial update never erases a window an earlier frame established.
  */
-export interface QuotaWindows {
+interface QuotaWindows {
     fiveHour?: QuotaWindow
     sevenDay?: QuotaWindow
-    /**
-     * Weekly per-model windows, keyed by the RAW rate-limit type (`seven_day_opus`,
-     * `seven_day_sonnet`, …) rather than a trimmed model name, so an unrecognised
-     * `seven_day_*` variant the API adds later still lands somewhere lossless.
-     */
-    perModel?: Record<string, QuotaWindow>
 }
 
-/** `'headers'` for an SDK `rate_limit_event`; `'poll'` for the usage-endpoint poller. */
-export type QuotaSource = 'headers' | 'poll';
-
 /**
- * One window as the ledger holds it, plus the provenance of that specific reading: which source
- * reported it, and when. `observedAt` is stamped with the source's OWN reading time — the `at`
- * the caller attached to the `rate_limit_event` frame or the `quota_polled` event that carried
- * this window — the instant this window's value or source last changed. A repeat reading from
- * the SAME source that says exactly the same thing (same `utilization`, same `resetsAt`) leaves
- * `observedAt` untouched, so `observedAt` promises "last actually moved", not "last polled" — see
- * {@link foldWindow}. Each unified window carries its OWN `observedAt`/`source` rather than one
- * stamp for the whole {@link LedgerQuota}, because a partial update (a `rate_limit_event` frame
- * naming only the window that tripped it, or a poll that reports only one window) genuinely
- * ages the two windows independently — stamping the whole ledger with one instant used to make a
- * retained, untouched window silently inherit a newer sibling's freshness.
+ * One window as the ledger holds it, plus when it was observed. `observedAt` is the `at` the
+ * caller attached to the `rate_limit_event` frame at which this window's value last changed. A
+ * repeat reading that says exactly the same thing (same `utilization`, same `resetsAt`) leaves
+ * `observedAt` untouched, so it promises "last actually moved", not "last reported" — see
+ * {@link foldWindow}. Each window carries its OWN `observedAt` rather than one stamp for the whole
+ * {@link LedgerQuota}, because a frame naming only the window that tripped it genuinely ages the
+ * two windows independently — one shared stamp would make a retained, untouched window silently
+ * inherit a newer sibling's freshness.
  */
-export type QuotaWindowObservation = QuotaWindow & {
-    observedAt: Date
-    source:     QuotaSource
-};
+export type QuotaWindowObservation = QuotaWindow & { observedAt: Date };
 
-/** {@link Ledger.quota}: the last known windows, each dated and sourced independently. */
+/** {@link Ledger.quota}: the last known windows, each dated independently. */
 export interface LedgerQuota {
     fiveHour?: QuotaWindowObservation
     sevenDay?: QuotaWindowObservation
-    perModel?: Record<string, QuotaWindowObservation>
-    /** When this ledger's quota was last touched by a fold that actually moved something. */
-    revisedAt: Date
 }
 
 /** The full session ledger state, folded from a stream of {@link LedgerEvent}s by {@link reduceLedger}. */
@@ -179,18 +155,14 @@ export interface Ledger {
     role:             SessionRole
     sessionId?:       string
     turn:             LedgerTurn | null
-    queued:           { human: number, other: number }
     /** Every task still running, foreground and background alike. */
     tasks:            LedgerTask[]
     /** The {@link FINISHED_TASKS_CAP} most recently finished tasks, newest last. */
     finishedTasks:    LedgerTask[]
     compaction:       'none' | 'compacting'
-    context:          { used: number, window: number, percentage: number, lastCompactionAt?: Date }
-    process:          { rssBytes: number }
-    perch:            { slot?: string, endsAt?: Date }
-    cost:             { cumulativeUsd: number, lastTurnUsd: number }
-    latency:          { bySource: Partial<Record<EnvelopeKind, number>> }
-    /** Subscription rate-limit utilization; absent until the first `rate_limit_event` or poll. */
+    context:          { percentage: number }
+    cost:             { cumulativeUsd: number }
+    /** Subscription rate-limit utilization; absent until the first `rate_limit_event`. */
     quota?:           LedgerQuota
     /**
      * When the last open turn closed (the `result` frame's own `at`), or absent while this
@@ -204,9 +176,7 @@ export interface Ledger {
 /** Every fact the conductor can fold into a {@link Ledger}. Every member carries `at: Date`. */
 export type LedgerEvent
     = | { type: 'sdk_frame', frame: SDKMessage, at: Date }
-      | { type: 'envelope_queued', kind: EnvelopeKind, origin?: EnvelopeOrigin, at: Date }
       | { type: 'turn_submitted', envelope: EnvelopeMeta, at: Date }
-      | { type: 'interrupt_requested', at: Date }
       /*
        * The three compaction lifecycle events. The conductor is their only dispatcher (its
        * `compactionStarted`/`compactionCompleted`/`compactionFailed`), and each reducer is
@@ -218,16 +188,13 @@ export type LedgerEvent
       | { type: 'compaction_completed', at: Date }
       | { type: 'compaction_failed', reason?: string, at: Date }
       | { type: 'context_usage_polled', usage: ContextUsageSummary, at: Date }
-      | { type: 'tick', rssBytes: number, at: Date }
-      | { type: 'task_lost', taskId: string, at: Date }
       | { type: 'session_opened', sessionId: string, at: Date }
       /**
        * The session's running `total_cost_usd` as reported by the bare result that acknowledges
        * the opening `[BOOT]` handshake (`conductor.ts`'s `noteAcknowledgedCost`). Not a turn's
-       * result, so it sets only `cost.cumulativeUsd` — the baseline the next turn's
-       * `lastTurnUsd` is measured against — and never closes a turn. On a resumed session it is
-       * how the restored total (which `session_opened` zeroed) comes back without being billed to
-       * the first turn; the daily cost ceiling re-baselines on it rather than booking it.
+       * result, so it sets only `cost.cumulativeUsd` and never closes a turn. On a resumed session
+       * it is how the restored total (which `session_opened` zeroed) comes back; the daily cost
+       * ceiling re-baselines on it rather than booking it.
        */
       | { type: 'cost_baseline', cumulativeUsd: number, at: Date }
       /**
@@ -237,7 +204,6 @@ export type LedgerEvent
        * between turns — so the daily cost ceiling books its delta.
        */
       | { type: 'cost_update', cumulativeUsd: number, at: Date }
-      | { type: 'phase_changed', phase: ActivityPhase | null, at: Date }
       /**
        * A bare spontaneous turn the conductor just opened (`conductor.ts`'s
        * `beginSpontaneousTurn`), dispatched BEFORE it notifies turn subscribers so the turn
@@ -256,30 +222,18 @@ export type LedgerEvent
        * (thinking<->using_tool every few seconds, while a Haiku generation takes about five) and
        * compaction never touch it, and it stays until a fresher synopsis replaces it.
        */
-      | { type: 'turn_synopsis', turnId: string, text: string, at: Date }
-      /**
-       * A quota reading from the usage-endpoint poller
-       * (the app's quota poller), already normalised to
-       * {@link QuotaWindow} units. Merged per window into {@link Ledger.quota} with
-       * `source: 'poll'`; the SDK's own `rate_limit_event` frames fold in the same place with
-       * `source: 'headers'`.
-       */
-      | { type: 'quota_polled', quota: QuotaWindows, at: Date };
+      | { type: 'turn_synopsis', turnId: string, text: string, at: Date };
 
 /** A fresh {@link Ledger} for `role`, with every field at its zero value. */
 export function initialLedger(role: SessionRole): Ledger {
     return {
         role,
         turn:          null,
-        queued:        { human: 0, other: 0 },
         tasks:         [],
         finishedTasks: [],
         compaction:    'none',
-        context:       { used: 0, window: 0, percentage: 0 },
-        process:       { rssBytes: 0 },
-        perch:         {},
-        cost:          { cumulativeUsd: 0, lastTurnUsd: 0 },
-        latency:       { bySource: {} },
+        context:       { percentage: 0 },
+        cost:          { cumulativeUsd: 0 },
     };
 }
 
@@ -310,9 +264,17 @@ type TaskNotificationFrame = Extract<SDKMessage, { type: 'system', subtype: 'tas
 type BackgroundTasksChangedFrame = Extract<SDKMessage, { type: 'system', subtype: 'background_tasks_changed' }>;
 
 /**
- * A `task_progress` frame as the CLI actually emits it: the SDK `.d.ts` does not declare
- * `workflow_progress`, which every workflow progress frame carries, so it is read as `unknown`
- * and parsed defensively by {@link parseWorkflowProgress} — never cast into an assumed shape.
+ * A `task_progress` frame with the `workflow_progress` that a workflow is expected to add. The SDK
+ * `.d.ts` does not declare the field, so it is read as `unknown` and parsed defensively by
+ * {@link parseWorkflowProgress} — never cast into an assumed shape.
+ *
+ * Expected, from reading the CLI of SDK 0.3.258: an array of entries, each with a `type`. This is
+ * UNVERIFIED against a real frame, and no recorded fixture holds one.
+ * - `workflow_phase`: `{ index, title, kind }`; every declared phase is announced up front.
+ * - `workflow_agent`: `{ index, label, phaseIndex, phaseTitle, state, agentType?, model?, tokens?,
+ *   toolCalls?, startedAt?, lastProgressAt?, queuedAt?, cached?, error?, blocked? }`, with `state`
+ *   `'start' | 'done' | 'error'`.
+ * - `workflow_log`: ignored.
  */
 type TaskProgressWithWorkflow = TaskProgressFrame & { workflow_progress?: unknown };
 
@@ -325,34 +287,30 @@ interface OptionalTaskUsage {
 
 /**
  * A `result` frame of any subtype closes an open turn and folds `total_cost_usd` into
- * `cost.cumulativeUsd`. `lastTurnUsd` is the delta against the running cumulative, clamped at 0,
- * and is only updated when a turn was actually open (a bare result with no turn open must not
- * misreport a turn cost — see design doc section 7). Closing the turn also finishes every running
+ * `cost.cumulativeUsd`. Closing the turn also finishes every running
  * FOREGROUND task: a foreground sub-agent blocks its spawning tool call, so it cannot outlive the
  * turn, and an interrupted turn ends without the `tool_result` that would otherwise finish it, and
  * stamps {@link Ledger.lastTurnEndedAt} with this frame's own `at` (a bare result, closing no
  * turn, leaves it at whatever the last real turn-close set).
  */
 function reduceResultFrame(ledger: Ledger, frame: ResultFrame, at: Date): Ledger {
-    const { total_cost_usd: cumulativeUsd } = frame;
-    if(ledger.turn === null) {
-        return reduceCostBaseline(ledger, cumulativeUsd);
+    const costed = reduceCostBaseline(ledger, frame.total_cost_usd);
+    if(costed.turn === null) {
+        return costed;
     }
-    const lastTurnUsd = Math.max(0, cumulativeUsd - ledger.cost.cumulativeUsd);
-    const stopped = stopForegroundTasks(ledger, at);
-    return { ...stopped, turn: null, lastTurnEndedAt: at, cost: { cumulativeUsd, lastTurnUsd } };
+    return { ...stopForegroundTasks(costed, at), turn: null, lastTurnEndedAt: at };
 }
 
 /**
- * Sets `cost.cumulativeUsd` to `cumulativeUsd`, leaving the turn and `lastTurnUsd` alone; returns
- * `ledger` by reference when it already holds that total. Shared by a `result` frame that closes no
- * turn and by the `cost_baseline` and `cost_update` events.
+ * Sets `cost.cumulativeUsd` to `cumulativeUsd`, leaving the turn alone; returns `ledger` by
+ * reference when it already holds that total. Shared by every `result` frame and by the
+ * `cost_baseline` and `cost_update` events.
  */
 function reduceCostBaseline(ledger: Ledger, cumulativeUsd: number): Ledger {
     if(cumulativeUsd === ledger.cost.cumulativeUsd) {
         return ledger;
     }
-    return { ...ledger, cost: { ...ledger.cost, cumulativeUsd } };
+    return { ...ledger, cost: { cumulativeUsd } };
 }
 
 /**
@@ -377,9 +335,7 @@ function stopForegroundTasks(ledger: Ledger, at: Date): Ledger {
  * assistant frame (`parent_tool_use_id` non-null) cannot open the root ledger's turn: subagents
  * can emit their final assistant frame while the session is idle immediately before the native
  * task-notification wake starts its root turn. With a turn open, child and root assistant frames
- * both continue to update the turn: the first stamps `firstTokenAt` and, when the turn carries a
- * `queuedAt`, the queue-to-first-token latency for its `kind`; every frame updates `turn.phase`
- * via {@link phaseFromFrame}.
+ * both update `turn.phase` (see {@link applyPhaseToOpenTurn}).
  *
  * The null-turn branch is now a defensive backstop rather than a routine path: `conductor.ts`
  * dispatches `spontaneous_turn_opened` before an assistant frame reaches this reducer for BOTH
@@ -390,26 +346,11 @@ function stopForegroundTasks(ledger: Ledger, at: Date): Ledger {
  * keeps presence honest in that case.
  */
 function reduceAssistantFrame(ledger: Ledger, frame: AssistantFrame, at: Date): Ledger {
-    if(ledger.turn === null) {
-        if(frame.parent_tool_use_id !== null) {
-            return ledger;
-        }
+    if(ledger.turn === null && frame.parent_tool_use_id === null) {
         const phase = phaseFromFrame(frame, null, at);
-        return { ...ledger, turn: { id: `notification-${at.getTime()}`, kind: 'notification', startedAt: at, phase, interrupting: false } };
+        return { ...ledger, turn: { id: `notification-${at.getTime()}`, kind: 'notification', startedAt: at, phase } };
     }
-
-    const { turn } = ledger;
-    const phase = phaseFromFrame(frame, turn.phase, at);
-    const isFirstToken = turn.firstTokenAt === undefined;
-    if(!isFirstToken && phase === turn.phase) {
-        return ledger;
-    }
-
-    const firstTokenAt = isFirstToken ? at : turn.firstTokenAt;
-    const latency = isFirstToken && turn.queuedAt !== undefined
-        ? { bySource: { ...ledger.latency.bySource, [turn.kind]: at.getTime() - turn.queuedAt.getTime() } }
-        : ledger.latency;
-    return { ...ledger, turn: { ...turn, phase, firstTokenAt }, latency };
+    return applyPhaseToOpenTurn(ledger, frame, at);
 }
 
 /** `subagent_type` for sub-agents, `workflow_name` for workflows, nothing for shells and monitors. */
@@ -481,7 +422,7 @@ function runRelation(recordRunId: string | undefined, frameRunId: string | undef
         return 'same';
     }
     if(recordRunId === undefined) {
-        // Stryker disable next-line LlmString: 'adopt' and 'same' are never told apart — belongsToRun (ledger.ts:497-499), applyTaskStarted (ledger.ts:604-612) and applyBackgroundTasksChanged (ledger.ts:849-868) test only 'older'/'newer' or treat 'same' and 'adopt' alike, and the adoption itself is adoptRunId's `??` (ledger.ts:504), so 'same' here changes no result; no other LlmString mutant sits on this line
+        // Stryker disable next-line LlmString: 'adopt' and 'same' are never told apart — belongsToRun, applyTaskStarted and applyBackgroundTasksChanged test only 'older'/'newer' or treat 'same' and 'adopt' alike, and the adoption itself is adoptRunId's `??`, so 'same' here changes no result; no other LlmString mutant sits on this line
         return 'adopt';
     }
     if(frameRunId < recordRunId) {
@@ -540,7 +481,7 @@ function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStart
     const kind = taskKindFor(frame.task_type);
     const enriched: LedgerTask = {
         ...current,
-        // Stryker disable next-line LlmNullish: enrichStartedTask is reached only when applyTaskStarted (ledger.ts:604-612) found the relation neither 'older' nor 'newer', i.e. the frame names no run, the record names none, or both name the same run; in each case `current.runId ?? frame.run_id` and `frame.run_id ?? current.runId` agree; the sibling LogicalOperator (`&&`) mutant on this line is pinned by 'enrichment adopts the run id of a record that had none' (ledger.test.ts, task_started matching), and no other LlmNullish mutant sits here
+        // Stryker disable next-line LlmNullish: enrichStartedTask is reached only when applyTaskStarted found the relation neither 'older' nor 'newer', i.e. the frame names no run, the record names none, or both name the same run; in each case `current.runId ?? frame.run_id` and `frame.run_id ?? current.runId` agree; the sibling LogicalOperator (`&&`) mutant on this line is pinned by 'enrichment adopts the run id of a record that had none' (ledger.test.ts, task_started matching), and no other LlmNullish mutant sits here
         runId:      current.runId ?? frame.run_id,
         toolUseId:  current.toolUseId ?? frame.tool_use_id,
         label:      current.label ?? taskLabelFor(kind, frame),
@@ -561,7 +502,6 @@ function startedTaskOf(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledge
         id:          frame.task_id,
         runId:       frame.run_id,
         toolUseId:   frame.tool_use_id,
-        taskType:    frame.task_type ?? 'unknown',
         kind,
         description: frame.description,
         label:       taskLabelFor(kind, frame),
@@ -703,7 +643,7 @@ function parseWorkflowProgress(raw: unknown): LedgerTaskWorkflow | undefined {
  * Records the latest `task_progress` on a running task; an unknown `task_id` is ignored (progress
  * never creates a task). Workflow frames additionally refresh {@link LedgerTask.workflow}, and the
  * first `workflow_progress` array seen for a task id is logged raw at debug level so the shape the
- * CLI actually emits can be checked against `docs/plans/task-board.md` on the first real run. That
+ * CLI actually emits can be checked against {@link TaskProgressWithWorkflow} on a real run. That
  * one debug line (plus the stale-run drop below) is this module's only side effect; the fold itself
  * stays pure. A frame naming a different run than the tracked record's is dropped (#240); one
  * naming a run for a record that knows none yet gives the record that run id.
@@ -766,7 +706,7 @@ function notifiedProgress(task: LedgerTask, frame: TaskNotificationFrame, at: Da
 
 /**
  * A `task_notification` for a task that already left `tasks` — `background_tasks_changed` can drop
- * it from the payload a tick before the notification arrives, and a closing turn or `task_lost`
+ * it from the payload a tick before the notification arrives, and a closing turn or a new session
  * stops it outright — corrects that finished row in place: the frame's status wins and its final
  * usage merges into `progress`, while `finishedAt` keeps the moment the task actually stopped.
  * The SDK can reuse a task id, so only ONE finished record with that id is corrected, and earlier
@@ -867,7 +807,7 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
         } else {
             // Present in the payload: refresh from it, and mark it background — a foreground task
             // that was later backgrounded reaches us only through this frame.
-            tasks.push({ ...adoptRunId(task, entry.run_id), background: true, taskType: entry.task_type, kind: taskKindFor(entry.task_type), description: entry.description });
+            tasks.push({ ...adoptRunId(task, entry.run_id), background: true, kind: taskKindFor(entry.task_type), description: entry.description });
         }
     }
     const keptIds = new Set(tasks.map(task => task.id));
@@ -876,7 +816,6 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
             tasks.push({
                 id:          entry.task_id,
                 runId:       entry.run_id,
-                taskType:    entry.task_type,
                 kind:        taskKindFor(entry.task_type),
                 description: entry.description,
                 background:  true,
@@ -937,87 +876,54 @@ function finishForegroundTask(ledger: Ledger, toolUseId: string, failed: boolean
 }
 
 /**
- * Reads a raw reset stamp as epoch milliseconds. A number is unix SECONDS (block-0 probe P4's
- * verbatim `rate_limit_event`), not milliseconds; a string is an ISO-8601 instant, accepted
- * because the usage endpoint's shape is UNVERIFIED (probe P5) and a timestamp is the field most
- * likely to arrive rendered rather than numeric — without this a parsed poll window would silently
- * lose its rollover boundary, which is the one field `quota-notes.ts` opens a new window instance
- * on. Anything unparseable (a garbage string, a non-finite number, a boolean) is no stamp at all.
- */
-function toResetsAtMs(resetsAt: unknown): number | undefined {
-    if(typeof resetsAt === 'number') {
-        return Number.isFinite(resetsAt) ? resetsAt * 1000 : undefined;
-    }
-    if(typeof resetsAt === 'string') {
-        // Stryker disable next-line llm: new Date(string).getTime() uses the same parser as Date.parse(string), so the results are identical
-        const parsed = Date.parse(resetsAt);
-        return Number.isFinite(parsed) ? parsed : undefined;
-    }
-    return undefined;
-}
-
-/**
- * Normalises one raw rate-limit window into a {@link QuotaWindow}. Shared by the
- * `rate_limit_event` fold below and the usage-endpoint poller (src/app/quota-poller.ts) so the unit
- * conversion lives in exactly one place: `utilization` is a 0-1 fraction scaled to 0-100, and
- * `resetsAt` is read by {@link toResetsAtMs}. Both arguments are `unknown` because both call sites
- * read them off a payload the SDK does not declare; a window with no usable utilization is no
- * window at all.
+ * Normalises one raw rate-limit window into a {@link QuotaWindow}: `utilization` is a 0-1 fraction
+ * scaled to 0-100, and `resetsAt` is unix SECONDS (as in the `rate_limit_event` of the probe),
+ * not milliseconds; anything but a finite number is no stamp at all. Both arguments are `unknown`
+ * because they can come off a payload the SDK does not declare; a window with no usable utilization
+ * is no window at all.
  *
- * A value outside 0-1 is REJECTED rather than clamped. Clamping was a live hazard: the usage
- * endpoint (UNVERIFIED, probe P5) could plausibly report a percent, and an 87 clamped to 100 is
- * not a degraded reading but a fabricated one — it would pause perch at `perchPauseAtPercent`,
- * fire the 75%/90% threshold notes, and leave no trace of having been invented. The one source
- * whose units ARE verified always delivers a 0-1 fraction (probe P4: the CLI reads the
- * `anthropic-ratelimit-unified-*-utilization` headers through `n => Math.min(1, n)`), so nothing
- * legitimate is lost. `NaN` needs no separate test: it satisfies neither comparison.
+ * A value outside 0-1 is REJECTED rather than clamped: an 87 clamped to 100 is not a degraded
+ * reading but a fabricated one — it would pause perch at `perchPauseAtPercent`, fire the 75%/90%
+ * threshold notes, and leave no trace of having been invented. The SDK always delivers a 0-1
+ * fraction (the CLI reads the `anthropic-ratelimit-unified-*-utilization` headers through
+ * `n => Math.min(1, n)`), so nothing legitimate is lost. `NaN` needs no separate test: it satisfies
+ * neither comparison.
  * @param utilization Raw 0-1 utilization fraction
- * @param resetsAt Raw reset stamp — unix seconds or an ISO-8601 string — when the source carries one
+ * @param resetsAt Raw reset stamp in unix seconds, when the frame carries one
  * @returns The normalised window, or undefined when `utilization` is missing, unusable or out of range
  */
-export function toQuotaWindow(utilization: unknown, resetsAt: unknown): QuotaWindow | undefined {
+function toQuotaWindow(utilization: unknown, resetsAt: unknown): QuotaWindow | undefined {
     if(typeof utilization !== 'number' || !(utilization >= 0 && utilization <= 1)) {
         return undefined;
     }
     const percent = utilization * 100;
-    const resetsAtMs = toResetsAtMs(resetsAt);
-    // Stryker disable next-line llm: toResetsAtMs returns number or undefined and never null, so loose and strict undefined checks coincide.
-    if(resetsAtMs === undefined) {
+    if(typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) {
         return { utilization: percent };
     }
-    return { utilization: percent, resetsAt: new Date(resetsAtMs) };
+    return { utilization: percent, resetsAt: new Date(resetsAt * 1000) };
 }
 
 /**
  * Files one normalised window into {@link QuotaWindows} under the slot its raw rate-limit type
- * names: `five_hour` and `seven_day` are the two unified windows, every other `seven_day_*`
- * variant lands in `perModel` under its raw type, and anything else (`overage`, an unknown
- * future type) is dropped. Returns `windows` by reference when the type is not one it tracks.
+ * names: `five_hour` or `seven_day`. Anything else (a per-model `seven_day_*` window, `overage`, an
+ * unknown future type) is dropped, returning `windows` by reference.
  */
-export function fileQuotaWindow(windows: QuotaWindows, type: string, window: QuotaWindow): QuotaWindows {
+function fileQuotaWindow(windows: QuotaWindows, type: string, window: QuotaWindow): QuotaWindows {
     if(type === 'five_hour') {
         return { ...windows, fiveHour: window };
     }
     if(type === 'seven_day') {
         return { ...windows, sevenDay: window };
     }
-    if(type.startsWith('seven_day_')) {
-        return { ...windows, perModel: { ...windows.perModel, [type]: window } };
-    }
     return windows;
-}
-
-/** True when `windows` carries at least one window worth folding into the ledger. */
-export function hasQuotaWindow(windows: QuotaWindows): boolean {
-    return windows.fiveHour !== undefined || windows.sevenDay !== undefined || windows.perModel !== undefined;
 }
 
 type RateLimitFrame = Extract<SDKMessage, { type: 'rate_limit_event' }>;
 
 /**
- * Reads every window a `rate_limit_event` carries. `rate_limit_info.unifiedWindows` is undeclared
+ * Reads both unified windows off a `rate_limit_event`. `rate_limit_info.unifiedWindows` is undeclared
  * in `sdk.d.ts` (so it is read defensively, never cast into an assumed shape) but was present on
- * every frame the block-0 probe observed and carries BOTH windows, so one frame refreshes the
+ * every frame that the probe observed and carries BOTH windows, so one frame refreshes the
  * whole picture. The top-level `rateLimitType`/`utilization`/`resetsAt` names only the window
  * that tripped the emit, and is applied last so it wins for that one window.
  */
@@ -1045,103 +951,46 @@ function quotaWindowsFromFrame(frame: RateLimitFrame): QuotaWindows {
 
 /**
  * Two readings of one window carry the same VALUE when both numbers and the rollover stamp
- * agree. Deliberately excludes `source`/`observedAt` — those are provenance, folded separately by
- * {@link foldWindow} — so this is purely "did the number the window reports change".
+ * agree. Deliberately excludes `observedAt`, which {@link foldWindow} stamps separately, so this is
+ * purely "did the number the window reports change".
  */
-function sameQuotaValue(previous: QuotaWindow | undefined, next: QuotaWindow | undefined): boolean {
-    return previous?.utilization === next?.utilization && previous?.resetsAt?.getTime() === next?.resetsAt?.getTime();
+function sameQuotaValue(previous: QuotaWindow | undefined, next: QuotaWindow): boolean {
+    return previous?.utilization === next.utilization && previous.resetsAt?.getTime() === next.resetsAt?.getTime();
 }
 
 /**
- * Folds one freshly-reported window into its tracked {@link QuotaWindowObservation} — see that
- * type's docstring for the dedupe rule this implements. Returns `previous` BY REFERENCE when the
- * SAME source reports the SAME value again, which is what lets {@link reduceQuota} detect "this
- * window didn't move" with a `===` check rather than a deep comparison. A reading from a
- * DIFFERENT source always refreshes `observedAt`, even when the number itself didn't move,
- * because the provenance changed — two sources agreeing is itself new information.
+ * Folds one window of a frame into its tracked {@link QuotaWindowObservation} — see that type's
+ * docstring for the dedupe rule this implements. Returns `previous` BY REFERENCE when the frame
+ * does not carry the window or reports the SAME value again, which is what lets
+ * {@link reduceQuota} detect "this window didn't move" with a `===` check rather than a deep
+ * comparison.
  */
-function foldWindow(previous: QuotaWindowObservation | undefined, next: QuotaWindow, source: QuotaSource, observedAt: Date): QuotaWindowObservation {
-    if(previous?.source === source && sameQuotaValue(previous, next)) {
+function foldWindow(previous: QuotaWindowObservation | undefined, next: QuotaWindow | undefined, observedAt: Date): QuotaWindowObservation | undefined {
+    if(next === undefined || sameQuotaValue(previous, next)) {
         return previous;
     }
-    return { ...next, source, observedAt };
+    return { ...next, observedAt };
 }
 
 /**
- * Folds `next` — one source's freshly-reported per-model windows — into `previous`'s accumulated
- * map, key by key via {@link foldWindow}, so a source that names only one model leaves every
- * other tracked model exactly as it was (including its own `source`/`observedAt`). Returns
- * `previous` BY REFERENCE when `next` is absent — mirroring {@link foldWindow}'s own undefined
- * case — so a unified-window-only reading never turns an absent `perModel` into an allocated
- * empty map. The merged key set can only GROW: nothing here, or anywhere `QuotaWindows` is
- * produced, ever removes a key, so no key of `previous` is ever dropped.
- */
-function foldPerModel(
-    previous: Record<string, QuotaWindowObservation> | undefined,
-    next: Record<string, QuotaWindow> | undefined,
-    source: QuotaSource,
-    observedAt: Date
-): Record<string, QuotaWindowObservation> | undefined {
-    if(next === undefined) {
-        return previous;
-    }
-    const merged: Record<string, QuotaWindowObservation> = { ...previous };
-    for(const [key, window] of Object.entries(next)) {
-        merged[key] = foldWindow(previous?.[key], window, source, observedAt);
-    }
-    return merged;
-}
-
-/**
- * True when `merged` (this fold's {@link foldPerModel} result) holds any window whose OBJECT
- * REFERENCE differs from `previous`'s same key — an added key or a changed value/source alike,
- * since `foldWindow` already returns a stable reference for a key that did not move. `merged`'s
- * key set is always a superset of `previous`'s (see {@link foldPerModel}: no key is ever
- * removed), so iterating `merged` alone covers everything that could possibly have moved.
- */
-function perModelMoved(previous: Record<string, QuotaWindowObservation> | undefined, merged: Record<string, QuotaWindowObservation> | undefined): boolean {
-    if(merged === undefined) {
-        return false;
-    }
-    return Object.keys(merged).some(key => merged[key] !== previous?.[key]);
-}
-
-/**
- * Merges `windows` into `ledger.quota` window by window — a source that knows only one window
- * leaves the others EXACTLY as they were, including their own already-stamped `source` and
- * `observedAt` (see {@link foldWindow} and {@link foldPerModel}). Returns `ledger` by reference
- * when `windows` carries nothing at all, so a frame naming only untracked window types (or a poll
- * that parsed to nothing) is a no-op rather than a bogus refresh.
+ * Merges `windows` into `ledger.quota` window by window — a frame that names only one window leaves
+ * the other EXACTLY as it was, including its already-stamped `observedAt` (see {@link foldWindow}),
+ * so `ambient-lines.ts`'s cross-ledger freshness merge never prefers a stale retained reading over
+ * a fresher one from the other ledger.
  *
- * It also returns `ledger` by reference when the fold MOVED nothing: every tracked window, and
- * every per-model window, came back from its fold by the SAME REFERENCE it already held. The
- * poller repeats the same numbers every five minutes and every quota subscriber
- * (`quota-notes.ts`, presence, the ambient-line providers) is woken by a changed ledger reference,
- * so re-allocating on an identical reading is pure noise.
- *
- * `revisedAt` (the ledger's own last-actually-touched instant) is deliberately NOT bumped for a
- * deduped reading, mirroring each window's own `observedAt`. This per-window stamping is the fix
- * for the bug this module used to have: the OLD `LedgerQuota` shared one `source`/`at` pair
- * across the whole reading, so a partial update — a `rate_limit_event` frame naming only the
- * window that tripped it, or a poll reporting only one window — let a genuinely untouched window
- * silently INHERIT a newer sibling's stamp (or a different source). `ambient-lines.ts`'s
- * cross-ledger freshness merge could then prefer a stale retained reading over a genuinely
- * fresher one from the other ledger, and `sdkLedgerFallbackData` could null out an entire
- * ledger's SDK-only rendering because exactly one window in it happened to be poll-sourced. Now
- * every window carries its own provenance, so neither failure mode is reachable.
+ * Returns `ledger` by reference when the fold MOVED nothing: the frame named only untracked window
+ * types, or repeated what the ledger already holds. Every quota subscriber (`quota-notes.ts`,
+ * presence) is woken by a changed ledger reference, so re-allocating on an identical reading is
+ * pure noise.
  */
-function reduceQuota(ledger: Ledger, windows: QuotaWindows, source: QuotaSource, observedAt: Date): Ledger {
-    if(!hasQuotaWindow(windows)) {
-        return ledger;
-    }
+function reduceQuota(ledger: Ledger, windows: QuotaWindows, observedAt: Date): Ledger {
     const previous = ledger.quota;
-    const fiveHour = windows.fiveHour === undefined ? previous?.fiveHour : foldWindow(previous?.fiveHour, windows.fiveHour, source, observedAt);
-    const sevenDay = windows.sevenDay === undefined ? previous?.sevenDay : foldWindow(previous?.sevenDay, windows.sevenDay, source, observedAt);
-    const perModel = foldPerModel(previous?.perModel, windows.perModel, source, observedAt);
-    if(previous !== undefined && fiveHour === previous.fiveHour && sevenDay === previous.sevenDay && !perModelMoved(previous.perModel, perModel)) {
+    const fiveHour = foldWindow(previous?.fiveHour, windows.fiveHour, observedAt);
+    const sevenDay = foldWindow(previous?.sevenDay, windows.sevenDay, observedAt);
+    if(fiveHour === previous?.fiveHour && sevenDay === previous?.sevenDay) {
         return ledger;
     }
-    return { ...ledger, quota: { fiveHour, sevenDay, perModel, revisedAt: observedAt } };
+    return { ...ledger, quota: { fiveHour, sevenDay } };
 }
 
 /**
@@ -1166,15 +1015,14 @@ function applyFrameSideEffects(ledger: Ledger, frame: SDKMessage, at: Date): Led
         return applyBackgroundTasksChanged(ledger, frame, at);
     }
     if(frame.type === 'rate_limit_event') {
-        return reduceQuota(ledger, quotaWindowsFromFrame(frame), 'headers', at);
+        return reduceQuota(ledger, quotaWindowsFromFrame(frame), at);
     }
     return ledger;
 }
 
 /**
- * Runs {@link phaseFromFrame} against the open turn for every frame type other than `assistant`
- * (which computes its own phase transition as part of opening/advancing the turn). A no-op frame
- * (phase returned by reference) leaves the ledger reference unchanged.
+ * Runs {@link phaseFromFrame} against the open turn. With no turn open, or for a no-op frame
+ * (phase returned by reference), the ledger reference is unchanged.
  */
 function applyPhaseToOpenTurn(ledger: Ledger, frame: SDKMessage, at: Date): Ledger {
     if(ledger.turn === null) {
@@ -1198,18 +1046,6 @@ function reduceSdkFrame(ledger: Ledger, frame: SDKMessage, at: Date): Ledger {
     return applyPhaseToOpenTurn(afterSideEffects, frame, at);
 }
 
-/** `origin?.role === 'human'` is the ledger's one "human" queue; every other envelope is `'other'`. */
-function isHumanTurn(origin: EnvelopeOrigin | undefined): boolean {
-    return origin?.role === 'human';
-}
-
-function reduceEnvelopeQueued(ledger: Ledger, origin: EnvelopeOrigin | undefined): Ledger {
-    const queued = isHumanTurn(origin)
-        ? { ...ledger.queued, human: ledger.queued.human + 1 }
-        : { ...ledger.queued, other: ledger.queued.other + 1 };
-    return { ...ledger, queued };
-}
-
 /**
  * Opens the bare notification turn the conductor just minted an id for. Returns `ledger` by
  * reference when a turn is already open: the conductor's one-turn-in-flight invariant makes that
@@ -1221,36 +1057,20 @@ function reduceSpontaneousTurnOpened(ledger: Ledger, turnId: string, at: Date): 
     if(ledger.turn !== null) {
         return ledger;
     }
-    return { ...ledger, turn: { id: turnId, kind: 'notification', startedAt: at, phase: null, interrupting: false } };
+    return { ...ledger, turn: { id: turnId, kind: 'notification', startedAt: at, phase: null } };
 }
 
 function reduceTurnSubmitted(ledger: Ledger, envelope: EnvelopeMeta, at: Date): Ledger {
-    const queued = isHumanTurn(envelope.origin)
-        ? { ...ledger.queued, human: Math.max(0, ledger.queued.human - 1) }
-        : { ...ledger.queued, other: Math.max(0, ledger.queued.other - 1) };
     const turn: LedgerTurn = {
-        id:           envelope.id,
-        kind:         envelope.kind,
-        startedAt:    at,
-        queuedAt:     envelope.queuedAt,
-        envelopeId:   envelope.id,
-        channelId:    envelope.channelId,
-        origin:       envelope.origin,
-        phase:        null,
-        interrupting: false,
-        seed:         envelope.seed,
+        id:         envelope.id,
+        kind:       envelope.kind,
+        startedAt:  at,
+        envelopeId: envelope.id,
+        channelId:  envelope.channelId,
+        phase:      null,
+        seed:       envelope.seed,
     };
-    const perch = envelope.kind === 'perch' && envelope.perch !== undefined
-        ? { slot: envelope.perch.slot, endsAt: envelope.perch.endsAt }
-        : ledger.perch;
-    return { ...ledger, queued, turn, perch };
-}
-
-function reduceInterruptRequested(ledger: Ledger): Ledger {
-    if(ledger.turn === null || ledger.turn.interrupting) {
-        return ledger;
-    }
-    return { ...ledger, turn: { ...ledger.turn, interrupting: true } };
+    return { ...ledger, turn };
 }
 
 /**
@@ -1264,45 +1084,19 @@ function reduceCompactionStarted(ledger: Ledger): Ledger {
     return { ...ledger, compaction: 'compacting' };
 }
 
-/** A compaction completed: back to `'none'`, stamping `lastCompactionAt`. A no-op (same reference) when none is in progress. */
-function reduceCompactionCompleted(ledger: Ledger, at: Date): Ledger {
-    // Stryker disable next-line llm: Ledger.context is a required object on every ledger (initialLedger sets it and no reducer clears it), so the added `context === undefined` disjunct is never true
-    if(ledger.compaction === 'none') {
-        return ledger;
-    }
-    return { ...ledger, compaction: 'none', context: { ...ledger.context, lastCompactionAt: at } };
-}
-
-/** A failed compaction attempt returns `compaction` to `'none'` — no `lastCompactionAt` stamp, since nothing actually compacted. */
-function reduceCompactionFailed(ledger: Ledger): Ledger {
+/** A compaction completed or failed: back to `'none'`. A no-op (same reference) when none is in progress. */
+function reduceCompactionEnded(ledger: Ledger): Ledger {
     if(ledger.compaction === 'none') {
         return ledger;
     }
     return { ...ledger, compaction: 'none' };
 }
 
-function reduceContextUsagePolled(ledger: Ledger, usage: ContextUsageSummary): Ledger {
-    const { context } = ledger;
-    if(context.used === usage.totalTokens && context.window === usage.maxTokens && context.percentage === usage.percentage) {
+function reduceContextUsagePolled(ledger: Ledger, { percentage }: ContextUsageSummary): Ledger {
+    if(ledger.context.percentage === percentage) {
         return ledger;
     }
-    return { ...ledger, context: { ...context, used: usage.totalTokens, window: usage.maxTokens, percentage: usage.percentage } };
-}
-
-function reduceTick(ledger: Ledger, rssBytes: number): Ledger {
-    if(ledger.process.rssBytes === rssBytes) {
-        return ledger;
-    }
-    return { ...ledger, process: { rssBytes } };
-}
-
-/** A task the conductor could not account for is finished as `'stopped'` — the board still shows how it ended. */
-function reduceTaskLost(ledger: Ledger, taskId: string, at: Date): Ledger {
-    const current = ledger.tasks.find(task => task.id === taskId);
-    if(current === undefined) {
-        return ledger;
-    }
-    return moveToFinished(ledger, { ...current, status: 'stopped', finishedAt: at });
+    return { ...ledger, context: { percentage } };
 }
 
 /**
@@ -1324,15 +1118,8 @@ function reduceSessionOpened(ledger: Ledger, sessionId: string, at: Date): Ledge
         turn:          null,
         tasks:         [],
         finishedTasks: appendAllStopped(ledger.finishedTasks, ledger.tasks, at),
-        cost:          { ...ledger.cost, cumulativeUsd: 0 },
+        cost:          { cumulativeUsd: 0 },
     };
-}
-
-function reducePhaseChanged(ledger: Ledger, phase: ActivityPhase | null): Ledger {
-    if(ledger.turn === null) {
-        return ledger;
-    }
-    return { ...ledger, turn: { ...ledger.turn, phase } };
 }
 
 /**
@@ -1360,39 +1147,23 @@ function reduceTurnSynopsis(ledger: Ledger, event: Extract<LedgerEvent, { type: 
  * Folds one {@link LedgerEvent} into `ledger`, pure and clock-free: `event.at` is the only source
  * of time. Returns `ledger` itself, by reference, when the event changes nothing.
  */
-// eslint-disable-next-line complexity -- an exhaustive switch over LedgerEvent's discriminated union where every arm is a single delegating call; the metric here counts the union's member count, not branching logic
 export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
     switch(event.type) {
         case 'sdk_frame': {
             return reduceSdkFrame(ledger, event.frame, event.at);
         }
-        case 'envelope_queued': {
-            return reduceEnvelopeQueued(ledger, event.origin);
-        }
         case 'turn_submitted': {
             return reduceTurnSubmitted(ledger, event.envelope, event.at);
-        }
-        case 'interrupt_requested': {
-            return reduceInterruptRequested(ledger);
         }
         case 'compaction_started': {
             return reduceCompactionStarted(ledger);
         }
-        case 'compaction_completed': {
-            return reduceCompactionCompleted(ledger, event.at);
-        }
+        case 'compaction_completed':
         case 'compaction_failed': {
-            return reduceCompactionFailed(ledger);
+            return reduceCompactionEnded(ledger);
         }
         case 'context_usage_polled': {
             return reduceContextUsagePolled(ledger, event.usage);
-        }
-        case 'tick': {
-            // Stryker disable next-line llm: the sole producer is process.memoryUsage().rss, whose non-negative integer output makes the fallback unreachable.
-            return reduceTick(ledger, event.rssBytes);
-        }
-        case 'task_lost': {
-            return reduceTaskLost(ledger, event.taskId, event.at);
         }
         case 'session_opened': {
             return reduceSessionOpened(ledger, event.sessionId, event.at);
@@ -1401,17 +1172,11 @@ export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
         case 'cost_update': {
             return reduceCostBaseline(ledger, event.cumulativeUsd);
         }
-        case 'phase_changed': {
-            return reducePhaseChanged(ledger, event.phase);
-        }
         case 'spontaneous_turn_opened': {
             return reduceSpontaneousTurnOpened(ledger, event.turnId, event.at);
         }
         case 'turn_synopsis': {
             return reduceTurnSynopsis(ledger, event);
-        }
-        case 'quota_polled': {
-            return reduceQuota(ledger, event.quota, 'poll', event.at);
         }
     }
 }
@@ -1431,8 +1196,8 @@ export interface LedgerStore {
      * Registers `listener` to be called with the new ledger, and the {@link LedgerEvent} that
      * produced it, on every change; returns an unsubscribe function. The causing event lets a
      * listener distinguish facts the resulting `Ledger` snapshot alone cannot (for example: a
-     * task disappearing from `ledger.tasks` because of an explicit `task_lost` event or a
-     * `session_opened` reset, versus a normal `task_notification` frame).
+     * task disappearing from `ledger.tasks` because of a `session_opened` reset, versus a normal
+     * `task_notification` frame).
      */
     subscribe: (listener: (ledger: Ledger, event: LedgerEvent) => void) => () => void
 }

@@ -1,28 +1,25 @@
 /**
  * Agent module exports
  *
- * Provides Claude agent creation, memory MCP server, context building, and plugin loading.
+ * Provides Claude agent creation, memory MCP server, and context building.
  */
 
 export { formatTimeHeader } from './time-header';
-export { extractToolUses, redactSensitiveArgs } from './stream-extractors';
+export { redactSensitiveArgs } from './stream-extractors';
 export type { AssistantContentBlock, AssistantFrame, TextBlock, ThinkingBlock, ToolUseBlock } from './stream-extractors';
 export { createStreamEventLogger, createRoleLogger, type StreamEventLogger, type FieldLogger } from './stream-event-logger';
 export { createCompactionHooks, type CompactionSink } from './hooks/compaction';
 export { createBootBundleHooks } from './hooks/boot-bundle';
-export { createSessionLifecycleHooks, type SessionLifecycleHooksDeps } from './hooks/lifecycle';
-export { createTaskTrackingHooks } from './hooks/task-tracking';
+export { createSessionLifecycleHooks } from './hooks/lifecycle';
 export { createTaskLaunchHooks, type CreateTaskLaunchHooksParams } from './hooks/task-launch';
 export { createAgentNamingHooks, type CreateAgentNamingHooksParams } from './hooks/agent-naming';
 export { createPeerMessageHooks, parsePeerMessage, type CreatePeerMessageHooksParams } from './hooks/peer-message';
 export { mergeHookMaps } from './hooks/index';
 export { createContextBuilder, type ContextBuilder, type EmailService, type BskyDMService, type CalendarService } from './context-builder';
-export { summarizeEventBatches } from './event-summarizer';
 export { createMemoryMCPServer } from './memory-mcp-server';
 export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
 export type { MemoryRevisionPorts } from './memory-revision-tools';
 export { createDiscordMCPServer } from './discord-mcp-server';
-export { loadPlugins } from './plugin-loader';
 export { buildSessionSystemPrompt, type BuildSessionSystemPromptOptions, buildSubagentSystemPrompt, type BuildSubagentSystemPromptOptions } from './prompts/index.js';
 export type { EnvelopeSourceMessage, ResolvedUser, UserResolveResult, PlatformImage, AgentStreamEvent, ChannelId } from './types';
 export type { DiscordMcpChannelRegistry, DiscordMcpChannelInfo, MCPMessageSearchService, MCPDMTracker, MCPOutboundMessageSender, MCPOutboundSendResult } from './discord-ports';

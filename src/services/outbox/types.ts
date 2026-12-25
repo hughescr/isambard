@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { serializedDiscordPayloadSchema } from './discord-payload';
 import { channelIdSchema } from '@/config';
-import { epochSecondsSchema } from '@/storage';
 
 // email_*, bsky_approval and contact_approval describe purposes of Discord posts, not services.
 const outboxItemTypeSchema = z.enum([
@@ -15,14 +14,11 @@ const outboxItemTypeSchema = z.enum([
 ]);
 export type OutboxItemType = z.infer<typeof outboxItemTypeSchema>;
 
-const outboxPrioritySchema = z.enum(['high', 'medium', 'low']);
-export type OutboxPriority = z.infer<typeof outboxPrioritySchema>;
-
 const outboxPayloadSchema = serializedDiscordPayloadSchema;
 
 export const outboxServiceSchema = z.enum(['discord']);
 export type OutboxService = z.infer<typeof outboxServiceSchema>;
-export const outboxDiscardReasonSchema = z.enum(['stale_epoch', 'permanent_error', 'classified_abandon', 'reply_target_deleted', 'card_target_gone']);
+export const outboxDiscardReasonSchema = z.enum(['permanent_error', 'classified_abandon', 'reply_target_deleted', 'card_target_gone']);
 export type OutboxDiscardReason = z.infer<typeof outboxDiscardReasonSchema>;
 
 /** Discards the drainer can report. A vanished approval card is settled entirely by replay. */
@@ -63,29 +59,19 @@ const outboxProgressSchema = z.object({
     pendingDiscard: drainerDiscardReasonSchema.optional(),
 });
 
-/** The card a queued approval card replaces, and the draft its buttons acted on when it was queued. */
-const previousCardSchema = z.object({
-    channelId: z.string().min(1),
-    messageId: z.string().min(1),
-    draftUid:  z.number().int().min(0),
-});
-export type PreviousApprovalCard = z.infer<typeof previousCardSchema>;
-
 /**
- * What must happen once the row's Discord message is posted. `email_approval_card`: the message is
- * the approval card for draft `draftUid` at amend count `edits`, so delivery can tell whether the
- * card still matches the draft. `previousCard` is an older card that may still show live buttons,
- * to be marked superseded once this one is posted and linked; absent when there is none, and on
- * every row queued before the field existed.
+ * What the row's Discord message is, for the checks of a replay. `email_approval_card`: the message
+ * is the approval card for draft `draftUid`, so a replay can tell whether the draft still exists and
+ * whether its card is already posted. Rows queued before each version of a draft had its own card
+ * also hold `edits` and maybe `previousCard`; both are ignored.
  */
 const outboxCompletionSchema = z.object({
-    kind:         z.literal('email_approval_card'),
-    draftUid:     z.number().int().min(0),
-    edits:        z.number().int().min(0),
-    previousCard: previousCardSchema.optional(),
+    kind:     z.literal('email_approval_card'),
+    draftUid: z.number().int().min(0),
 });
 export type OutboxCompletion = z.infer<typeof outboxCompletionSchema>;
 
+/** A queued send. Its row also holds a `priority` and an `epoch`, which only `OutboxBackend` handles. */
 export const outboxItemSchema = z.object({
     id:          z.uuid(),
     createdAt:   z.iso.datetime(),
@@ -93,11 +79,8 @@ export const outboxItemSchema = z.object({
     service:     outboxServiceSchema,
     destination: channelIdSchema,
     payload:     outboxPayloadSchema,
-    priority:    outboxPrioritySchema,
     dedupeKey:   z.string(),
     progress:    outboxProgressSchema,
-    epoch:       z.number().int().min(0),
-    ttl:         epochSecondsSchema.optional(),
     /**
      * `notification` on a message Izzy sent during a host notification turn: the turn's reply, or
      * a `sendDiscordMessage` made in it. If such a row is discarded undelivered, Izzy is told
@@ -105,7 +88,7 @@ export const outboxItemSchema = z.object({
      * message is discarded in turn. Absent for every other row.
      */
     origin:      z.literal('notification').optional(),
-    /** Absent for rows with no post-delivery obligation, including every row written before this field existed. */
+    /** Absent for every row that is not an email approval card. */
     completion:  outboxCompletionSchema.optional(),
 });
 export type OutboxItem = z.infer<typeof outboxItemSchema>;

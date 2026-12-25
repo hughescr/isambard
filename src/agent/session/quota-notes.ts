@@ -1,8 +1,7 @@
 /**
- * Quota threshold notes and the perch quota ceiling (docs/plans/session-peers-and-quota.md,
- * block 5).
+ * Quota threshold notes and the perch quota ceiling.
  *
- * Block 4 already puts the subscription's utilization on every turn's time header, which is the
+ * `ambient-lines.ts` already puts the subscription's utilization on every turn's time header, which is the
  * passive surface. This module is the active one, in the style of
  * {@link import('./health-notification').createHealthOutageCoalescer}: it watches the quota a
  * ledger carries and calls the shared notification bridge — ALWAYS `wake: false`, so a threshold
@@ -31,7 +30,7 @@
  *
  * {@link QuotaNotes.isPaused} is the perch ceiling: true once the five-hour window's peak reaches
  * `perchPauseAtPercent`. The composition root ORs it with the daily cost ceiling's own
- * `isPaused()` into the single `isPerchPaused` predicate `scheduler.ts` already consults and
+ * `isPaused()` into the single `isPerchPaused` predicate `perch-driver.ts` consults and
  * presence already renders `⏸ perch` from, so no new plumbing reaches perch. Like
  * `cost-ceiling.ts`'s `ceilingUsd`, an omitted `perchPauseAtPercent` disables the ceiling
  * outright, and the pause self-clears when the window rolls over — no restart.

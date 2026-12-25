@@ -23,7 +23,6 @@ import { logger } from '@hughescr/logger';
 import type { Message } from 'discord.js';
 import type { DiscordMessageContext, ChannelId } from './types';
 import type { StreamTracker, StreamProgress, ContinuationContext } from '@/agent';
-import { InvariantViolationError } from '@/errors';
 
 const MAX_PENDING_MESSAGES = 50;
 
@@ -51,16 +50,15 @@ export type MessageProcessor = (
 
 /** Configuration for the coordinator */
 export interface MessageCoordinatorConfig {
-    debounceMs?:      number  // Default: 2000ms
+    processor:   MessageProcessor
+    debounceMs?: number  // Default: 2000ms
     /**
      * Optional callback invoked when processing completes (not on interruption). `batch` is the
      * non-null Discord `Message` of every context in the completed batch (originals + continued),
      * in arrival order — a re-queued original message's `Message` reference is null (only its
      * context survives interruption) and is therefore excluded.
      */
-    onResponse?:      (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>
-    /** Optional callback invoked when processing ends; an async callback is observed but does not delay the next run. */
-    onProcessingEnd?: (info: { wasInterrupted: boolean, willContinue: boolean }) => void | Promise<void>
+    onResponse?: (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>
 }
 
 /** Discord channel interface for typing indicator */
@@ -103,16 +101,14 @@ interface ChannelState {
  *
  * @example
  * ```typescript
- * const coordinator = new MessageCoordinator({ debounceMs: 500 });
- *
- * coordinator.setProcessor(async (contexts, continuationContext, abortSignal) => {
- *   // Process messages
- *   return {
+ * const coordinator = new MessageCoordinator({
+ *   debounceMs: 500,
+ *   processor: async (contexts, continuationContext, abortSignal) => ({
  *     response: 'Response text',
  *     sessionId: 'session-123',
  *     wasInterrupted: false,
  *     streamTracker: new StreamTracker()
- *   };
+ *   })
  * });
  *
  * coordinator.handleMessage(context, message, channel);
@@ -120,16 +116,15 @@ interface ChannelState {
  * ```
  */
 export class MessageCoordinator {
-    private readonly debounceMs:       number;
-    private readonly onResponse?:      (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>;
-    private readonly onProcessingEnd?: (info: { wasInterrupted: boolean, willContinue: boolean }) => void | Promise<void>;
+    private readonly processor:   MessageProcessor;
+    private readonly debounceMs:  number;
+    private readonly onResponse?: (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>;
     private readonly channelStates = new Map<ChannelId, ChannelState>();
-    private processor:                 MessageProcessor | null = null;
 
-    constructor(config?: MessageCoordinatorConfig) {
-        this.debounceMs = config?.debounceMs ?? 2000;
-        this.onResponse = config?.onResponse;
-        this.onProcessingEnd = config?.onProcessingEnd;
+    constructor(config: MessageCoordinatorConfig) {
+        this.processor = config.processor;
+        this.debounceMs = config.debounceMs ?? 2000;
+        this.onResponse = config.onResponse;
     }
 
     /**
@@ -190,20 +185,6 @@ export class MessageCoordinator {
         }
     }
 
-    /** The end callback is advisory; observe failures without delaying queued work. */
-    private notifyProcessingEnd(channelId: ChannelId, info: { wasInterrupted: boolean, willContinue: boolean }): void {
-        try {
-            const notified = this.onProcessingEnd?.(info);
-            if(notified) {
-                void notified.catch((err: unknown) => {
-                    logger.error({ err, channelId, msg: 'MessageCoordinator: processing-end callback failed' });
-                });
-            }
-        } catch (err) {
-            logger.error({ err, channelId, msg: 'MessageCoordinator: processing-end callback failed' });
-        }
-    }
-
     /**
      * Shared post-processing logic for both startProcessing and processWithContinuation.
      * Handles interrupted vs completed result, captures partial work, and invokes onResponse.
@@ -240,10 +221,6 @@ export class MessageCoordinator {
         contexts: DiscordMessageContext[],
         firstDiscordMessage: Message | null
     ): void {
-        if(!this.processor) {
-            throw new InvariantViolationError('startProcessing', 'Processor not set. Call setProcessor() before handling messages.');
-        }
-
         const state = this.getOrCreateState(channelId);
 
         // Fresh (non-continuation) path: contexts is always the single triggering message, so the
@@ -272,16 +249,14 @@ export class MessageCoordinator {
         // The coordinator does not retry a failed processor or delivery callback: the inbox
         // checkpoint and conductor/outbox own replay, and a blind callback retry can send twice.
         const processingPromise = (async () => {
-            let wasInterrupted = true; // Default: treat errors/aborts as interruptions
             let phase: 'processor' | 'onResponse' = 'processor';
             try {
                 // Call processor
-                const result = await this.processor!(
+                const result = await this.processor(
                     contexts,
                     null, // no continuation context for initial processing
                     abortController.signal
                 );
-                wasInterrupted = result.wasInterrupted;
                 if(!result.wasInterrupted && state.activeQuery?.abortController === abortController) {
                     state.activeQuery.resultCompleted = true;
                 }
@@ -302,9 +277,6 @@ export class MessageCoordinator {
                 this.stopTypingIndicator(state);
                 // Clear active query
                 state.activeQuery = undefined;
-                // Notify caller about processing end state
-                const willContinue = state.pendingMessages.length > 0;
-                this.notifyProcessingEnd(channelId, { wasInterrupted, willContinue });
             }
         })();
         activeQuery.processingPromise = processingPromise;
@@ -314,10 +286,6 @@ export class MessageCoordinator {
      * Process with continuation context after debounce.
      */
     private processWithContinuation(channelId: ChannelId): void {
-        if(!this.processor) {
-            throw new InvariantViolationError('processWithContinuation', 'Processor not set. Call setProcessor() before handling messages.');
-        }
-
         const state = this.getOrCreateState(channelId);
 
         if(state.pendingMessages.length === 0) {
@@ -382,16 +350,14 @@ export class MessageCoordinator {
 
         // Delivery retries belong to the conductor/outbox, not this coordinator.
         const processingPromise = (async () => {
-            let wasInterrupted = true; // Default: treat errors/aborts as interruptions
             let phase: 'processor' | 'onResponse' = 'processor';
             try {
                 // Call processor with continuation context
-                const result = await this.processor!(
+                const result = await this.processor(
                     allContexts,
                     continuationContext,
                     abortController.signal
                 );
-                wasInterrupted = result.wasInterrupted;
                 if(!result.wasInterrupted && state.activeQuery?.abortController === abortController) {
                     state.activeQuery.resultCompleted = true;
                 }
@@ -411,9 +377,6 @@ export class MessageCoordinator {
                 this.stopTypingIndicator(state);
                 // Clear active query
                 state.activeQuery = undefined;
-                // Notify caller about processing end state
-                const willContinue = state.pendingMessages.length > 0;
-                this.notifyProcessingEnd(channelId, { wasInterrupted, willContinue });
             }
         })();
         activeQuery.processingPromise = processingPromise;
@@ -431,10 +394,6 @@ export class MessageCoordinator {
      * Handle an incoming message.
      */
     handleMessage(context: DiscordMessageContext, discordMessage: Message, channel?: TypingChannel): void {
-        if(!this.processor) {
-            throw new InvariantViolationError('handleMessage', 'Processor not set. Call setProcessor() before handling messages.');
-        }
-
         const state = this.getOrCreateState(context.channelId);
 
         // Store the channel reference for typing indicator
@@ -522,8 +481,8 @@ export class MessageCoordinator {
             return;
         }
 
-        // An end callback may synchronously submit a new message after activeQuery is cleared
-        // but before its pending-batch continuation runs. Keep the queued batch first.
+        // A message handler can resume in the microtask between the clearing of activeQuery and
+        // the continuation that takes the pending batch. Keep the queued batch first.
         if(state.pendingMessages.length > 0) {
             state.pendingMessages.push({ context, discordMessage });
             if(state.pendingMessages.length > MAX_PENDING_MESSAGES) {
@@ -541,13 +500,6 @@ export class MessageCoordinator {
         state.partialWork = undefined;
         state.interruptedFirstMessage = undefined;
         this.startProcessing(context.channelId, [context], discordMessage);
-    }
-
-    /**
-     * Set the processor function.
-     */
-    setProcessor(newProcessor: MessageProcessor): void {
-        this.processor = newProcessor;
     }
 
     /**

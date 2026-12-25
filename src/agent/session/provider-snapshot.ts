@@ -1,6 +1,3 @@
-import { type LedgerEvent, type QuotaWindows, fileQuotaWindow, hasQuotaWindow } from './ledger';
-
-export type AnthropicQuotaSource = 'provider' | 'sdk';
 export interface VendorScopeLabel { id?: string, displayName?: string }
 export type VendorQuotaKind = 'session' | 'weekly' | 'weekly_scoped' | 'other';
 export interface VendorQuota {
@@ -102,46 +99,8 @@ export interface VendorStatus {
     prices?:     VendorReferencePrices
 }
 export interface VendorSnapshot {
-    generatedAt:        Date
-    providers:          readonly VendorStatus[]
-    expiresAt?:         Date
-    previous?:          VendorSnapshot
-    anthropicFallback?: { collectedAt: Date, expiresAt: Date, windows: QuotaWindows }
-}
-
-/** Shared identity rule for provider reports and the direct Anthropic usage response. */
-export function unifiedAnthropicQuotaId(id: string | undefined, group: string | undefined, scoped: boolean): string | undefined {
-    if(scoped || id === 'weekly_scoped') {
-        return undefined;
-    }
-    if(id === 'five_hour' || id === 'session' || group === 'session') {
-        return 'five_hour';
-    }
-    if(id === 'weekly_all') {
-        return 'seven_day';
-    }
-    if(id === 'seven_day') {
-        return id;
-    }
-    return id?.startsWith('seven_day_') ? id : undefined;
-}
-
-/** Keep the provider report visible even when its Anthropic quota is not suitable for ledger dispatch. */
-// eslint-disable-next-line complexity -- independently excludes stale, unavailable, scoped, inactive and expired observations
-export function projectQuotaPolled(snapshot: VendorSnapshot, now: number): Extract<LedgerEvent, { type: 'quota_polled' }> | undefined {
-    const anthropic = snapshot.providers.find(provider => provider.provider === 'anthropic');
-    const observation = anthropic?.quota;
-    if(anthropic === undefined || anthropic.freshness.stale || observation === undefined || observation.available === false
-      || anthropic.errors.some(error => error.section === 'quota')) {
-        return undefined;
-    }
-    let windows: QuotaWindows = {};
-    for(const quota of observation.quotas) {
-        const id = unifiedAnthropicQuotaId(quota.bucket, quota.group, quota.scope?.model !== undefined || quota.scope?.surface !== undefined);
-        if(id === undefined || quota.slot !== undefined || quota.active === false || (quota.resetsAt !== undefined && quota.resetsAt.getTime() <= now)) {
-            continue;
-        }
-        windows = fileQuotaWindow(windows, id, { utilization: quota.usedPercent, ...(quota.resetsAt === undefined ? {} : { resetsAt: quota.resetsAt }) });
-    }
-    return hasQuotaWindow(windows) ? { type: 'quota_polled', quota: windows, at: observation.collectedAt } : undefined;
+    generatedAt: Date
+    providers:   readonly VendorStatus[]
+    expiresAt?:  Date
+    previous?:   VendorSnapshot
 }

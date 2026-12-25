@@ -8,16 +8,9 @@ export interface ErrorClassification {
     message:       string
 }
 
-export interface RetryLogger {
-    warn:  (obj: Record<string, unknown>) => void
-    error: (obj: Record<string, unknown>) => void
-    debug: (obj: Record<string, unknown>) => void
-}
-
 export interface RetryDeps {
-    sleep:  (ms: number) => Promise<void>
-    now:    () => number
-    logger: RetryLogger
+    sleep: (ms: number) => Promise<void>
+    now:   () => number
 }
 
 export const retryPolicySchema = z.object({

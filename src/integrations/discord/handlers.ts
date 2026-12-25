@@ -9,12 +9,10 @@ import type { InboxManager } from './inbox';
 import type { IngressGate } from './ingress-gate';
 import { mentionsUser } from './mentions';
 import type { MessageCoordinator } from './message-coordinator';
-import type { DiscordRateLimiter } from './rate-limiter';
 import { sendEnvelopeResponse } from './response-sender';
 import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
 import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type TimeHeaderProvider } from '@/agent';
-import { ResponseUnavailableError } from '@/errors';
 import { raceDeadline } from '@/services';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
@@ -177,25 +175,23 @@ interface MessageHandlerOptions {
  * delivery (see `createPerchConductor`'s own boot-bundle recovery, `src/app/sessions.ts`).
  */
 export interface PerchRoutingDeps {
-    conductor:          Pick<Conductor, 'submit' | 'deliver'>
-    responseRouter:     ResponseRouter
-    client:             Client
-    rateLimiter:        DiscordRateLimiter
-    discordCapability?: DiscordCapability
+    conductor:         Pick<Conductor, 'submit' | 'deliver' | 'status'>
+    responseRouter:    ResponseRouter
+    discordCapability: DiscordCapability
     /**
      * Resolves the author's stored timezone for the envelope stamp — the same `discord`-kind
      * envelope convention `conductor-processor.ts` uses for the conversation path. Omitted (or a
      * lookup that resolves `undefined`) falls back to `resolveTimezone()`'s own server-zone
      * default, exactly as before this field existed.
      */
-    contextBuilder?:    Pick<ContextBuilder, 'loadUserTimezone'>
+    contextBuilder?:   Pick<ContextBuilder, 'loadUserTimezone'>
     /**
      * Session-peers block 4: renders the perch-channel envelope's time header, called with the
      * author's resolved timezone. The composition root supplies the perch role's provider (which
      * appends the ambient other-session/quota lines); omitted, this falls back to the bare
      * `formatTimeHeader`, exactly as before that block.
      */
-    timeHeader?:        TimeHeaderProvider
+    timeHeader?:       TimeHeaderProvider
 }
 
 /**
@@ -492,7 +488,7 @@ export function dispatchToCoordinator(
 /** Per perch conductor, the order of the submissions: live messages and those from the ingress gate share it. */
 const perchOrders = new WeakMap<PerchRoutingDeps['conductor'], ArrivalOrder>();
 
-/** Builds the envelope of a perch-channel message and submits it. */
+/** Builds the envelope of a perch-channel message and submits it; undefined, with nothing submitted, when the perch session is lost for good. */
 async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
     const channelId = createChannelId(message.channel.id);
     const channel = message.channel as TextChannel;
@@ -500,6 +496,10 @@ async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
     // path: the author's own stored timezone, falling back to resolveTimezone()'s server-zone
     // default when nothing is stored (or no contextBuilder was supplied at all).
     const storedTimezone = await perch.contextBuilder?.loadUserTimezone(message.author.id);
+    // After the last lookup, because the session can be lost during one; there is no await from here to the submit.
+    if(perch.conductor.status().lifecycle === 'failed') {
+        return undefined;
+    }
     const timezone = resolveTimezone(storedTimezone);
 
     const envelope = buildDiscordEnvelope({
@@ -540,7 +540,7 @@ async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
  * Submits `message` (already known to be in the well-known `perch-time` channel) to the perch
  * conductor as a `discord`-kind envelope: priority `'normal'` so it never interrupts a running
  * perch slot turn (see `perch-driver.ts`'s own overlap contract — this is a completely separate
- * queue from the slot/wrap-up envelopes it submits). On a settled turn with a response, delivers
+ * queue from the slot envelopes it submits). On a settled turn with a response, delivers
  * it back to the originating channel through `perch.conductor.deliver` (the same idempotent,
  * journal-backed path `coordinator-setup.ts` uses for conversation turns) rather than a raw send,
  * so a crash between the turn settling and the send landing is recovered on the next boot instead
@@ -548,47 +548,35 @@ async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
  * `inboxManager.recordHandled` — a perch-channel batch (one message here; the coordinator's own
  * batching does not apply to this path) is "handled" once its turn has settled, whether or not it
  * produced a reply.
+ * @returns `false`, with nothing submitted or recorded, when the perch session is lost for good
+ *   (#282): it refuses every submit, so the caller must send the message elsewhere.
  */
 async function submitPerchChannelMessage(
     message: Message,
     perch: PerchRoutingDeps,
     inboxManager?: InboxManager
-): Promise<void> {
+): Promise<boolean> {
     const channelId = createChannelId(message.channel.id);
     const inPerchOrder = perchOrders.get(perch.conductor) ?? createArrivalOrder();
     perchOrders.set(perch.conductor, inPerchOrder);
-    const { envelopeId, turn } = await inPerchOrder(channelId, () => preparePerchTurn(message, perch));
+    const submitted = await inPerchOrder(channelId, () => preparePerchTurn(message, perch));
+    if(!submitted) {
+        return false;
+    }
+    const { envelopeId, turn } = submitted;
     const result = await turn;
 
     if(result?.response) {
         try {
-            await perch.conductor.deliver(envelopeId, async () => {
-                const sendResult = await sendEnvelopeResponse({
-                    envelopeId,
-                    kind:              'discord',
-                    channelId,
-                    // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
-                    text:              result.response!,
-                    responseRouter:    perch.responseRouter,
-                    client:            perch.client,
-                    rateLimiter:       perch.rateLimiter,
-                    discordCapability: perch.discordCapability,
-                });
-                switch(sendResult.status) {
-                    case 'sent': {
-                        return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': {
-                        return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': {
-                        return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': {
-                        throw new ResponseUnavailableError();
-                    }
-                }
-            });
+            await perch.conductor.deliver(envelopeId, () => sendEnvelopeResponse({
+                envelopeId,
+                kind:              'discord',
+                channelId,
+                // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
+                text:              result.response!,
+                responseRouter:    perch.responseRouter,
+                discordCapability: perch.discordCapability,
+            }));
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel response delivery failed' });
         }
@@ -601,6 +589,7 @@ async function submitPerchChannelMessage(
             logger.warn({ err, channelId: message.channel.id, msg: 'Failed to record handled watermark for perch-channel message' });
         }
     }
+    return true;
 }
 
 /**
@@ -655,8 +644,8 @@ export async function dispatchAdmittedMessage(
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Failed to resolve the well-known perch-time channel; routing to the coordinator instead' });
         }
-        if(perchChannelId === message.channel.id) {
-            await submitPerchChannelMessage(message, perch, inboxManager);
+        // When the perch session is lost, the coordinator gets the message, as when perch did not open at the start.
+        if(perchChannelId === message.channel.id && await submitPerchChannelMessage(message, perch, inboxManager)) {
             return;
         }
     }

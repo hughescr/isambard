@@ -78,7 +78,7 @@ describe('EmailHistoryProvider', () => {
         gate = undefined;
         nextUid = 1;
 
-        provider = new EmailHistoryProvider('bot@isambard.ai', mockClient);
+        provider = new EmailHistoryProvider(mockClient);
     });
 
     test('has platform = "email"', () => {
@@ -229,63 +229,7 @@ describe('EmailHistoryProvider', () => {
             platform:  'email',
             timestamp: '2026-03-28T10:00:00.000Z',
             summary:   'Alice <alice@example.com> — "Hello there"',
-            direction: 'inbound',
         }]);
-    });
-
-    describe('direction', () => {
-        test('is outbound for a Sent Mail message even when from is an external sender', async () => {
-            pages[EmailFolder.Sent] = { results: [makeRow(EmailFolder.Sent, { from: { address: 'alice@example.com' } })] };
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result.map(entry => entry.direction)).toEqual(['outbound']);
-        });
-
-        test('is inbound for an Archive message from someone else', async () => {
-            pages[EmailFolder.Archive] = { results: [makeRow(EmailFolder.Archive)] };
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result.map(entry => entry.direction)).toEqual(['inbound']);
-        });
-
-        test('is outbound when the from address matches the bot address case-insensitively', async () => {
-            inbox(makeRow(EmailFolder.CleanInbox, { from: { address: 'BOT@ISAMBARD.AI' } }));
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result[0].direction).toBe('outbound');
-        });
-
-        test('is outbound when the bot address itself is configured in mixed case', async () => {
-            const mixedCase = new EmailHistoryProvider('Bot@Isambard.AI', mockClient);
-            inbox(makeRow(EmailFolder.CleanInbox, { from: { address: 'bot@isambard.ai' } }));
-
-            const { entries: result } = await mixedCase.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result[0].direction).toBe('outbound');
-        });
-
-        test('is inbound when a display name contains the bot address', async () => {
-            inbox(makeRow(EmailFolder.CleanInbox, { from: { name: 'Relay via bot@isambard.ai', address: 'relay@example.com' } }));
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result[0].direction).toBe('inbound');
-        });
-
-        test('keeps near-match and absent sender addresses inbound outside Sent Mail', async () => {
-            inbox(
-                makeRow(EmailFolder.CleanInbox, { from: { address: 'notbot@isambard.ai' } }),
-                makeRow(EmailFolder.CleanInbox, { from: { address: 'bot@isambard.ai.example.org' } }),
-                makeRow(EmailFolder.CleanInbox, { from: null })
-            );
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
-
-            expect(result.map(entry => entry.direction)).toEqual(['inbound', 'inbound', 'inbound']);
-        });
     });
 
     describe('merging and the cap', () => {

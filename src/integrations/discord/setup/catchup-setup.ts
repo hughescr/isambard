@@ -4,7 +4,6 @@ import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
 import type { InboxManager } from '../inbox';
 import type { IngressGate } from '../ingress-gate';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { sendEnvelopeResponse } from '../response-sender';
 import { createChannelId, createUserId, isDmScope, type ChannelId, type ChannelScope } from '../types';
 import {
@@ -12,7 +11,7 @@ import {
     type TimeHeaderProvider, type BootRecoveryRuntime, type TurnResult,
     buildDiscordEnvelope, buildCatchupEnvelope, formatTimeHeader
 } from '@/agent';
-import { InvariantViolationError, ResponseUnavailableError } from '@/errors';
+import { InvariantViolationError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 import { resolveTimezone, truncateToWordBoundary } from '@/utils';
 
@@ -78,10 +77,8 @@ function logUnhandledInboxInitializationError(error: unknown): void {
 export interface SubmitConductorEnvelopeDeps {
     conversationConductor: Conductor
     responseRouter:        ResponseRouter
-    client:                Client
-    rateLimiter:           DiscordRateLimiter
-    /** Optional capability facade — forwarded verbatim to {@link sendEnvelopeResponse} so a Discord outage queues to the real outbox instead of losing the response. */
-    discordCapability?:    DiscordCapability
+    /** Forwarded verbatim to {@link sendEnvelopeResponse}, so a Discord outage queues the response in the outbox. */
+    discordCapability:     DiscordCapability
 }
 
 /**
@@ -97,39 +94,21 @@ export interface SubmitConductorEnvelopeDeps {
  * resolves too, so a caller that records the work as done must check for `status: 'completed'`.
  */
 export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope, deps: SubmitConductorEnvelopeDeps): Promise<TurnResult> {
-    const { conversationConductor, responseRouter, client, rateLimiter, discordCapability } = deps;
+    const { conversationConductor, responseRouter, discordCapability } = deps;
 
     const result = await conversationConductor.submit(envelope, { priority: 'normal' });
     if(!result.response) {
         return result;
     }
     try {
-        await conversationConductor.deliver(envelope.id, async () => {
-            const sendResult = await sendEnvelopeResponse({
-                envelopeId: envelope.id,
-                kind:       envelope.kind,
-                channelId:  envelope.channelId,
-                text:       result.response,
-                responseRouter,
-                client,
-                rateLimiter,
-                discordCapability,
-            });
-            switch(sendResult.status) {
-                case 'sent': {
-                    return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                }
-                case 'queued': {
-                    return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                }
-                case 'skipped': {
-                    return { kind: 'skipped', reason: sendResult.reason };
-                }
-                case 'unavailable': {
-                    throw new ResponseUnavailableError();
-                }
-            }
-        });
+        await conversationConductor.deliver(envelope.id, () => sendEnvelopeResponse({
+            envelopeId: envelope.id,
+            kind:       envelope.kind,
+            channelId:  envelope.channelId,
+            text:       result.response,
+            responseRouter,
+            discordCapability,
+        }));
     } catch (err) {
         logger.warn({ err, envelopeId: envelope.id, msg: 'Conductor envelope delivery failed' });
     }
@@ -192,7 +171,6 @@ export interface RunConductorInboxInitParams {
      */
     recoveryRuntime:       BootRecoveryRuntime
     responseRouter:        ResponseRouter
-    rateLimiter:           DiscordRateLimiter
     /**
      * P10 hook for P12: channels whose replay is owned by a different conductor (the well-known
      * `perch-time` channel routes to the perch conductor instead of this conversation conductor)
@@ -201,14 +179,14 @@ export interface RunConductorInboxInitParams {
      * behaviour since no other conductor exists yet to own perch-time's replay.
      */
     excludeChannelIds?:    ReadonlySet<ChannelId>
-    /** Optional capability facade — forwarded to every {@link sendEnvelopeResponse} call this boot sequence makes. */
-    discordCapability?:    DiscordCapability
+    /** Forwarded to every {@link sendEnvelopeResponse} call this boot sequence makes. */
+    discordCapability:     DiscordCapability
     /**
      * R1: drives the merged boot envelope's events-since-mark section. Seeded here from the
      * journal-derived `lastKnownAt` boundary (or the `bootEventsWindowMs` fallback) before
-     * `eventsDelta()` is read, then advanced via `markEventsSeen()` once the envelope has
-     * submitted. Optional — when omitted, the merged envelope carries no events section, exactly
-     * like omitting `healthRegistry` leaves `ContextPolicy.healthNote()` permanently disabled.
+     * `eventsDelta()` is read, then advanced to the time of that read via `markEventsSeen()` once
+     * the envelope has submitted. Optional — when omitted, the merged envelope carries no events
+     * section, exactly like omitting `healthRegistry` leaves `ContextPolicy.healthNote()` permanently disabled.
      */
     contextPolicy?:        ContextPolicy
     /**
@@ -277,11 +255,11 @@ export interface RunConductorInboxInitParams {
 export async function runConductorInboxInit(params: RunConductorInboxInitParams): Promise<void> {
     const {
         inboxManager, readyClient, perchConfig, ingressGate,
-        conversationConductor, recoveryRuntime, responseRouter, rateLimiter, excludeChannelIds, discordCapability,
+        conversationConductor, recoveryRuntime, responseRouter, excludeChannelIds, discordCapability,
         contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader = formatTimeHeader,
     } = params;
 
-    const envelopeDeps: SubmitConductorEnvelopeDeps = { conversationConductor, responseRouter, client: readyClient, rateLimiter, discordCapability };
+    const envelopeDeps: SubmitConductorEnvelopeDeps = { conversationConductor, responseRouter, discordCapability };
 
     // Report only committed outcomes, separating replies posted to Discord from those in the outbox.
     const redeliveredTexts: string[] = [];
@@ -308,26 +286,14 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                         break;
                     }
                 }
-                const sendResult = await sendEnvelopeResponse({
+                return sendEnvelopeResponse({
                     envelopeId: item.envelopeId,
                     kind:       item.envelopeKind,
                     channelId,
                     text:       item.responseText,
                     responseRouter,
-                    client:     readyClient,
-                    rateLimiter,
                     discordCapability,
                 });
-                switch(sendResult.status) {
-                    case 'sent': { return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': { return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': { return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': { throw new ResponseUnavailableError();
-                    }
-                }
             });
             if(deliverResult.outcome === 'committed') {
                 const previews = deliverResult.disposition === 'sent' ? redeliveredTexts : queuedTexts;
@@ -417,9 +383,10 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * create); submits with a turn (`submitAndDeliverConductorEnvelope`, `{ priority: 'normal' }`)
      * when the envelope is a query envelope (unread mail or a lost task), or appends it
      * without opening one (`conversationConductor.appendWithoutTurn`) otherwise; advances the
-     * mark via `markEventsSeen()` only AFTER submission, so a failure partway through does not
-     * mark events seen that were never actually surfaced. A no-op for the events section (and the
-     * mark call) when `contextPolicy` was not supplied.
+     * mark to the time of the read via `markEventsSeen()` only AFTER submission, so neither a
+     * failure partway through, a withdrawn turn nor a refused append marks events seen that were
+     * never actually surfaced. A no-op for the events section (and the mark call) when
+     * `contextPolicy` was not supplied.
      *
      * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
      * genuinely nothing to report (no unread mail, no lost task, no events delta, and no reply
@@ -432,8 +399,9 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * the next boot then looks for the same mail again.
      */
     async function submitMergedBootEnvelope(lostTasks: string[]): Promise<void> {
-        const eventsDelta = contextPolicy ? await contextPolicy.eventsDelta() : undefined;
-        let isReported = true;
+        const eventsRead = await contextPolicy?.eventsDelta();
+        let isMailReported = true;
+        let areEventsSurfaced = true;
 
         const overview = inboxManager.getUnreadOverview();
         // What the overview counts: a message that becomes unread during the turn is not reported by it.
@@ -441,7 +409,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         // Stryker disable next-line llm: InboxManager.getUnreadOverview sums filter(...).length values from zero, so totalUnread is never negative and `<= 0` is unreachable.
         const hasNothingToReport = overview.totalUnread === 0
           && lostTasks.length === 0
-          && (eventsDelta?.length ?? 0) === 0
+          && (eventsRead?.events.length ?? 0) === 0
           && redeliveredTexts.length === 0
           && queuedTexts.length === 0;
 
@@ -452,7 +420,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 now:          new Date(),
                 timezone,
                 timeHeader:   timeHeader(),
-                eventsDelta,
+                eventsDelta:  eventsRead?.events,
                 lostTasks,
                 redelivered:  redeliveredTexts,
                 queued:       queuedTexts,
@@ -460,14 +428,18 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
 
             if(envelope.mode === 'query') {
                 const { status } = await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
-                isReported = status === 'completed';
+                isMailReported = status === 'completed';
+                areEventsSurfaced = status !== 'withdrawn';
             } else {
-                conversationConductor.appendWithoutTurn(envelope);
+                // Without a turn there is no unread mail to report, so a refusal concerns only the events.
+                areEventsSurfaced = conversationConductor.appendWithoutTurn(envelope);
             }
         }
 
-        contextPolicy?.markEventsSeen();
-        if(isReported) {
+        if(eventsRead && areEventsSurfaced) {
+            contextPolicy?.markEventsSeen(eventsRead.readAtMs);
+        }
+        if(isMailReported) {
             await inboxManager.recordUnreadReported(told);
         }
     }
@@ -567,10 +539,9 @@ interface SetupInboxParams {
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.recoveryRuntime` doc. */
     recoveryRuntime:       BootRecoveryRuntime
     responseRouter:        ResponseRouter
-    rateLimiter:           DiscordRateLimiter
     ingressGate:           IngressGate<Message>
     excludeChannelIds?:    ReadonlySet<ChannelId>
-    discordCapability?:    DiscordCapability
+    discordCapability:     DiscordCapability
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.contextPolicy` doc (R1). */
     contextPolicy?:        ContextPolicy
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.bootEventsWindowMs` doc (R1). */
@@ -598,7 +569,6 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
         conversationConductor,
         recoveryRuntime,
         responseRouter,
-        rateLimiter,
         ingressGate,
         excludeChannelIds,
         discordCapability,
@@ -614,7 +584,7 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
 
             await runConductorInboxInit({
                 inboxManager, readyClient, perchConfig, ingressGate,
-                conversationConductor, recoveryRuntime, responseRouter, rateLimiter, excludeChannelIds, discordCapability,
+                conversationConductor, recoveryRuntime, responseRouter, excludeChannelIds, discordCapability,
                 contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader,
             });
         } catch (error) {

@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { BLUE } from '../colors';
-import { escapeForCard, fitSender, fitText } from './fit-text';
+import { escapeForCard, FIELD_VALUE_MAX, fieldLines, fitSender, fitText } from './fit-text';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import { formatAttachmentSize, type DraftSummary } from '@/integrations/email';
 import { encodeCustomId, parseCustomId } from '@/utils';
@@ -10,12 +10,12 @@ export const DRAFT_GONE_GREY = 0x99_AA_B5;
 
 const PENDING_TITLE = 'Outbound Email Approval Required';
 const DELETED_TITLE = 'Draft deleted — nothing will be sent';
-const GONE_TITLE = 'Draft no longer exists — nothing was sent';
+/** Says nothing about sending: a later version of the draft may have been sent. */
+const GONE_TITLE = 'Draft no longer exists — nothing was approved or rejected';
 const SUPERSEDED_TITLE = 'Superseded by a newer card';
 const SUPERSEDED_TEXT = 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.';
 
-/** Discord's limits, in UTF-16 units: one field value, the description, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
-const FIELD_VALUE_MAX = 1024;
+/** Discord's limits, in UTF-16 units: the description, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
 const DESCRIPTION_MAX = 4096;
 const EMBED_TOTAL_MAX = 6000;
 
@@ -27,8 +27,6 @@ const DRAFT_CONTROL_PREFIXES: ReadonlySet<string> = new Set(['email-send-approve
 export interface EmailApprovalCardInput {
     uid:         number
     summary:     DraftSummary
-    /** How many times the draft has been edited under this card; shown when above 0. */
-    edits:       number
     state:       'pending' | 'deleted'
     /** The draft's preview page (#158); a pending card links to it. */
     previewUrl?: string
@@ -105,16 +103,7 @@ function omissionsFor(previewUrl: string | undefined): Omissions {
 /** One line per attachment, cut to fit a field with an exact count of those left out. */
 function attachmentLines(summary: DraftSummary, omissions: Omissions): string {
     const lines = summary.attachments.map(a => `${escapeForCard(a.filename)} — ${escapeForCard(a.contentType)}, ${formatAttachmentSize(a.sizeBytes)}`);
-    let value = '';
-    for(const [index, line] of lines.entries()) {
-        const next = value === '' ? line : `${value}\n${line}`;
-        const rest = lines.length - index - 1;
-        if((rest > 0 ? `${next}\n${omissions.more(rest)}` : next).length > FIELD_VALUE_MAX) {
-            return value === '' ? omissions.more(lines.length) : `${value}\n${omissions.more(lines.length - index)}`;
-        }
-        value = next;
-    }
-    return value;
+    return fieldLines(lines, omissions.more);
 }
 
 /**
@@ -130,10 +119,6 @@ function htmlFields(summary: DraftSummary, previewUrl: string | undefined): Fiel
         return [{ name: 'Body', value: 'HTML version could not be verified' }];
     }
     return [{ name: 'Body', value: previewUrl === undefined ? 'Has an HTML version (not shown here)' : 'Has an HTML version — open the preview to see it' }];
-}
-
-function pendingTitle(edits: number): string {
-    return edits > 0 ? `${PENDING_TITLE} · Edited (${edits})` : PENDING_TITLE;
 }
 
 function embedLength(title: string, description: string, fields: Field[]): number {
@@ -173,21 +158,18 @@ function approvalButtons(uid: number, rejectOnly: boolean, previewUrl: string | 
  * attachment lines go first, and if the recipients still do not fit the card shows only their
  * counts and a warning — and, while pending, only the Reject button. A pending card's buttons
  * act on `uid`, followed by an "Open full preview" link when `previewUrl` is given; a deleted
- * card has none. A `retired` or `superseded` card is a bare grey notice with no controls (the
- * latter says a newer card replaced an amended draft's).
+ * card has none. A `superseded` card is a bare grey notice with no controls: a newer card
+ * replaced an amended draft's.
  */
-export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'retired' } | { state: 'superseded' }): EmailApprovalCard {
-    if(input.state === 'retired') {
-        return { embeds: [new EmbedBuilder().setTitle('Approval no longer active').setColor(DRAFT_GONE_GREY)], components: [] };
-    }
+export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'superseded' }): EmailApprovalCard {
     if(input.state === 'superseded') {
         return { embeds: [new EmbedBuilder().setTitle(SUPERSEDED_TITLE).setDescription(SUPERSEDED_TEXT).setColor(DRAFT_GONE_GREY)], components: [] };
     }
-    const { uid, summary, edits, state } = input;
+    const { uid, summary, state } = input;
     const pending = state === 'pending';
     const previewUrl = pending ? input.previewUrl : undefined;
     const omissions = omissionsFor(previewUrl);
-    const title = pending ? pendingTitle(edits) : DELETED_TITLE;
+    const title = pending ? PENDING_TITLE : DELETED_TITLE;
     const attachmentCount = summary.attachments.length;
     const recipientLists: [string, Address[], boolean][] = [['To', summary.to, true], ['Cc', summary.cc, false], ['Bcc', summary.bcc, false]];
 

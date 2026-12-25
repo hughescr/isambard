@@ -47,93 +47,48 @@ export const timeContextSchema = z.object({
 export type TimeContext = z.infer<typeof timeContextSchema>;
 
 /**
- * Format strategy for relative time output strings.
- * Each property returns the formatted string for a given time unit value.
- */
-interface RelativeTimeFormat {
-    now:     string
-    minutes: (n: number) => string
-    hours:   (n: number) => string
-    days:    (n: number) => string
-    weeks:   (n: number) => string
-    months:  (n: number) => string
-    years:   (n: number) => string
-}
-
-/**
- * Core relative time formatting logic shared by both public formatters.
+ * Formats a date as short relative time for search results using Luxon.
  * @param date - The date to format
- * @param now - Reference time
- * @param fmt - Format strategy providing output strings for each time unit
- * @returns Formatted relative time string
+ * @param now - Optional reference time (defaults to current time)
+ * @returns Compact form like "2h ago", "3d ago", "2w ago"
  */
-function formatRelativeTimeCore(date: Date, now: Date, fmt: RelativeTimeFormat): string {
+export function formatShortRelativeTime(date: Date, now: Date = new Date()): string {
     const dtDate = DateTime.fromJSDate(date);
     const dtNow = DateTime.fromJSDate(now);
 
     const seconds = Math.floor(dtNow.diff(dtDate, 'seconds').seconds);
 
     if(seconds < SECONDS_THRESHOLD) {
-        return fmt.now;
+        return 'now';
     }
 
     const minutes = Math.floor(dtNow.diff(dtDate, 'minutes').minutes);
     if(minutes < MINUTES_THRESHOLD) {
-        return fmt.minutes(minutes);
+        return `${minutes}m ago`;
     }
 
     const hours = Math.floor(dtNow.diff(dtDate, 'hours').hours);
     if(hours < HOURS_THRESHOLD) {
-        return fmt.hours(hours);
+        return `${hours}h ago`;
     }
 
     const days = Math.floor(dtNow.diff(dtDate, 'days').days);
     if(days < DAYS_THRESHOLD) {
-        return fmt.days(days);
+        return `${days}d ago`;
     }
 
     const weeks = Math.floor(dtNow.diff(dtDate, 'weeks').weeks);
     const months = Math.floor(dtNow.diff(dtDate, 'months').months);
     if(months < 1) {
-        return fmt.weeks(weeks);
+        return `${weeks}w ago`;
     }
 
     if(months < MONTHS_THRESHOLD) {
-        return fmt.months(months);
+        return `${months}mo ago`;
     }
 
     const years = Math.floor(dtNow.diff(dtDate, 'years').years);
-    return fmt.years(years);
-}
-
-const longFormat: RelativeTimeFormat = {
-    now:     'just now',
-    minutes: n => (n === 1 ? '1 minute ago' : `${n} minutes ago`),
-    hours:   n => (n === 1 ? '1 hour ago' : `${n} hours ago`),
-    days:    n => (n === 1 ? '1 day ago' : `${n} days ago`),
-    weeks:   n => (n === 1 ? '1 week ago' : `${n} weeks ago`),
-    months:  n => (n === 1 ? '1 month ago' : `${n} months ago`),
-    years:   n => (n === 1 ? '1 year ago' : `${n} years ago`),
-};
-
-const shortFormat: RelativeTimeFormat = {
-    now:     'now',
-    minutes: n => `${n}m ago`,
-    hours:   n => `${n}h ago`,
-    days:    n => `${n}d ago`,
-    weeks:   n => `${n}w ago`,
-    months:  n => `${n}mo ago`,
-    years:   n => `${n}y ago`,
-};
-
-/**
- * Formats a date as human-readable relative time using Luxon.
- * @param date - The date to format
- * @param now - Optional reference time (defaults to current time)
- * @returns Human-readable string like "just now", "2 hours ago", "3 days ago"
- */
-export function formatRelativeTime(date: Date, now: Date = new Date()): string {
-    return formatRelativeTimeCore(date, now, longFormat);
+    return `${years}y ago`;
 }
 
 /**
@@ -230,35 +185,6 @@ export function getCurrentTimeContext(userTimezone?: string): TimeContext {
     };
 
     return context;
-}
-
-/**
- * Formats a memory timestamp for display.
- * @param updatedAt - ISO string timestamp
- * @param now - Optional reference time (defaults to current time)
- * @param timezone - Optional IANA timezone for local time display
- * @returns Compact format like "(2 days ago, 2025-01-13T10:00:00Z)" or with timezone: "(2 days ago, 2025-01-13T02:00:00 America/Los_Angeles | UTC: 2025-01-13T10:00:00.000Z)"
- */
-export function formatMemoryTimestamp(updatedAt: string, now: Date = new Date(), timezone?: string): string {
-    const date = new Date(updatedAt);
-    const relative = formatRelativeTime(date, now);
-
-    if(timezone) {
-        const localTime = formatLocalDateTime(updatedAt, timezone);
-        return `(${relative}, ${localTime} ${timezone} | UTC: ${updatedAt})`;
-    }
-
-    return `(${relative}, ${updatedAt})`;
-}
-
-/**
- * Formats a date as short relative time for search results using Luxon.
- * @param date - The date to format
- * @param now - Optional reference time (defaults to current time)
- * @returns Compact form like "2h ago", "3d ago", "2w ago"
- */
-export function formatShortRelativeTime(date: Date, now: Date = new Date()): string {
-    return formatRelativeTimeCore(date, now, shortFormat);
 }
 
 /**

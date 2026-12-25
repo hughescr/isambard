@@ -80,13 +80,16 @@ function validateTaskFile(parsed: unknown): SdkTodoItem | undefined {
     return parsed as SdkTodoItem;
 }
 
+/** The most tasks a summary names. Pending tasks are only counted, and all of them are. */
+const NAMED_TASKS_LIMIT = 10;
+
 /**
- * Builds the summary sections array from a capped task list.
+ * Builds the summary sections array. Active tasks take the room for names before completed ones.
  */
-function buildSummarySections(cappedTasks: SdkTodoItem[]): string[] {
-    const inProgressTasks = cappedTasks.filter(task => task.status === 'in_progress');
-    const pendingTasks = cappedTasks.filter(task => task.status === 'pending');
-    const completedTasks = cappedTasks.filter(task => task.status === 'completed');
+function buildSummarySections(tasks: SdkTodoItem[]): string[] {
+    const inProgressTasks = tasks.filter(task => task.status === 'in_progress').slice(0, NAMED_TASKS_LIMIT);
+    const pendingTasks = tasks.filter(task => task.status === 'pending');
+    const completedTasks = tasks.filter(task => task.status === 'completed').slice(0, NAMED_TASKS_LIMIT - inProgressTasks.length);
 
     const sections: string[] = [];
 
@@ -178,10 +181,7 @@ export function createTaskListReader(options: TaskListReaderOptions): TaskListRe
                     return (now - completedTime) < twoHoursMs;
                 });
 
-                // Hard cap at 10 tasks
-                const cappedTasks = relevantTasks.slice(0, 10);
-
-                const sections = buildSummarySections(cappedTasks);
+                const sections = buildSummarySections(relevantTasks);
 
                 // Stryker disable next-line llm: an array length is a non-negative integer, so `>= 1` and `> 0` are the same predicate.
                 return sections.length > 0 ? sections.join('\n') : undefined;

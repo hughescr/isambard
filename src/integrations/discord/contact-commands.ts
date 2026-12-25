@@ -1,17 +1,21 @@
 import { logger } from '@hughescr/logger';
 import { ActionRowBuilder, ApplicationIntegrationType, ButtonBuilder, ButtonStyle, EmbedBuilder, InteractionContextType, MessageFlags, SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { z } from 'zod';
+import { escapeForCard, fieldLines, fieldText } from './approvals/fit-text';
+import { CARD_NOT_UPDATED, CLICK_FAILED, replyPrivately } from './approvals/private-reply';
 import { GREEN, RED, AMBER } from './colors';
+import { replyWithLines } from './messages';
 import { CONTACT_PREFIXES } from '@/config';
 import { ContactNotFoundError } from '@/errors';
-import { contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, type PersonAllowlist, generatePersonId } from '@/storage';
+import { contactFingerprint, contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, generatePersonId, type PersonId } from '@/storage';
 import { encodeCustomId, parseCustomId } from '@/utils';
 
 /**
- * Format a list of contact identifiers into a human-readable string.
+ * Contact identifiers as the value of a card's field, one on each line. An identifier is shown
+ * whole or not at all; the last line says how many are not shown.
  */
-function formatIdentifiers(identifiers: ContactIdentifier[]): string {
-    return identifiers.map(id => `${id.platform}: ${id.value}`).join('\n');
+export function formatIdentifiers(identifiers: ContactIdentifier[]): string {
+    return fieldLines(identifiers.map(id => escapeForCard(`${id.platform}: ${id.value}`)), count => `(shortened: ${count} more not shown)`);
 }
 
 /**
@@ -28,7 +32,7 @@ function buildContactEmbed(contact: Contact): EmbedBuilder {
     }
 
     if(contact.notes) {
-        embed.addFields({ name: 'Notes', value: contact.notes, inline: false });
+        embed.addFields({ name: 'Notes', value: fieldText(contact.notes), inline: false });
     }
 
     embed.addFields({ name: 'Updated', value: contact.updatedAt, inline: true });
@@ -37,7 +41,13 @@ function buildContactEmbed(contact: Contact): EmbedBuilder {
 }
 
 type ContactCreateRequest = Extract<ContactChangeRequest, { action: 'create' }>;
-type ContactUpdateRequest = Extract<ContactChangeRequest, { action: 'update' }>;
+
+/**
+ * A change with the creation time of the contact that it was requested for. That names the contact,
+ * also after an edit of it: the card shows the change alone, which stays right through an unrelated
+ * edit, while a person id can pass to another contact.
+ */
+type PendingUpdate = Extract<ContactChangeRequest, { action: 'update' }> & { createdAt: string };
 
 /**
  * Build a Discord embed for a pending contact change request.
@@ -54,7 +64,7 @@ export function buildContactApprovalEmbed(request: ContactChangeRequest, uuid: s
         .setColor(AMBER);
 
     if(request.action === 'create') {
-        embed.addFields({ name: 'Display Name', value: request.displayName, inline: true });
+        embed.addFields({ name: 'Display Name', value: fieldText(request.displayName), inline: true });
         if(request.personId) {
             embed.addFields({ name: 'Person ID', value: request.personId, inline: true });
         }
@@ -73,8 +83,10 @@ export function buildContactApprovalEmbed(request: ContactChangeRequest, uuid: s
 
     if(request.notes) {
         embed.addFields(
-            { name: 'Notes', value: request.notes, inline: false }
+            { name: 'Notes', value: fieldText(request.notes), inline: false }
         );
+    } else if(request.action === 'update' && request.notes !== undefined) {
+        embed.addFields({ name: 'Clear notes', value: 'The notes of this contact are deleted.', inline: false });
     }
 
     const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -283,15 +295,11 @@ export function buildDeleteConfirmationEmbed(contact: Contact, uuid: string): {
     return { embed, actionRow };
 }
 
-/**
- * Build a "Request Not Found" embed for already-processed or expired requests.
- */
-function buildNotFoundEmbed(): EmbedBuilder {
-    return new EmbedBuilder()
-        .setTitle('Request Not Found')
-        .setDescription('This request has already been processed or expired.')
-        .setColor(AMBER);
-}
+/** What the admin reads after a click on a card whose request is not pending any more. */
+const REQUEST_NOT_FOUND = 'This request has already been processed or expired.';
+
+/** What the admin reads when a card was made for a contact that is not there any more as it was. */
+const CONTACT_MOVED_ON = 'Nothing was changed: the contact that this card was made for has changed or no longer exists. If you still want this, a new request is needed.';
 
 /**
  * Handles /contact slash command interactions.
@@ -301,13 +309,11 @@ export class ContactCommandHandler {
     private readonly backend:            ContactBackend;
     private readonly adminDiscordUserId: string;
     private readonly approvalHandler?:   ContactApprovalHandler;
-    private readonly personAllowlist?:   PersonAllowlist;
 
-    constructor(backend: ContactBackend, adminDiscordUserId: string, approvalHandler?: ContactApprovalHandler, personAllowlist?: PersonAllowlist) {
+    constructor(backend: ContactBackend, adminDiscordUserId: string, approvalHandler?: ContactApprovalHandler) {
         this.backend            = backend;
         this.adminDiscordUserId = adminDiscordUserId;
         this.approvalHandler    = approvalHandler;
-        this.personAllowlist    = personAllowlist;
     }
 
     async handle(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -330,12 +336,9 @@ export class ContactCommandHandler {
                 await this.handleAdd(interaction);
                 break;
             }
-            case 'link': {
-                await this.handleLink(interaction);
-                break;
-            }
+            case 'link':
             case 'unlink': {
-                await this.handleUnlink(interaction);
+                await this.handleIdentifier(interaction, subcommand);
                 break;
             }
             case 'list': {
@@ -403,77 +406,47 @@ export class ContactCommandHandler {
         }
     }
 
-    private extractLinkOptions(interaction: ChatInputCommandInteraction): { personRaw: string, platformRaw: string, idValue: string } {
-        return {
-            personRaw:   interaction.options.getString('person', true),
-            platformRaw: interaction.options.getString('platform', true),
-            idValue:     interaction.options.getString('id', true),
-        };
-    }
+    /** Add (`link`) or remove (`unlink`) one identifier. The reply is sent once the change has worked or failed, so a lost reply never reads as a failed change. */
+    private async handleIdentifier(interaction: ChatInputCommandInteraction, change: 'link' | 'unlink'): Promise<void> {
+        const personRaw   = interaction.options.getString('person', true);
+        const platformRaw = interaction.options.getString('platform', true);
+        const idValue     = interaction.options.getString('id', true);
 
-    private async handleLink(interaction: ChatInputCommandInteraction): Promise<void> {
-        const { personRaw, platformRaw, idValue } = this.extractLinkOptions(interaction);
-
-        try {
-            const personId   = createPersonId(personRaw);
-            const identifier: ContactIdentifier = contactIdentifierSchema.parse({ platform: platformRaw, value: idValue });
-            await this.backend.addIdentifier(personId, identifier);
-            // Best-effort allowlist cache refresh
-            try {
-                await this.personAllowlist?.refreshPerson(personId);
-            } catch (error) {
-                logger.warn({ err: error, personId, msg: 'Failed to refresh allowlist cache after link' });
-            }
-            await interaction.editReply({ content: `Added ${platformRaw}: ${idValue} to contact \`${personRaw}\`.` });
-        } catch (err: unknown) {
-            logger.error({ err, personRaw, msg: 'Failed to link identifier' });
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const replyContent = err instanceof ContactNotFoundError ? `Contact \`${personRaw}\` not found.` : `Failed to link identifier: ${errMsg}`;
-            await interaction.editReply({ content: replyContent });
-        }
-    }
-
-    private async handleUnlink(interaction: ChatInputCommandInteraction): Promise<void> {
-        const { personRaw, platformRaw, idValue } = this.extractLinkOptions(interaction);
-
+        let content: string;
         try {
             const personId = createPersonId(personRaw);
-            await this.backend.removeIdentifier(personId, platformRaw as Parameters<ContactBackend['removeIdentifier']>[1], idValue);
-            // Best-effort allowlist cache refresh
-            try {
-                await this.personAllowlist?.refreshPerson(personId);
-            } catch (error) {
-                logger.warn({ err: error, personId, msg: 'Failed to refresh allowlist cache after unlink' });
+            const { platform, value } = contactIdentifierSchema.parse({ platform: platformRaw, value: idValue });
+            if(change === 'link') {
+                await this.backend.addIdentifier(personId, { platform, value });
+                content = `Added ${platform}: ${value} to contact \`${personRaw}\`.`;
+            } else {
+                await this.backend.removeIdentifier(personId, platform, value);
+                content = `Removed ${platform}: ${value} from contact \`${personRaw}\`.`;
             }
-            await interaction.editReply({ content: `Removed ${platformRaw}: ${idValue} from contact \`${personRaw}\`.` });
         } catch (err: unknown) {
-            logger.error({ err, personRaw, msg: 'Failed to unlink identifier' });
+            logger.error({ err, personRaw, msg: `Failed to ${change} identifier` });
             const errMsg = err instanceof Error ? err.message : String(err);
             // Stryker disable next-line llm: ContactNotFoundError is already in the Isambard error hierarchy, so a preceding `instanceof Error` conjunct is redundant.
-            const replyContent = err instanceof ContactNotFoundError ? `Contact \`${personRaw}\` not found.` : `Failed to remove identifier: ${errMsg}`;
-            await interaction.editReply({ content: replyContent });
+            content = err instanceof ContactNotFoundError ? `Contact \`${personRaw}\` not found.` : `Failed to ${change} identifier: ${errMsg}`;
         }
+        await interaction.editReply({ content });
     }
 
     private async handleList(interaction: ChatInputCommandInteraction): Promise<void> {
+        let contacts: Contact[];
         try {
-            const contacts = await this.backend.listContacts();
-
-            // Stryker disable next-line llm: listContacts() is typed Promise<Contact[]>, so a `!contacts ||` guard is always false and the two expressions are identical on every array
-            if(contacts.length === 0) {
-                await interaction.editReply({ content: 'No contacts in the address book.' });
-                return;
-            }
-
-            const lines = contacts.map((c) => {
-                const platforms = c.identifiers.map(id => id.platform).join(', ');
-                return `**${c.displayName}** (\`${c.personId}\`) — ${platforms}`;
-            });
-            await interaction.editReply({ content: lines.join('\n') });
+            contacts = await this.backend.listContacts();
         } catch (err: unknown) {
             logger.error({ err, msg: 'Failed to list contacts' });
             await interaction.editReply({ content: 'Failed to list contacts.' });
+            return;
         }
+
+        const lines = contacts.map((c) => {
+            const platforms = c.identifiers.map(id => id.platform).join(', ');
+            return `**${c.displayName}** (\`${c.personId}\`) — ${platforms}`;
+        });
+        await replyWithLines(interaction, lines, 'No contacts in the address book.');
     }
 
     private async resolveContact(interaction: ChatInputCommandInteraction, personRaw: string): Promise<Contact | undefined> {
@@ -580,7 +553,7 @@ export class ContactCommandHandler {
 
             const uuid                = crypto.randomUUID();
             const { embed, actionRow } = buildDeleteConfirmationEmbed(contact, uuid);
-            this.approvalHandler.storePendingDeletion(uuid, contact.personId);
+            this.approvalHandler.storePendingDeletion(uuid, contact);
             await interaction.editReply({ embeds: [embed], components: [actionRow] });
         } catch (err: unknown) {
             logger.error({ err, personRaw, msg: 'Failed to delete contact' });
@@ -603,34 +576,51 @@ export class ContactCommandHandler {
  */
 export class ContactApprovalHandler {
     private readonly backend:          ContactBackend;
-    private readonly pendingRequests:  Map<string, ContactChangeRequest>;
-    private readonly pendingDeletions: Map<string, Contact['personId']>;
-    private readonly personAllowlist?: PersonAllowlist;
+    private readonly pendingRequests:  Map<string, ContactCreateRequest | PendingUpdate>;
+    /** The person to delete, and the {@link contactFingerprint} of the contact that the card shows. */
+    private readonly pendingDeletions: Map<string, { personId: PersonId, shown: string }>;
 
-    constructor(backend: ContactBackend, personAllowlist?: PersonAllowlist) {
+    constructor(backend: ContactBackend) {
         this.backend          = backend;
         this.pendingRequests  = new Map();
         this.pendingDeletions = new Map();
-        this.personAllowlist  = personAllowlist;
     }
 
     /**
      * Store a pending request before sending the approval embed.
-     * Returns the UUID that was embedded in the button customId.
+     *
+     * @throws {ContactNotFoundError} if the contact to change does not exist
      */
     storePendingRequest(uuid: string, request: ContactChangeRequest): void {
-        this.pendingRequests.set(uuid, request);
+        if(request.action === 'create') {
+            this.pendingRequests.set(uuid, request);
+            return;
+        }
+        const contact = this.backend.readContact(request.personId);
+        if(!contact) {
+            throw new ContactNotFoundError(request.personId);
+        }
+        this.pendingRequests.set(uuid, { ...request, createdAt: contact.createdAt });
+    }
+
+    /** Forget a pending request whose approval embed could not be sent. */
+    discardPendingRequest(uuid: string): void {
+        this.pendingRequests.delete(uuid);
     }
 
     /**
-     * Store a pending deletion before sending the confirmation embed.
+     * Store a pending deletion before sending the confirmation embed, which shows all of `contact`:
+     * it is deleted only as long as it stays exactly that.
      */
-    storePendingDeletion(uuid: string, personId: Contact['personId']): void {
-        this.pendingDeletions.set(uuid, personId);
+    storePendingDeletion(uuid: string, contact: Contact): void {
+        this.pendingDeletions.set(uuid, { personId: contact.personId, shown: contactFingerprint(contact.personId, contact) });
     }
 
     /**
-     * Handle a contact-approve, contact-reject, contact-delete-confirm, or contact-delete-cancel button interaction.
+     * Handle a contact-approve, contact-reject, contact-delete-confirm, or contact-delete-cancel
+     * button interaction: make the decision, then draw its result on the card. A decision that
+     * failed leaves the card and its buttons alone, for another try. One that cannot be made any
+     * more is answered privately; its card keeps what it says and loses only its buttons.
      */
     async handleButton(interaction: ButtonInteraction): Promise<void> {
         const parsed = parseCustomId(interaction.customId);
@@ -645,50 +635,72 @@ export class ContactApprovalHandler {
 
         await interaction.deferUpdate();
 
+        let card: EmbedBuilder | undefined;
+        let notice: string | undefined;
         try {
-            if(prefix === 'contact-delete-confirm') {
-                await this.handleDeleteConfirm(interaction, uuid);
-            } else if(prefix === 'contact-delete-cancel') {
-                await this.handleDeleteCancel(interaction, uuid);
-            } else {
-                await (prefix === 'contact-approve' ? this.handleApprove(interaction, uuid) : this.handleReject(interaction, uuid));
-            }
+            card = await this.decide(prefix, uuid);
+            notice = card ? undefined : REQUEST_NOT_FOUND;
         } catch (err) {
-            logger.error({ err, uuid, prefix, msg: 'Contact approval button handler failed' });
-            try {
-                await interaction.editReply({
-                    content:    'An error occurred processing your request. Please try again.',
-                    embeds:     [],
-                    components: [],
-                });
-            } catch (replyError) {
-                logger.error({ err: replyError, msg: 'Failed to send error editReply for contact approval' });
+            if(!(err instanceof ContactNotFoundError)) {
+                logger.error({ err, uuid, prefix, msg: 'Contact approval button handler failed' });
+                await replyPrivately(interaction, CLICK_FAILED);
+                return;
+            }
+            logger.warn({ err, uuid, prefix, msg: 'Contact approval refused: the contact of the card is gone or has changed' });
+            notice = CONTACT_MOVED_ON;
+        }
+        try {
+            await interaction.editReply(card ? { embeds: [card], components: [] } : { components: [] });
+        } catch (err) {
+            logger.warn({ err, uuid, prefix, msg: 'Failed to show a contact decision on its card' });
+            notice ??= CARD_NOT_UPDATED;
+        }
+        if(notice !== undefined) {
+            await replyPrivately(interaction, notice);
+        }
+    }
+
+    /** Make the decision of the clicked button; resolves to the card that shows its result, or to nothing without a pending request. */
+    private async decide(prefix: string, uuid: string): Promise<EmbedBuilder | undefined> {
+        switch(prefix) {
+            case 'contact-approve': {
+                return this.approve(uuid);
+            }
+            case 'contact-reject': {
+                return this.reject(uuid);
+            }
+            case 'contact-delete-confirm': {
+                return this.confirmDeletion(uuid);
+            }
+            default: {
+                return this.cancelDeletion(uuid);
             }
         }
     }
 
-    private async handleApprove(interaction: ButtonInteraction, uuid: string): Promise<void> {
+    private async approve(uuid: string): Promise<EmbedBuilder | undefined> {
         const request = this.pendingRequests.get(uuid);
         if(!request) {
             logger.warn({ uuid, msg: 'Contact approval: no pending request found for uuid' });
-            await interaction.editReply({ embeds: [buildNotFoundEmbed()], components: [] });
-            return;
+            return undefined;
         }
 
-        const now = new Date().toISOString();
-
-        await (request.action === 'create' ? this.applyContactCreate(request, now) : this.applyContactUpdate(request, now));
+        if(request.action === 'create') {
+            this.applyContactCreate(request);
+        } else {
+            await this.backend.updateContact(request.personId, request, request.createdAt);
+            logger.info({ personId: request.personId, msg: 'Contact updated via admin approval' });
+        }
 
         this.pendingRequests.delete(uuid);
 
-        const approvedEmbed = new EmbedBuilder()
+        return new EmbedBuilder()
             .setTitle('Approved \u2713')
             .setColor(GREEN);
-
-        await interaction.editReply({ embeds: [approvedEmbed], components: [] });
     }
 
-    private async applyContactCreate(request: ContactCreateRequest, now: string): Promise<void> {
+    private applyContactCreate(request: ContactCreateRequest): void {
+        const now = new Date().toISOString();
         // Deduplicate personId: if the base ID is already taken, append -2, -3, etc. The id is
         // picked and the contact stored in one transaction.
         const baseId   = request.personId ?? generatePersonId(request.displayName);
@@ -702,39 +714,11 @@ export class ContactApprovalHandler {
         logger.info({ personId, displayName: request.displayName, msg: 'Contact created via admin approval' });
     }
 
-    private async applyContactUpdate(request: ContactUpdateRequest, now: string): Promise<void> {
-        const { personId } = request;
-        // Stryker disable next-line llm: addIdentifiers is undefined or a (truthy) array, so ?? and || iterate the same input
-        for(const identifier of request.addIdentifiers ?? []) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: each add depends on prior state
-            await this.backend.addIdentifier(personId, identifier);
-        }
-        // Stryker disable next-line llm: removeIdentifiers is undefined or a (truthy) array, so ?? and || iterate the same input
-        for(const identifier of request.removeIdentifiers ?? []) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: each remove depends on prior state
-            await this.backend.removeIdentifier(personId, identifier.platform, identifier.value);
-        }
-        if(request.notes !== undefined) {
-            const existing = await this.backend.getContact(personId);
-            if(existing) {
-                await this.backend.putContact({ ...existing, notes: request.notes, updatedAt: now });
-            }
-        }
-        // Best-effort allowlist cache refresh after identifier changes
-        try {
-            await this.personAllowlist?.refreshPerson(personId);
-        } catch (error) {
-            logger.warn({ err: error, personId, msg: 'Failed to refresh allowlist cache after contact update' });
-        }
-        logger.info({ personId, msg: 'Contact updated via admin approval' });
-    }
-
-    private async handleReject(interaction: ButtonInteraction, uuid: string): Promise<void> {
+    private reject(uuid: string): EmbedBuilder | undefined {
         const request = this.pendingRequests.get(uuid);
         if(!request) {
             logger.warn({ uuid, msg: 'Contact rejection: no pending request found for uuid' });
-            await interaction.editReply({ embeds: [buildNotFoundEmbed()], components: [] });
-            return;
+            return undefined;
         }
 
         this.pendingRequests.delete(uuid);
@@ -745,53 +729,35 @@ export class ContactApprovalHandler {
             msg:      'Contact change request rejected by admin',
         });
 
-        const rejectedEmbed = new EmbedBuilder()
+        return new EmbedBuilder()
             .setTitle('Rejected')
             .setColor(RED);
-
-        await interaction.editReply({ embeds: [rejectedEmbed], components: [] });
     }
 
-    private async handleDeleteConfirm(interaction: ButtonInteraction, uuid: string): Promise<void> {
-        const personId = this.pendingDeletions.get(uuid);
-        if(!personId) {
+    private async confirmDeletion(uuid: string): Promise<EmbedBuilder | undefined> {
+        const deletion = this.pendingDeletions.get(uuid);
+        if(!deletion) {
             logger.warn({ uuid, msg: 'Contact delete confirm: no pending deletion found for uuid' });
-            await interaction.editReply({ embeds: [buildNotFoundEmbed()], components: [] });
-            return;
+            return undefined;
         }
 
-        await this.backend.deleteContact(personId);
+        // The allowlist membership goes with the contact.
+        await this.backend.deleteContact(deletion.personId, deletion.shown);
         this.pendingDeletions.delete(uuid);
 
-        // Auto-remove from allowlist (best-effort)
-        try {
-            await this.personAllowlist?.removePerson(personId);
-        } catch (error) {
-            logger.warn({ err: error, personId, msg: 'Failed to remove person from allowlist after contact deletion' });
-        }
-
-        const deletedEmbed = new EmbedBuilder()
+        return new EmbedBuilder()
             .setTitle('Deleted \u2713')
             .setColor(GREEN);
-
-        await interaction.editReply({ embeds: [deletedEmbed], components: [] });
     }
 
-    private async handleDeleteCancel(interaction: ButtonInteraction, uuid: string): Promise<void> {
-        const personId = this.pendingDeletions.get(uuid);
-        // Stryker disable next-line llm: pendingDeletions only ever stores non-empty PersonId strings (the personIdSchema regex rejects ''), so its get() yields a non-empty string or undefined and !personId coincides with personId === undefined.
-        if(!personId) {
+    private cancelDeletion(uuid: string): EmbedBuilder | undefined {
+        if(!this.pendingDeletions.delete(uuid)) {
             logger.warn({ uuid, msg: 'Contact delete cancel: no pending deletion found for uuid' });
-            await interaction.editReply({ embeds: [buildNotFoundEmbed()], components: [] });
-            return;
+            return undefined;
         }
 
-        this.pendingDeletions.delete(uuid);
-
-        const cancelledEmbed = new EmbedBuilder()
+        return new EmbedBuilder()
             .setTitle('Cancelled')
             .setColor(AMBER);
-
-        await interaction.editReply({ embeds: [cancelledEmbed], components: [] });
     }
 }

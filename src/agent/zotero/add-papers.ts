@@ -9,7 +9,7 @@
  * Duplicates are found by identity keys (DOI, arXiv id, URL) compared against a complete transient
  * scan of the library, because Zotero's search does not look at DOI, archiveID, url or extra. If the
  * scan fails nothing is created. The whole call holds the shared lock, so the two sessions cannot
- * race between the scan and the create.
+ * race between the scan and the create. An item that a person adds in between is not seen.
  */
 
 import pLimit, { type LimitFunction } from 'p-limit';
@@ -33,14 +33,16 @@ import {
     type ZoteroClient,
     type ZoteroItem,
     type ZoteroItemData,
-    type ZoteroMetadataLookup
+    type ZoteroMetadataLookup,
+    type ZoteroWriteResult
 } from '@/integrations/zotero';
 
 export type PaperInput = { doi: string } | { arxivId: string } | { url: string };
 
 export interface PaperResult {
     input:             PaperInput
-    status:            'added' | 'exists' | 'duplicate' | 'not_found' | 'failed'
+    /** `unconfirmed`: nobody can tell whether Zotero stored the paper. */
+    status:            'added' | 'exists' | 'duplicate' | 'not_found' | 'failed' | 'unconfirmed'
     key?:              string
     duplicateOfInput?: number
     title?:            string
@@ -473,7 +475,14 @@ async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options:
     // No early `creatable.length === 0` guard: an empty batch already no-ops all the way down
     // (`ZoteroClient#create` chunks nothing and sends no request, and `storePdfs` returns early
     // too), so the guard was a pure micro-optimisation with no observable effect to test.
-    const created = await deps.client.createItems(creatable.map(entry => entry.item));
+    let created: ZoteroWriteResult<ZoteroItemData> = { successful: [], unchanged: [], failed: [] };
+    let problem = 'Zotero returned no result for this item';
+    try {
+        created = await deps.client.createItems(creatable.map(entry => entry.item));
+    } catch (error) {
+        // Zotero may have stored the papers, also behind a refusal: it can answer the repeat of a write that a 503 hid.
+        problem = errorMessage(error);
+    }
     for(const failure of created.failed) {
         results[creatable[failure.index]!.index]!.error = failure.message;
     }
@@ -485,7 +494,7 @@ async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options:
     const reported = new Set([...created.successful, ...created.unchanged, ...created.failed].map(entry => entry.index));
     for(const [writeIndex, entry] of creatable.entries()) {
         if(!reported.has(writeIndex)) {
-            results[entry.index]!.error = 'Zotero returned no result for this item. It may already exist; search the library before adding it again.';
+            Object.assign(results[entry.index]!, { status: 'unconfirmed', error: `${problem}. It may already exist; search the library before adding it again.` });
         }
     }
 

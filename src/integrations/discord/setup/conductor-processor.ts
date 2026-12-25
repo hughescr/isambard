@@ -22,7 +22,6 @@
  * @module integrations/discord/setup/conductor-processor
  */
 import type { Logger } from '@hughescr/logger';
-import { DateTime } from 'luxon';
 import { addAttachmentInfoToContexts } from '../attachments';
 import type { MessageProcessor, ProcessResult } from '../message-coordinator';
 import type { DiscordMessageContext } from '../types';
@@ -30,9 +29,8 @@ import { processAttachments, toPlatformImages } from './attachment-processing';
 import type { ResolvedDiscordNames } from './discord-envelope-provider';
 import {
     buildContinuationNote, buildDiscordEnvelope, formatTimeHeader, StreamTracker,
-    type AgendaEntry, type BuildDiscordEnvelopeParams, type CalendarDelta, type Conductor, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type PlatformImage, type StateTopSetDelta, type TimeHeaderProvider
+    type Conductor, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type PlatformImage, type StateTopSetDelta, type TimeHeaderProvider
 } from '@/agent';
-import { formatCalendarContext, resolveToInstant } from '@/integrations/caldav';
 
 /**
  * The slice of `discord-envelope-provider.ts` this processor depends on, gathered into one
@@ -77,54 +75,6 @@ function stateChangedOrUndefined(delta: StateTopSetDelta): StateTopSetDelta | un
     return delta.added.length > 0 || delta.removed.length > 0 || delta.changed.length > 0 ? delta : undefined;
 }
 
-/** The empty, non-first delta `calendarDelta()` resolves to when it rejects — collapses onto no `[Calendar]` section this turn (an unexpected calendar error costs one skipped calendar refresh, never a dropped turn; an ordinary CalDAV failure does not reject, it arrives as the delta's `unread` note). */
-// Stryker disable BooleanLiteral: equivalent given the empty agenda/events/added/removed/changed above -- calendarChangedOrUndefined's `delta.isFirst ? agendaText !== '' : hasChanges` finds nothing to show for either value of isFirst (agendaText is always '', hasChanges is always false and there is no note here), and `polled` is never read anywhere downstream of this constant in this file.
-const EMPTY_CALENDAR_DELTA: CalendarDelta = {
-    agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false,
-};
-// Stryker restore BooleanLiteral
-
-/** One `+`/`-`/`~` change-list line for an `AgendaEntry`: `HH:mm–HH:mm summary` in `timezone` (a floating entry's wall-clock times resolved in that zone), or `All day: summary` for an all-day entry — mirrors `formatCalendarContext`'s own `formatEventLine` convention so the change list and the full agenda text read consistently. */
-function formatAgendaLine(entry: AgendaEntry, timezone: string): string {
-    switch(entry.time.kind) {
-        case 'all_day': {
-            return `All day: ${entry.summary}`;
-        }
-        case 'floating':
-        case 'timed': {
-            const { startMs, endMs } = resolveToInstant(entry.time, timezone);
-            const start = DateTime.fromMillis(startMs, { zone: timezone }).toFormat('HH:mm');
-            const end = DateTime.fromMillis(endMs, { zone: timezone }).toFormat('HH:mm');
-            return `${start}–${end} ${entry.summary}`;
-        }
-    }
-}
-
-/**
- * `buildDiscordEnvelope`'s `calendarChanged` param from a `CalendarDelta`, or `undefined` when
- * there is nothing worth injecting: no new note about unparsed events or unread calendars, and
- * either an unchanged (non-first) delta or a first-ever poll whose agenda is empty (no calendar
- * configured, or a genuinely empty day). Otherwise the full agenda text (`agendaText`, built by the
- * caller via `formatCalendarContext`), followed by the notes about events that could not be parsed
- * and calendars that could not be read, plus the `+/-/~` change list rendered via
- * {@link formatAgendaLine}.
- */
-function calendarChangedOrUndefined(delta: CalendarDelta, agendaText: string, timezone: string): BuildDiscordEnvelopeParams['calendarChanged'] {
-    const hasChanges = delta.added.length > 0 || delta.removed.length > 0 || delta.changed.length > 0;
-    // Stryker disable next-line llm: agendaText is always a string, for which length === 0, loose equality to '', and strict equality to '' coincide (covers 30144/30145).
-    const hasContent = delta.isFirst ? agendaText !== '' : hasChanges;
-    if(!hasContent && !delta.unparsed?.isNew && !delta.unread?.isNew) {
-        return undefined;
-    }
-    return {
-        agenda:  [agendaText, delta.unparsed?.note, delta.unread?.note].filter(Boolean).join('\n\n'),
-        added:   delta.added.map(entry => formatAgendaLine(entry, timezone)),
-        removed: delta.removed.map(entry => formatAgendaLine(entry, timezone)),
-        changed: delta.changed.map(entry => formatAgendaLine(entry, timezone)),
-        isFirst: delta.isFirst,
-    };
-}
-
 /**
  * Creates the conductor-backed `MessageProcessor` that `coordinator-setup.ts` installs.
  * @param params See {@link CreateConductorProcessorParams}.
@@ -151,22 +101,21 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // Gap 1/4 (timezone): every envelope stamp and time header uses the AUTHOR's own zone —
         // resolveTimezone's fallback (server zone) only kicks in when nothing is stored for them.
         // Resolved BEFORE the Promise.all below (rather than alongside it, as loadUserTimezone
-        // used to run) because Q12's calendarDelta() needs the resolved zone as an argument, not
+        // used to run) because Q12's calendarAgenda() needs the resolved zone as an argument, not
         // a promise of one.
         const storedTimezone = await contextBuilder.loadUserTimezone(first.userId);
         const timezone = resolveTimezone(storedTimezone);
 
-        const [names, channelList, newEvents, stateTopSetDelta, calendarDelta, memoryBlock] = await Promise.all([
+        const [names, channelList, eventsRead, stateRead, calendarAgenda, memoryBlock] = await Promise.all([
             envelopeProvider.resolveNames(first),
             envelopeProvider.channelList(),
             contextPolicy.eventsDelta(),
             contextPolicy.stateTopSetDelta(),
-            // Q12: an unexpected calendar error must not take the whole turn down with it — logged
-            // and collapsed onto an empty, non-first delta, which calendarChangedOrUndefined then
-            // renders as no [Calendar] section at all this turn.
-            contextPolicy.calendarDelta(first.userId, timezone).catch((err: unknown) => {
-                logger.warn({ err }, 'calendarDelta failed; envelope sent without a calendar section this turn');
-                return EMPTY_CALENDAR_DELTA;
+            // Q12: an unexpected calendar error must not take the whole turn down with it. An ordinary
+            // CalDAV failure does not reject: the agenda names what could not be read.
+            contextPolicy.calendarAgenda(first.userId, timezone).catch((err: unknown) => {
+                logger.warn({ err }, 'calendarAgenda failed; envelope sent without a calendar section this turn');
+                return undefined;
             }),
             // R1: the memory block is loaded on every message (one query, as the one-shot path
             // always did) — the fingerprint decision below, not the query itself, gates injection.
@@ -183,9 +132,6 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // interrupting messages arrive as a fresh envelope rather than a continuation of the old one.
         const continuationNote = continuationContext ? buildContinuationNote(continuationContext.partialWork) : undefined;
         const now = new Date();
-        // Stryker disable next-line llm: CalendarDelta.events is required and every producer returns an array, so a nullish empty-array fallback is unreachable (covers 30176).
-        const calendarAgendaText = formatCalendarContext(calendarDelta.events, now, timezone);
-
         const healthNote = contextPolicy.healthNote();
 
         const envelope = buildDiscordEnvelope({
@@ -199,9 +145,9 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             now,
             timezone,
             timeHeader:      timeHeader(timezone),
-            newEvents:       newEvents.length > 0 ? newEvents : undefined,
-            stateChanged:    stateChangedOrUndefined(stateTopSetDelta),
-            calendarChanged: calendarChangedOrUndefined(calendarDelta, calendarAgendaText, timezone),
+            newEvents:       eventsRead.events.length > 0 ? eventsRead.events : undefined,
+            stateChanged:    stateChangedOrUndefined(stateRead.delta),
+            calendarAgenda:  calendarAgenda?.text,
             healthNote:      healthNote?.text,
             // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- intentional: an empty-string memory block must collapse to undefined too, not just null/undefined, so `??` would be wrong here
             userMemoryBlock: userMemoryBlock || undefined,
@@ -237,28 +183,20 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // Gap 2 (post-compaction reset inputs): only mark when the envelope actually reached the
         // SDK — a withdrawn envelope's memory block/events delta/state-top-set delta were never
         // shown to Claude, so marking them seen would wrongly skip the real injection next time
-        // (Q9: `markStateTopSetSeen` gated here exactly like `markEventsSeen`). `markInjected` is
+        // (Q9: `markStateTopSetSeen` gated here exactly like `markEventsSeen`). Every mark takes the
+        // read that this envelope was built from, not the present state (#270): what the perch
+        // session, or Izzy, wrote during the turn is new to the next one. `markInjected` is
         // unconditional on a non-withdrawn submit (R1) — not further gated on `shouldInjectMemory`
         // — because the fingerprint recorded is always the block actually loaded this turn: when
         // `shouldInjectMemory` was false the block was unchanged, so re-recording the same
         // fingerprint is a no-op; when it was true, this is exactly the mark the next turn's
         // comparison needs.
         if(result.status !== 'withdrawn') {
-            contextPolicy.markEventsSeen();
-            // Best-effort: unlike markEventsSeen/markInjected (synchronous, in-memory, cannot
-            // throw), markStateTopSetSeen performs a real database query. The turn has already
-            // settled and its response is about to be handed back to the caller — a transient
-            // throttle/network error here must not take the completed reply down with it. A
-            // missed mark only costs one extra (harmless) delta on the next turn.
-            try {
-                await contextPolicy.markStateTopSetSeen();
-            } catch (err) {
-                logger.warn({ err, envelopeId: envelope.id }, 'markStateTopSetSeen failed; state top-set baseline not updated this turn');
-            }
+            // All synchronous, in-memory marks: none can throw and take the completed reply down.
+            contextPolicy.markEventsSeen(eventsRead.readAtMs);
+            contextPolicy.markStateTopSetSeen(stateRead);
             contextPolicy.markInjected(input.authorId, memoryBlock);
-            // Q12: synchronous, in-memory marks (like markEventsSeen/markInjected above) — cannot
-            // throw, so no try/catch is needed here.
-            contextPolicy.markCalendarSeen(first.userId, calendarDelta);
+            contextPolicy.markCalendarSeen(first.userId, calendarAgenda);
             contextPolicy.markHealthSeen(healthNote);
         }
 

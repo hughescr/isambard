@@ -157,6 +157,21 @@ describe('buildBskyApprovalEmbed', () => {
                 expect(value).toBe(`${'👨‍👩‍👧‍👦'.repeat(25)}👨‍…`);
             });
 
+            test.each([
+                ['emphasis and a masked link', '**Win** [here](https://x.example)', String.raw`\*\*Win\*\* \[here](https://x.example)`],
+                ['a heading, a quote and a list', '# Big\n> said\n - one', '\\# Big\n\\> said\n \\- one'],
+                ['a numbered list', '1. first\n 22. second', '1\\. first\n 22\\. second'],
+                ['the same marks inside a line', 'Is a > b - c #1. ok?', 'Is a > b - c #1. ok?'],
+            ])('shows %s as plain text', (_name, parentText, expected) => {
+                const { fields } = buildBskyApprovalEmbed(makeParams({ parentText })).embed.toJSON();
+                expect(fields?.find(f => f.name === 'Parent Post')?.value).toBe(expected);
+            });
+
+            test('escapes before it cuts, so the field keeps its limit and never ends in half an escape', () => {
+                const { fields } = buildBskyApprovalEmbed(makeParams({ parentText: '['.repeat(300) })).embed.toJSON();
+                expect(fields?.find(f => f.name === 'Parent Post')?.value).toBe(`${String.raw`\[`.repeat(139)}…`);
+            });
+
             test('omits Parent Post field when parentText is not provided', () => {
                 const result = buildBskyApprovalEmbed(makeParams());
                 const field  = result.embed.toJSON().fields?.find(f => f.name === 'Parent Post');

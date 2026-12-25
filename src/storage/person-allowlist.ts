@@ -11,14 +11,8 @@ import { type PersonAllowlistEntry } from './person-allowlist-types';
 import { immediateTransaction } from './sqlite';
 import { ContactNotFoundError } from '@/errors';
 
-/** The allowlisted contacts with their identifiers: one join of `allowlist`, `contacts` and `contact_identifiers`. */
-const ALLOWLISTED_CONTACTS = `${CONTACT_SELECT} JOIN allowlist a ON a.person_id = c.person_id`;
-
-/** Every allowlisted contact. */
-const LOAD_ALLOWLISTED_CONTACTS = `${ALLOWLISTED_CONTACTS} ${CONTACT_ORDER}`;
-
-/** One person's contact, only when the person has a membership row: the same join, scoped to the person. */
-const READ_MEMBER_CONTACT = `${ALLOWLISTED_CONTACTS} WHERE c.person_id = $personId ${CONTACT_ORDER}`;
+/** Every allowlisted contact with its identifiers: one join of `allowlist`, `contacts` and `contact_identifiers`. */
+const LOAD_ALLOWLISTED_CONTACTS = `${CONTACT_SELECT} JOIN allowlist a ON a.person_id = c.person_id ${CONTACT_ORDER}`;
 
 /**
  * Inserts the membership row only when the contact exists (so an unknown person id changes zero
@@ -39,143 +33,98 @@ interface AllowlistRow {
 }
 
 /**
- * The allowlist of people (#155): membership is a row in `allowlist`, which
- * references `contacts`. An in-memory lookup answers `isAllowed` and `isPersonAllowed`; `load`
- * rebuilds it.
+ * The keys under which a contact is known: every platform+value identifier, plus (when present)
+ * the Discord snowflake user id from `_internal.discordUserId` under the 'discord' platform, so
+ * `isAllowed('discord', <id-or-username>)` matches either space.
+ */
+function contactKeys(contact: Contact): ContactIdentifierKey[] {
+    const discordUserId = contact._internal?.discordUserId;
+    return [
+        // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
+        ...contact.identifiers.map(identifier => contactIdentifierKey(identifier.platform, identifier.value)),
+        ...(discordUserId ? [contactIdentifierKey('discord', discordUserId)] : []),
+    ];
+}
+
+/**
+ * The allowlist of people (#155): membership is a row in `allowlist`, which references
+ * `contacts`. Nothing is kept in memory: every question is answered from the database, so a
+ * changed contact counts from the next check on (#286).
  */
 export class PersonAllowlist {
-    /** Set of allowed personIds */
-    private personIds = new Set<string>();
-
-    /**
-     * Reverse map: contactIdentifierKey(platform, value) → every person holding that identifier.
-     * The schema lets two people share an identifier, so a key keeps all its owners; an entry
-     * exists only while it has an owner.
-     */
-    private reverseMap = new Map<ContactIdentifierKey, Set<PersonId>>();
-
-    /**
-     * @param db - The open database holding `contacts`, `contact_identifiers` and `allowlist`. The
-     *   allowlist reads the contact it indexes with its own synchronous join, so the read and the
-     *   cache update share one turn.
-     */
+    /** @param db - The open database holding `contacts`, `contact_identifiers` and `allowlist`. */
     constructor(private readonly db: Database) {}
 
     /**
-     * Add reverse map entries for one contact: every platform+value identifier,
-     * plus (when present) the Discord snowflake user id from `_internal.discordUserId`
-     * indexed under the 'discord' platform alongside the username-keyed identifier.
-     * This lets `isAllowed('discord', <id-or-username>)` match either space.
+     * Read and validate every allowlisted contact. Each check starts here; the application also
+     * calls it once at its start, to stop on a damaged contact.
+     *
+     * @throws {ZodError} if a stored contact is malformed
      */
-    private static indexContact(reverseMap: Map<ContactIdentifierKey, Set<PersonId>>, contact: Contact): void {
-        const discordUserId = contact._internal?.discordUserId;
-        const keys = [
-            // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
-            ...contact.identifiers.map(identifier => contactIdentifierKey(identifier.platform, identifier.value)),
-            ...(discordUserId ? [contactIdentifierKey('discord', discordUserId)] : []),
-        ];
-        for(const key of keys) {
-            const owners = reverseMap.get(key) ?? new Set<PersonId>();
-            owners.add(contact.personId);
-            reverseMap.set(key, owners);
-        }
+    load(): Contact[] {
+        return contactsFromRows(this.db.query<ContactRow, []>(LOAD_ALLOWLISTED_CONTACTS).all());
     }
 
     /**
-     * Load the allowlist and build the reverse map from the contacts, in one query. The state is
-     * replaced only once the whole result has been read and validated.
+     * Whether every one of `values` is an identifier, on `platform`, of a person on the allowlist.
+     * Ask once for all the recipients of a message: each call reads the allowlist once. No value,
+     * or an allowlist that cannot be read, is "not allowed", so the message goes to the owner for
+     * approval.
      */
-    async load(): Promise<void> {
-        const contacts = contactsFromRows(this.db.query<ContactRow, []>(LOAD_ALLOWLISTED_CONTACTS).all());
-        const personIds = new Set<string>();
-        const reverseMap = new Map<ContactIdentifierKey, Set<PersonId>>();
-        for(const contact of contacts) {
-            personIds.add(contact.personId);
-            PersonAllowlist.indexContact(reverseMap, contact);
-        }
-        this.personIds = personIds;
-        this.reverseMap = reverseMap;
-
-        logger.info({ count: this.personIds.size, msg: 'PersonAllowlist loaded' });
-    }
-
-    /**
-     * Check if a platform+value identifier belongs to an allowed person: at least one of its
-     * owners must be in the set of allowed person ids. The cache is never trusted to hold only
-     * members, because a wrong "allowed" lets a message past the owner's approval.
-     * O(1) — a map lookup, then a set lookup per owner (almost always one).
-     */
-    isAllowed(platform: PlatformType, value: string): boolean {
-        // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
-        const owners = this.reverseMap.get(contactIdentifierKey(platform, value));
-        if(owners === undefined) {
+    isAllowed(platform: PlatformType, ...values: string[]): boolean {
+        let contacts: Contact[];
+        try {
+            contacts = this.load();
+        } catch (err: unknown) {
+            logger.error({ err, platform, msg: 'PersonAllowlist cannot be read; nobody counts as allowed' });
             return false;
         }
-        for(const owner of owners) {
-            if(this.personIds.has(owner)) {
-                return true;
-            }
-        }
-        return false;
+        const allowed = new Set(contacts.flatMap(contact => contactKeys(contact)));
+        // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key; an array length cannot be negative.
+        return values.length > 0 && values.every(value => allowed.has(contactIdentifierKey(platform, value)));
     }
 
     /**
-     * Check if a personId is directly allowed.
+     * Whether a person has a membership row. This does not read their contact, so a member whose
+     * contact is damaged can still be removed; a failed read throws.
      */
     isPersonAllowed(personId: PersonId): boolean {
-        return this.personIds.has(personId);
+        return this.db.query('SELECT 1 FROM allowlist WHERE person_id = $personId').get({ personId }) !== null;
     }
 
     /**
-     * Add a person to the allowlist (one row), then update the in-memory state. Adding a member
-     * again replaces its row.
+     * Add a person to the allowlist (one row). Adding a member again replaces its row.
      *
      * @throws {ContactNotFoundError} if no contact has this person id
      */
     async addPerson(personId: PersonId, opts: { notes?: string, addedBy: string }): Promise<void> {
         immediateTransaction(this.db, () => {
-            const { changes } = this.db.query(ADD_MEMBER).run({
-                personId,
-                addedAt: new Date().toISOString(),
-                addedBy: opts.addedBy,
-                notes:   opts.notes ?? null,
-            });
-            if(changes < 1) {
-                throw new ContactNotFoundError(personId);
-            }
+            this.addMember(personId, opts);
         });
-
-        // No await between the commit above and the cache update below: a removePerson cannot run in the gap.
-        this.syncMember(personId);
 
         logger.info({ personId, msg: 'PersonAllowlist: person added' });
     }
 
-    /**
-     * Remove a person from the allowlist (one row), then purge in-memory state.
-     */
+    /** {@link addPerson} as one part of a larger change; call inside a transaction and log its commit. */
+    addMember(personId: PersonId, opts: { notes?: string, addedBy: string }): void {
+        const { changes } = this.db.query(ADD_MEMBER).run({
+            personId,
+            addedAt: new Date().toISOString(),
+            addedBy: opts.addedBy,
+            notes:   opts.notes ?? null,
+        });
+        if(changes < 1) {
+            throw new ContactNotFoundError(personId);
+        }
+    }
+
+    /** Remove a person from the allowlist (one row). */
     async removePerson(personId: PersonId): Promise<void> {
         immediateTransaction(this.db, () => {
             this.db.query('DELETE FROM allowlist WHERE person_id = $personId').run({ personId });
         });
 
-        // Update in-memory state
-        this.personIds.delete(personId);
-        this.purgeReverseMapEntries(personId);
-
         logger.info({ personId, msg: 'PersonAllowlist: person removed' });
-    }
-
-    /**
-     * Rebuild the cache for a person (e.g., after their identifiers changed) from the database:
-     * the identifiers are indexed only while the person has a stored membership row. Without
-     * one (the row or the contact is gone, or the contact was recreated under the same id) the
-     * person leaves the set of allowed ids and every entry of theirs is purged.
-     *
-     * @throws {ZodError} if the member's stored contact is malformed; its entries are purged first
-     */
-    async refreshPerson(personId: PersonId): Promise<void> {
-        this.syncMember(personId);
     }
 
     /**
@@ -195,32 +144,5 @@ export class PersonAllowlist {
             }
             return entry;
         });
-    }
-
-    /**
-     * Brings the cache in line with the database for one person, synchronously: purges every
-     * entry of theirs, then reads their contact through the allowlist join (so only a stored
-     * member yields one) and indexes it. No person who is not a stored member stays in the set of
-     * allowed ids. Callers must not await between their database write and this call.
-     */
-    private syncMember(personId: PersonId): void {
-        this.purgeReverseMapEntries(personId);
-        const [contact] = contactsFromRows(this.db.query<ContactRow, { personId: string }>(READ_MEMBER_CONTACT).all({ personId }));
-        if(contact === undefined) {
-            this.personIds.delete(personId);
-            return;
-        }
-        this.personIds.add(personId);
-        PersonAllowlist.indexContact(this.reverseMap, contact);
-    }
-
-    /** Removes the given person from the owners of every key, dropping keys left without an owner. */
-    private purgeReverseMapEntries(personId: PersonId): void {
-        for(const [key, owners] of this.reverseMap) {
-            owners.delete(personId);
-            if(owners.size === 0) {
-                this.reverseMap.delete(key);
-            }
-        }
     }
 }

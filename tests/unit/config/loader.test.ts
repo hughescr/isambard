@@ -84,10 +84,7 @@ describe('loadConfig', () => {
             // Planned integrations should be undefined
             expect(config.email).toBeUndefined();
 
-            // Browser config is always present (FIX 1: browser: {} added unconditionally)
-            expect(config.browser).toBeDefined();
-            expect(config.browser?.backend).toBe('auto');
-            expect(config.browser?.viewportWidth).toBe(1280);
+            expect(config).not.toHaveProperty('browser');
         });
 
         test('should map environment variable names to schema fields correctly', () => {
@@ -301,11 +298,10 @@ describe('loadConfig', () => {
             expect(presence.idleRefreshIntervalMs).toBe(300_000);
         });
 
-        test('enables bsky-discover, bsky-notifications, activity-log idle signals; keeps for-you disabled', () => {
+        test('enables bsky-discover, bsky-notifications, activity-log idle signals', () => {
             const idleSignals = loadConfig(makeEnv()).discord.presence?.idleSignals;
             expect(idleSignals).toBeDefined();
             expect(idleSignals!.bskyDiscoverEnabled).toBe(true);
-            expect(idleSignals!.bskyForYouEnabled).toBe(false);
             expect(idleSignals!.bskyNotificationsEnabled).toBe(true);
             expect(idleSignals!.activityLogEnabled).toBe(true);
         });
@@ -315,7 +311,6 @@ describe('loadConfig', () => {
             expect(idleSignals).toBeDefined();
             // Schema defaults: 30 min for bsky feeds, 15 min for activity log
             expect(idleSignals!.bskyDiscoverCacheMs).toBe(30 * 60_000);
-            expect(idleSignals!.bskyForYouCacheMs).toBe(30 * 60_000);
             expect(idleSignals!.bskyNotificationsCacheMs).toBe(30 * 60_000);
             expect(idleSignals!.activityLogCacheMs).toBe(15 * 60_000);
         });
@@ -385,8 +380,6 @@ describe('loadConfig', () => {
         test('should apply schema defaults when email settings are set', () => {
             const config = loadConfig(emailEnv());
 
-            expect(config.email?.pollFallbackMs).toBe(300_000);
-            expect(config.email?.sseReconnectDelayMs).toBe(5000);
             expect(config.email?.maxBodySizeBytes).toBe(50_000);
             expect(config.email?.sendReservoirCapacity).toBe(24);
             expect(config.email?.sendReservoirRefillRatePerHour).toBe(1);
@@ -861,29 +854,14 @@ describe('loadConfig - Session Config', () => {
         expect(loadConfig(makeEnv()).session.timezone).toBe(resolveTimezone());
     });
 
-    // Q11: compaction threshold tuner band inputs, all independently optional (see schemas.test.ts).
-    test('overrides compactThresholdMinPercent from SESSION_COMPACT_THRESHOLD_MIN_PERCENT', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_THRESHOLD_MIN_PERCENT: '40' })).session.compactThresholdMinPercent).toBe(40);
-    });
-
-    test('leaves compactThresholdMinPercent undefined when SESSION_COMPACT_THRESHOLD_MIN_PERCENT is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactThresholdMinPercent).toBeUndefined();
-    });
-
-    test('overrides compactThresholdMaxPercent from SESSION_COMPACT_THRESHOLD_MAX_PERCENT', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_THRESHOLD_MAX_PERCENT: '80' })).session.compactThresholdMaxPercent).toBe(80);
-    });
-
-    test('leaves compactThresholdMaxPercent undefined when SESSION_COMPACT_THRESHOLD_MAX_PERCENT is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactThresholdMaxPercent).toBeUndefined();
-    });
-
-    test('overrides compactTargetIntervalMs from SESSION_COMPACT_TARGET_INTERVAL_MS', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_TARGET_INTERVAL_MS: '900000' })).session.compactTargetIntervalMs).toBe(900_000);
-    });
-
-    test('leaves compactTargetIntervalMs undefined when SESSION_COMPACT_TARGET_INTERVAL_MS is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactTargetIntervalMs).toBeUndefined();
+    // #302: a deployment can still have these removed settings in its environment.
+    test.each(['40', 'not-a-number'])('ignores the removed compaction adjustment settings when they are %p', (value) => {
+        const config = loadConfig(makeEnv({
+            SESSION_COMPACT_THRESHOLD_MIN_PERCENT: value,
+            SESSION_COMPACT_THRESHOLD_MAX_PERCENT: value,
+            SESSION_COMPACT_TARGET_INTERVAL_MS:    value,
+        }));
+        expect(config).toEqual(loadConfig(makeEnv()));
     });
 
     test('overrides reopenTaskWaitMs from SESSION_REOPEN_TASK_WAIT_MS', () => {

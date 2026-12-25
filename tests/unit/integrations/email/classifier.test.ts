@@ -11,22 +11,19 @@ import type { EmailMetadata } from '@/integrations/email/types';
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
-        uid:            42,
-        messageId:      '<test-123@example.com>',
-        from:           { name: 'Alice', address: 'alice@example.com' },
-        to:             [{ name: 'Bob', address: 'bob@rungie.com' }],
-        cc:             [],
-        subject:        'Hello there',
-        date:           new Date('2024-01-15T10:00:00Z'),
-        bodyText:       'This is a normal email body.',
-        hasAttachments: false,
-        headers:        {
+        uid:      42,
+        from:     { name: 'Alice', address: 'alice@example.com' },
+        to:       [{ name: 'Bob', address: 'bob@rungie.com' }],
+        cc:       [],
+        subject:  'Hello there',
+        date:     new Date('2024-01-15T10:00:00Z'),
+        bodyText: 'This is a normal email body.',
+        headers:  {
             messageId:             '<test-123@example.com>',
             authenticationResults: 'mx.rungie.com; spf=pass; dkim=pass',
             xRspamdScore:          '1.2',
             xRspamdReport:         'DKIM_SIGNED=0.0',
         },
-        attachments: [],
         ...overrides,
     };
 }

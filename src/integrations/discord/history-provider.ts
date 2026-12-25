@@ -1,8 +1,14 @@
 import { logger } from '@hughescr/logger';
-import type { ChannelId, DiscordMcpChannelInfo, HistoryEntry, HistoryFetchFailure, HistoryFetchParams, HistoryFetchResult, DiscordMcpChannelRegistry, MCPDMTracker, MCPMessageSearchService, PlatformHistoryProvider } from '@/agent';
+import type { ChannelRegistryManager } from './channel-registry';
+import { DM_SCOPE, isDmScope, type ChannelId } from './types';
+import type { HistoryEntry, HistoryFetchFailure, HistoryFetchParams, HistoryFetchResult, MCPMessageSearchService, PlatformHistoryProvider } from '@/agent';
+import { normalizeIdentifierValue } from '@/storage';
+
+/** The part of the channel registry that the history reads; neither method creates a channel. */
+type HistoryChannels = Pick<ChannelRegistryManager, 'getChannelsByScope' | 'getUnmutedChannels'>;
 
 /**
- * Maximum number of unmuted channels to search for history.
+ * Maximum number of unmuted server channels to search for history.
  * Capped to limit API calls.
  */
 const MAX_CHANNELS = 3;
@@ -42,24 +48,28 @@ interface ChannelSearch {
     failure:   HistoryFetchFailure | undefined
 }
 
+/** The person whose history is read; when the id is known, the user name does not count. */
+interface Author { username: string, id?: string }
+
+/** Which messages of a channel count. */
+type MessageFilter = Pick<Parameters<MCPMessageSearchService['searchMessages']>[0], 'author' | 'skipEmpty'>;
+
 /**
- * Search one channel, retaining messages collected before a malformed response fails.
- * A thrown search is logged and reported as this channel's failure without discarding
- * the valid prefix. `truncated` is set when the search hit its fetch cap or returned
- * only a page of the matches.
+ * Search one channel for the newest messages that pass the filter, retaining messages collected
+ * before a malformed response fails. A thrown search is logged and reported as this
+ * channel's failure without discarding the valid prefix. `truncated` is set when the search
+ * hit its fetch cap or returned only a page of the matches.
  */
 async function searchChannel(
     searchService: MCPMessageSearchService,
     channelId:     string,
     source:        string,
-    query:         string,
-    startTime:     Date | undefined,
-    endTime:       Date | undefined,
-    limit:         number | undefined
+    filter:        MessageFilter,
+    { startTime, endTime, maxMessages: limit }: HistoryFetchParams
 ): Promise<ChannelSearch> {
     const messages: SearchedMessage[] = [];
     try {
-        const result = await searchService.searchMessages({ channelId, query, startTime, endTime, limit });
+        const result = await searchService.searchMessages({ channelId, ...filter, startTime, endTime, limit, keep: 'newest' });
         for(const msg of result.messages as RawDiscordMessage[]) {
             const id = msg.id;
             if(id) {
@@ -75,27 +85,49 @@ async function searchChannel(
     }
 }
 
-/** Search one channel under the caller's query, window and limit, labelling any failure with `source`. */
-type SearchOne = (channelId: ChannelId, source: string) => Promise<ChannelSearch>;
+/** Search one channel under the caller's window and limit, labelling any failure with `source`. */
+type SearchOne = (channelId: ChannelId, source: string, filter?: MessageFilter) => Promise<ChannelSearch>;
 
-/** A source whose channel lookup threw before any search: no messages, one transient failure. */
+/** A source whose channel or participants could not be resolved before a search. */
 function lookupFailure(source: string, err: unknown): ChannelSearch {
     return { messages: [], truncated: false, failure: { source, category: 'transient', error: err } };
 }
 
 /**
- * Search the person's DM channel. A lookup that throws becomes a `dm` failure so the
- * guild channels are still searched; a lookup that finds no DM channel searches nothing.
+ * Search the existing DM channel with the person: the one whose recipient has their id, or, when
+ * no id is known, the one that the registry names `@username`. It is searched muted or not, and
+ * never created. Only the recipient and this bot are included, by ID, and messages with neither
+ * text nor a file (the bot's cards that are only an embed) do not count. If a matched channel lacks
+ * either participant ID, or the lookup throws, report a `dm` failure and still search the server
+ * channels. With no matching DM channel there is nothing to search.
  */
-async function searchDM(dmTracker: MCPDMTracker, identifier: string, search: SearchOne): Promise<ChannelSearch[]> {
-    let dmChannelId: ChannelId | null;
+async function searchDM(
+    channels:     HistoryChannels,
+    author:       Author,
+    getBotUserId: () => string | undefined,
+    search:       SearchOne
+): Promise<ChannelSearch[]> {
+    const dmName = `@${normalizeIdentifierValue(author.username)}`;
+    let dmChannel: Awaited<ReturnType<HistoryChannels['getChannelsByScope']>>[number] | undefined;
     try {
-        dmChannelId = await dmTracker.getOrCreateDMByUsername(identifier);
+        const directChannels = await channels.getChannelsByScope(DM_SCOPE);
+        dmChannel = directChannels.find(channel => (author.id === undefined
+            ? normalizeIdentifierValue(channel.channelName) === dmName
+            : channel.recipientId === author.id));
     } catch (err) {
         logger.warn({ err }, 'DiscordHistoryProvider: DM channel lookup failed');
         return [lookupFailure(DM_SOURCE, err)];
     }
-    return dmChannelId ? [await search(dmChannelId, DM_SOURCE)] : [];
+
+    if(dmChannel === undefined) {
+        return [];
+    }
+    const botUserId = getBotUserId();
+    if(dmChannel.recipientId === undefined || botUserId === undefined) {
+        logger.warn({ channelId: dmChannel.channelId }, 'DiscordHistoryProvider: DM participant ID is unavailable');
+        return [lookupFailure(DM_SOURCE, new Error('Discord DM participant ID is unavailable'))];
+    }
+    return [await search(dmChannel.channelId, DM_SOURCE, { author: { ids: [dmChannel.recipientId, botUserId] }, skipEmpty: true })];
 }
 
 /**
@@ -127,7 +159,7 @@ function appendUnseen(searches: ChannelSearch[]): RawDiscordMessage[] {
 /**
  * Convert a raw message object from the search service to a HistoryEntry.
  */
-function toHistoryEntry(msg: RawDiscordMessage, botUserId: string): HistoryEntry {
+function toHistoryEntry(msg: RawDiscordMessage): HistoryEntry {
     // Stryker disable next-line NumberLiteralValue: MCPMessageSearchService requires timestamp and the production fetcher constructs it with createdAt.toISOString().
     const timestamp  = msg.timestamp ?? new Date(0).toISOString();
     const author     = msg.author;
@@ -136,25 +168,18 @@ function toHistoryEntry(msg: RawDiscordMessage, botUserId: string): HistoryEntry
     // expresses the runtime contract without a redundant boundary branch.
     const content    = rawContent.slice(0, MAX_CONTENT_LENGTH);
     const authorName = author?.displayName ?? author?.username ?? 'unknown';
-    let direction: 'inbound' | 'outbound' | 'mutual';
-    if(!botUserId) {
-        direction = 'mutual';
-    } else if(author?.id === botUserId) {
-        direction = 'outbound';
-    } else {
-        direction = 'inbound';
-    }
 
-    return { platform: 'discord', timestamp, summary: `${authorName}: ${content}`, direction };
+    return { platform: 'discord', timestamp, summary: `${authorName}: ${content}` };
 }
 
 /**
  * Discord-specific history provider.
  *
- * Fetches recent messages involving a person from:
- * - DM channel (when the scope carries a discordUserId and dmTracker is configured)
- * - Up to 3 unmuted guild channels (using person's identifier as search query);
- *   when more are unmuted, the unsearched ones mark the result truncated
+ * Fetches the newest messages from:
+ * - The existing DM channel with that person: messages from both participants, by Discord ID.
+ * - Up to 3 unmuted server channels: messages from the person only, by ID when known or exact
+ *   username otherwise. When more channels are unmuted, the unsearched ones mark the result
+ *   truncated. Other people's DMs are never searched.
  *
  * Results are deduplicated by message ID before returning. Each failed DM lookup,
  * channel listing or channel search is reported as a failure without discarding the
@@ -166,21 +191,20 @@ export class DiscordHistoryProvider implements PlatformHistoryProvider {
 
     constructor(
         private readonly searchService:   MCPMessageSearchService,
-        private readonly channelRegistry: DiscordMcpChannelRegistry,
-        private readonly botUserId:       string,
-        private readonly dmTracker?:      MCPDMTracker
+        private readonly channelRegistry: HistoryChannels,
+        private readonly getBotUserId:    () => string | undefined
     ) {}
 
     async fetchHistory(params: HistoryFetchParams): Promise<HistoryFetchResult> {
-        const { identifier, maxMessages, startTime, endTime, scope } = params;
-        const search: SearchOne = async (channelId, source) =>
-            searchChannel(this.searchService, channelId, source, identifier, startTime, endTime, maxMessages);
-        // Step 1: search DM channel if dmTracker provided and the scope names a Discord user
-        const searches: ChannelSearch[] = this.dmTracker && scope?.platform === 'discord'
-            ? await searchDM(this.dmTracker, identifier, search)
-            : [];
+        const { identifier: username, scope } = params;
+        const author: Author = { username, ...(scope?.platform === 'discord' && { id: scope.discordUserId }) };
+        const writtenByAuthor: MessageFilter = { author };
+        const search: SearchOne = async (channelId, source, filter = writtenByAuthor) =>
+            searchChannel(this.searchService, channelId, source, filter, params);
+        // Step 1: search the existing DM channel with the person
+        const searches = await searchDM(this.channelRegistry, author, this.getBotUserId, search);
 
-        // Step 2: search up to MAX_CHANNELS unmuted guild channels
+        // Step 2: search up to MAX_CHANNELS unmuted server channels
         const guild = await this.searchGuildChannels(search);
         searches.push(...guild.searches);
 
@@ -188,7 +212,7 @@ export class DiscordHistoryProvider implements PlatformHistoryProvider {
         const failures = searches.flatMap(channelSearch => channelSearch.failure ?? []);
         return {
             platform:  'discord',
-            entries:   appendUnseen(searches).map(msg => toHistoryEntry(msg, this.botUserId)),
+            entries:   appendUnseen(searches).map(msg => toHistoryEntry(msg)),
             coverage:  channelCoverage(searches.length, failures.length),
             truncated: guild.channelsSkipped || searches.some(channelSearch => channelSearch.truncated),
             failures,
@@ -196,22 +220,24 @@ export class DiscordHistoryProvider implements PlatformHistoryProvider {
     }
 
     /**
-     * Search the first MAX_CHANNELS unmuted guild channels concurrently. A listing that
+     * Search the first MAX_CHANNELS unmuted server channels concurrently; the registry lists
+     * direct messages as well, which are left out before the cap. A listing that
      * throws becomes one `guild-channels` failure; channels left out by the cap are
      * reported as `channelsSkipped` so the result is marked truncated.
      */
     private async searchGuildChannels(search: SearchOne): Promise<{ searches: ChannelSearch[], channelsSkipped: boolean }> {
-        let unmutedChannels: DiscordMcpChannelInfo[];
+        let serverChannels: Awaited<ReturnType<HistoryChannels['getUnmutedChannels']>>;
         try {
-            unmutedChannels = await this.channelRegistry.getUnmutedChannels();
+            const unmutedChannels = await this.channelRegistry.getUnmutedChannels();
+            serverChannels = unmutedChannels.filter(channel => !isDmScope(channel.guildId));
         } catch (err) {
             logger.warn({ err }, 'DiscordHistoryProvider: unmuted channel listing failed');
             return { searches: [lookupFailure(GUILD_CHANNELS_SOURCE, err)], channelsSkipped: false };
         }
         // Slicing preserves the channel content for fewer than MAX_CHANNELS runtime entries.
-        const channelsToSearch = unmutedChannels.slice(0, MAX_CHANNELS);
+        const channelsToSearch = serverChannels.slice(0, MAX_CHANNELS);
         const searches = await Promise.all(channelsToSearch.map(async channel =>
             search(channel.channelId, `channel:${channel.channelId}`)));
-        return { searches, channelsSkipped: unmutedChannels.length > MAX_CHANNELS };
+        return { searches, channelsSkipped: serverChannels.length > MAX_CHANNELS };
     }
 }

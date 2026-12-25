@@ -129,8 +129,8 @@ describe('formatTimeHeader', () => {
 
         try {
             // FIXED_TIME is 2026-02-09T22:30:00.000Z. Izzy's zone (forced to UTC via TZ) sees
-            // hour 22 -> 'night'. America/Los_Angeles is fixed at UTC-8 in tests/setup.ts's
-            // Intl.DateTimeFormat mock (no DST), so it sees hour (22 - 8) = 14 -> 'afternoon'.
+            // hour 22 -> 'night'. America/Los_Angeles is at UTC-8 in February, so it
+            // sees hour (22 - 8) = 14 -> 'afternoon'.
             // The two zones land in different getTimeOfDay buckets so a mix-up between
             // izzyTimezone and userTimezone in formatTimeHeader is observable.
             const result = formatTimeHeader('America/Los_Angeles');

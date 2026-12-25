@@ -42,6 +42,16 @@ function expectedRow(saga: AllowlistSaga, expiry = transitionExpiry) {
     };
 }
 
+/** What `run` throws. */
+function failure(run: () => void): unknown {
+    try {
+        run();
+    } catch (error) {
+        return error;
+    }
+    return undefined;
+}
+
 describe('AllowlistSagaBackend', () => {
     let db: Database;
     let backend: AllowlistSagaBackend;
@@ -55,7 +65,7 @@ describe('AllowlistSagaBackend', () => {
             'SELECT * FROM allowlist_sagas WHERE id = $id'
         ).get({ id: pendingName.id });
         const body: unknown = JSON.parse(row?.saga ?? 'null');
-        return { row: { ...row, saga: body }, lookup: await backend.get(pendingName.id) };
+        return { row: { ...row, saga: body }, lookup: backend.get(pendingName.id) };
     }
 
     function expectedSaga(saga: AllowlistSaga, expiry = transitionExpiry) {
@@ -86,7 +96,7 @@ describe('AllowlistSagaBackend', () => {
 
     test('creation overwrites a duplicate id like the old unconditional put', async () => {
         await backend.create(pendingName);
-        await backend.complete(pendingName, personId);
+        backend.complete(pendingName, personId);
         const replacement = { ...pendingName, createdAt: writeTime, updatedAt: writeTime };
         await backend.create(replacement);
         expect(await readSaga()).toEqual(expectedSaga(replacement, creationExpiry));
@@ -104,14 +114,14 @@ describe('AllowlistSagaBackend', () => {
     });
 
     test('reports a missing saga as not_found', async () => {
-        expect(await backend.get(pendingName.id)).toEqual({ status: 'not_found' });
+        expect(backend.get(pendingName.id)).toEqual({ status: 'not_found' });
         expect(mockLogger.warn).not.toHaveBeenCalled();
     });
 
     test('returns an expired row until the expiry job deletes it', async () => {
         await backend.create(pendingName);
         db.run('UPDATE allowlist_sagas SET expires_at = 1');
-        expect(await backend.get(pendingName.id)).toEqual({ status: 'found', saga: pendingName });
+        expect(backend.get(pendingName.id)).toEqual({ status: 'found', saga: pendingName });
     });
 
     test.each([
@@ -121,7 +131,7 @@ describe('AllowlistSagaBackend', () => {
         const row = { ...expectedRow(pendingName), state: body.state, saga: JSON.stringify(body) };
         db.query('INSERT INTO allowlist_sagas VALUES ($id, $state, $saga, $created_at, $updated_at, $expires_at)').run(row);
 
-        expect(await backend.get(pendingName.id)).toEqual({ status: 'invalid' });
+        expect(backend.get(pendingName.id)).toEqual({ status: 'invalid' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             id:     pendingName.id,
@@ -133,7 +143,7 @@ describe('AllowlistSagaBackend', () => {
         await backend.create(pendingName);
         db.run('PRAGMA ignore_check_constraints = ON');
         db.query('UPDATE allowlist_sagas SET saga = $saga').run({ saga: '{' });
-        expect(await backend.get(pendingName.id)).toEqual({ status: 'invalid' });
+        expect(backend.get(pendingName.id)).toEqual({ status: 'invalid' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             id:     pendingName.id,
@@ -144,44 +154,53 @@ describe('AllowlistSagaBackend', () => {
 
     test('enters pending_review with an initial cursor and recomputes expiry from createdAt', async () => {
         await backend.create(pendingName);
-        await backend.enterReview(pendingName, review);
+        backend.enterReview(pendingName, review);
         expect(await readSaga()).toEqual(expectedSaga(pendingReview));
+    });
+
+    test('starts an open review again with other people', async () => {
+        await backend.create(pendingName);
+        backend.enterReview(pendingName, review);
+        backend.advanceCursor(pendingReview, 1);
+        const other = { adminDisplayName: 'Bob', fuzzyMatches: [personIdSchema.parse('bob')] };
+        backend.enterReview({ ...pendingReview, matchIndex: 1 }, other);
+        expect(await readSaga()).toEqual(expectedSaga({ ...pendingReview, ...other }));
     });
 
     test('advances the cursor using only the state guard, even with a stale cursor and revision', async () => {
         await backend.create(pendingName);
-        await backend.enterReview(pendingName, review);
-        await backend.advanceCursor(pendingReview, 1);
+        backend.enterReview(pendingName, review);
+        backend.advanceCursor(pendingReview, 1);
         expect(await readSaga()).toEqual(expectedSaga({ ...pendingReview, matchIndex: 1 }));
 
         const later = '2026-03-30T14:00:00.000Z';
         jest.setSystemTime(new Date(later));
-        await backend.advanceCursor({ ...pendingReview, updatedAt: createdAt }, 0);
+        backend.advanceCursor({ ...pendingReview, updatedAt: createdAt }, 0);
         expect(await readSaga()).toEqual(expectedSaga({ ...pendingReview, updatedAt: later }));
     });
 
     test('rejects an out-of-range cursor and leaves the row unchanged', async () => {
         await backend.create(pendingName);
-        await backend.enterReview(pendingName, review);
+        backend.enterReview(pendingName, review);
         const prior = storedRow();
-        await expect(backend.advanceCursor(pendingReview, 2)).rejects.toThrow(ZodError);
+        expect(() => backend.advanceCursor(pendingReview, 2)).toThrow(ZodError);
         expect(storedRow()).toEqual(prior);
     });
 
     test('completes from pending_name', async () => {
         await backend.create(pendingName);
-        await backend.complete(pendingName, personId);
+        backend.complete(pendingName, personId);
         expect(await readSaga()).toEqual(expectedSaga(completed));
     });
 
     test('completes from pending_review and strips all review-only fields', async () => {
         await backend.create(pendingName);
-        await backend.enterReview(pendingName, review);
-        await backend.complete(pendingReview, personId);
+        backend.enterReview(pendingName, review);
+        backend.complete(pendingReview, personId);
         expect(await readSaga()).toEqual(expectedSaga(completed));
     });
 
-    const transitions: [string, string, string, (store: AllowlistSagaBackend) => Promise<void>][] = [
+    const transitions: [string, string, string, (store: AllowlistSagaBackend) => void][] = [
         ['enterReview', 'enterReview', 'pending_name', store => store.enterReview(pendingName, review)],
         ['advanceCursor', 'advanceCursor', 'pending_review', store => store.advanceCursor(pendingReview, 1)],
         ['complete from pending_name', 'complete', 'pending_name', store => store.complete(pendingName, personId)],
@@ -198,17 +217,17 @@ describe('AllowlistSagaBackend', () => {
         const unrelated = { ...pendingName, id: 'bbbbbbbb-1111-4222-8333-444444444444' };
         await backend.create(unrelated);
         const unrelatedBefore = db.query('SELECT * FROM allowlist_sagas').all();
-        const missing = transition(backend);
-        await expect(missing).rejects.toThrow(StorageError);
-        await expect(missing).rejects.toMatchObject(expected);
+        const missing = failure(() => transition(backend));
+        expect(missing).toBeInstanceOf(StorageError);
+        expect(missing).toMatchObject(expected);
         expect(db.query('SELECT * FROM allowlist_sagas').all()).toEqual(unrelatedBefore);
 
         await backend.create(pendingName);
-        await backend.complete(pendingName, personId);
+        backend.complete(pendingName, personId);
         const before = db.query('SELECT * FROM allowlist_sagas').all();
-        const wrongState = transition(backend);
-        await expect(wrongState).rejects.toThrow(StorageError);
-        await expect(wrongState).rejects.toMatchObject(expected);
+        const wrongState = failure(() => transition(backend));
+        expect(wrongState).toBeInstanceOf(StorageError);
+        expect(wrongState).toMatchObject(expected);
         expect(db.query('SELECT * FROM allowlist_sagas').all()).toEqual(before);
     });
 });

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 // eslint-disable-next-line no-restricted-imports -- Discord MCP adapter hosted in src/agent by convention; the sole #40 fence exemption
 import type { Client, TextChannel, GuildTextBasedChannel, Message, MessageCreateOptions } from 'discord.js';
 import { z } from 'zod';
 import type { DiscordMcpChannelRegistry, MCPDMTracker, MCPMessageSearchService, MCPMessageSplitter, MCPOutboundMessageSender, MCPOutboundSendResult, MCPRetryHelper } from './discord-ports';
-import { checkServiceHealth, mcpJsonResult, withHealthGuard, withToolErrorHandling } from './mcp-helpers';
+import { checkServiceHealth, createToolMaker, mcpJsonResult, mcpRefusal } from './mcp-helpers';
 import { type QuestionRegistry, questionOptionSchema  } from './question-registry';
 import { createChannelId, createUserId, type ChannelId, type UserId } from './types';
 import { InvariantViolationError, PathSecurityError } from '@/errors';
@@ -70,10 +70,7 @@ function validateRequestingUserId(
 function validateThreadCreation(createThread?: boolean, threadName?: string): CallToolResult | null {
     if(createThread && !threadName) {
         logger.warn({ createThread, threadName }, 'Discord tool returned error: threadName required when createThread is true');
-        return {
-            content: [{ type: 'text' as const, text: 'Error: threadName is required when createThread is true' }],
-            isError: true,
-        };
+        return mcpRefusal('Error: threadName is required when createThread is true');
     }
     return null;
 }
@@ -109,10 +106,7 @@ async function fetchAndValidateChannel(
     if(!channel) {
         logger.warn({ channelId }, 'Discord tool returned error: Channel not found');
         return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Channel not found' }],
-                isError: true,
-            }
+            error: mcpRefusal('Error: Channel not found')
         };
     }
 
@@ -120,10 +114,7 @@ async function fetchAndValidateChannel(
     if(!channel.isTextBased()) {
         logger.warn({ channelId }, 'Discord tool returned error: Channel is not text-based');
         return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Channel is not a text-based channel' }],
-                isError: true,
-            }
+            error: mcpRefusal('Error: Channel is not a text-based channel')
         };
     }
 
@@ -202,11 +193,6 @@ async function sendAllChunks(
     }
 }
 
-/** Builds a single-text error result for a Discord MCP tool. */
-function toolError(text: string): CallToolResult {
-    return { content: [{ type: 'text' as const, text }], isError: true };
-}
-
 const NEVER_QUEUED_NOTE = 'Messages with files or createThread are sent directly and never queued';
 
 /**
@@ -216,10 +202,10 @@ const NEVER_QUEUED_NOTE = 'Messages with files or createThread are sent directly
 function directSendFailure(error: unknown, sentMessages: Message[], chunkCount: number): CallToolResult {
     const message = error instanceof Error ? error.message : String(error);
     if(sentMessages.length === 0) {
-        return toolError(`Error: delivery could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending again.`);
+        return mcpRefusal(`Error: delivery could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending again.`);
     }
     const ids = sentMessages.map(sent => sent.id).join(', ');
-    return toolError(`Error: only the first ${sentMessages.length} of ${chunkCount} chunks were confirmed sent (messageIds: ${ids}); delivery of the rest could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending the rest again.`);
+    return mcpRefusal(`Error: only the first ${sentMessages.length} of ${chunkCount} chunks were confirmed sent (messageIds: ${ids}); delivery of the rest could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending the rest again.`);
 }
 
 /** Error for a send that stopped before every chunk was confirmed and was not queued. */
@@ -228,7 +214,7 @@ function notSentError(result: { sentMessageIds: string[], chunkCount: number }, 
     const prefix = sent === 0
         ? 'Error: message not sent'
         : `Error: only the first ${sent} of ${result.chunkCount} chunks were sent (messageIds: ${result.sentMessageIds.join(', ')}); the rest were not sent`;
-    return toolError(`${prefix}: ${reason}`);
+    return mcpRefusal(`${prefix}: ${reason}`);
 }
 
 /** Maps an outbox-backed send result onto the sendDiscordMessage tool result Izzy sees. */
@@ -307,18 +293,12 @@ async function createThreadIfRequested(
 function validateQuestionOptions(options?: { label: string, value: string }[]): CallToolResult | null {
     if(options && options.length > 25) {
         logger.warn({ optionCount: options.length }, 'Discord tool returned error: Too many options (max 25)');
-        return {
-            content: [{ type: 'text' as const, text: 'Error: Too many options. Discord allows a maximum of 25 buttons (5 rows × 5 buttons per row).' }],
-            isError: true,
-        };
+        return mcpRefusal('Error: Too many options. Discord allows a maximum of 25 buttons (5 rows × 5 buttons per row).');
     }
     return null;
 }
 
-/**
- * Helper: Normalizes a channel ID, converting thread IDs to their parent channel.
- * Returns normalized channel ID, existing thread ID (if any), and the parent channel.
- */
+/** Resolve the question destination, keeping a thread's parent ID for registration. */
 async function normalizeChannelId(
     client: Client,
     channelId: string,
@@ -326,7 +306,7 @@ async function normalizeChannelId(
 ): Promise<{
     normalizedChannelId: string
     existingThreadId?:   string
-    channel:             TextChannel
+    channel:             GuildTextBasedChannel
 } | { error: CallToolResult }> {
     const fetchedChannel = await retryHelper.withRetry(
         () => client.channels.fetch(channelId)
@@ -335,53 +315,27 @@ async function normalizeChannelId(
     if(!fetchedChannel) {
         logger.warn({ channelId }, 'Discord tool returned error: Channel not found in normalizeChannelId');
         return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Channel not found' }],
-                isError: true,
-            }
+            error: mcpRefusal('Error: Channel not found')
         };
     }
 
-    let normalizedChannelId = channelId;
-    let existingThreadId: string | undefined;
+    if(!fetchedChannel.isTextBased()) {
+        logger.warn({ channelId }, 'Discord tool returned error: Channel is not text-based');
+        return {
+            error: mcpRefusal('Error: Channel is not a text-based channel')
+        };
+    }
 
     if(fetchedChannel.isThread()) {
-        // Stryker disable next-line llm: Discord thread parentId is null or a non-empty snowflake, so nullish and falsy fallback coincide.
-        normalizedChannelId = fetchedChannel.parentId ?? channelId;
-        existingThreadId = fetchedChannel.id;
-    }
-
-    const channel = fetchedChannel.isThread()
-        ? await retryHelper.withRetry(
-            () => client.channels.fetch(normalizedChannelId)
-        )
-        : fetchedChannel;
-
-    if(!channel) {
-        logger.warn({ normalizedChannelId }, 'Discord tool returned error: Parent channel not found');
         return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Parent channel not found' }],
-                isError: true,
-            }
+            // Stryker disable next-line llm: Discord thread parentId is null or a non-empty snowflake, so nullish and falsy fallback coincide.
+            normalizedChannelId: fetchedChannel.parentId ?? channelId,
+            existingThreadId:    fetchedChannel.id,
+            channel:             fetchedChannel,
         };
     }
 
-    if(!channel.isTextBased()) {
-        logger.warn({ normalizedChannelId }, 'Discord tool returned error: Parent channel is not text-based');
-        return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Channel is not a text-based channel' }],
-                isError: true,
-            }
-        };
-    }
-
-    return {
-        normalizedChannelId,
-        existingThreadId,
-        channel: channel as TextChannel,
-    };
+    return { normalizedChannelId: channelId, channel: fetchedChannel as TextChannel };
 }
 
 /**
@@ -389,8 +343,7 @@ async function normalizeChannelId(
  * Returns the target channel and thread ID (if any).
  */
 async function prepareQuestionChannel(
-    fetchedChannel: ReturnType<Client['channels']['fetch']> extends Promise<infer T> ? T : never,
-    channel: TextChannel,
+    channel: GuildTextBasedChannel,
     retryHelper: MCPRetryHelper,
     existingThreadId?: string,
     createThread?: boolean,
@@ -399,14 +352,13 @@ async function prepareQuestionChannel(
     if(existingThreadId) {
         // Already in a thread - use it
         return {
-            // fetchedChannel is Channel|null resolved from client.channels.fetch(existingThreadId);
-            // callers only pass existingThreadId when the channel is a guild text-based thread channel.
-            targetChannel: fetchedChannel as GuildTextBasedChannel,
+            targetChannel: channel,
             threadId:      existingThreadId,
         };
     }
 
     if(createThread && 'threads' in channel) {
+        // An empty thread cannot carry a delivery code, so after a lost response nothing looks for it.
         const thread = await retryHelper.withRetry(
             () => channel.threads.create({
                 name: threadName ?? 'Q&A'
@@ -463,7 +415,7 @@ function validateQuestionLength(questionContent: string, deliveryToken: string):
     const budget = maxContentLengthForDeliveryCode(deliveryToken);
     if(questionContent.length > budget) {
         logger.warn({ length: questionContent.length, budget }, 'Discord tool returned error: question too long once tagged for delivery verification');
-        return toolError(`Error: question is too long once tagged for delivery verification (${questionContent.length} chars including any @mention prefix; limit ${budget} chars). Shorten the question and ask again; it was not sent.`);
+        return mcpRefusal(`Error: question is too long once tagged for delivery verification (${questionContent.length} chars including any @mention prefix; limit ${budget} chars). Shorten the question and ask again; it was not sent.`);
     }
     return null;
 }
@@ -638,7 +590,7 @@ async function resolveSendTarget(
         const username = channelId.slice(1);
         const dmChannelId = await options.dmTracker.getOrCreateDMByUsername(username);
         if(!dmChannelId) {
-            return { error: toolError(`Error: Could not find user @${username} in any server`) };
+            return { error: mcpRefusal(`Error: Could not find user @${username} in any server`) };
         }
         return { channelId: dmChannelId };
     }
@@ -686,7 +638,7 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
         threadId = await createThreadIfRequested(channelResult.channel, sentMessages[0]!, options.verifiedSender, args.createThread, args.threadName);
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        return toolError(`Error: the message was sent (messageIds: ${messageIds.join(', ')}) but the thread could not be created: ${message}. Do not send the message again.`);
+        return mcpRefusal(`Error: the message was sent (messageIds: ${messageIds.join(', ')}) but the thread could not be created: ${message}. Do not send the message again.`);
     }
 
     const result = {
@@ -712,10 +664,10 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
  */
 async function sendViaOutbox(args: SendDiscordMessageArgs, options: DiscordMCPServerOptions): Promise<CallToolResult> {
     if(args.content.trim() === '') {
-        return toolError('Error: content is empty; nothing was sent.');
+        return mcpRefusal('Error: content is empty; nothing was sent.');
     }
     if(args.channelId.startsWith('@') && !options.outboundSender.isReady()) {
-        return toolError(`Error: cannot resolve ${args.channelId} while Discord is unavailable; use the DM channel id to queue the message.`);
+        return mcpRefusal(`Error: cannot resolve ${args.channelId} while Discord is unavailable; use the DM channel id to queue the message.`);
     }
     const target = await resolveSendTarget(args.channelId, options);
     if(isErrorResult(target)) {
@@ -741,7 +693,13 @@ async function sendViaOutbox(args: SendDiscordMessageArgs, options: DiscordMCPSe
  * @param options - All required dependencies for the Discord MCP server
  */
 export function createDiscordMCPServer(options: DiscordMCPServerOptions) {
-    const { searchService, client, questionRegistry, channelRegistry, buttonBuilder, retryHelper, timezone, personAllowlist } = options;
+    const { searchService, client, questionRegistry, channelRegistry, buttonBuilder, retryHelper, timezone, personAllowlist, healthRegistry, reconnectionLoop } = options;
+    const tool = createToolMaker({ needs: { service: 'discord', healthRegistry, reconnectionLoop } });
+    /**
+     * For sendDiscordMessage, which checks nothing here: a plain-text message is queued while Discord
+     * is unavailable, and sendDirect applies the same check to the sends that are never queued.
+     */
+    const queueingTool = createToolMaker();
 
     return createSdkMcpServer({
         name:       'discord',
@@ -759,27 +717,26 @@ export function createDiscordMCPServer(options: DiscordMCPServerOptions) {
                     endTime:   z.string().optional().describe('End of time range (ISO 8601 format)'),
                     limit:     z.number().int().positive().max(100).optional().describe('Maximum messages to return (default 10, max 100)'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('searchMessages', async (args): Promise<CallToolResult> => {
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
-                        const result = await searchService.searchMessages({
-                            channelId,
-                            query:     args.query,
-                            startTime: args.startTime ? new Date(args.startTime) : undefined,
-                            endTime:   args.endTime ? new Date(args.endTime) : undefined,
-                            limit:     args.limit ?? 10,
-                        });
+                async (args): Promise<CallToolResult> => {
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    const result = await searchService.searchMessages({
+                        channelId,
+                        query:     args.query,
+                        startTime: args.startTime ? new Date(args.startTime) : undefined,
+                        endTime:   args.endTime ? new Date(args.endTime) : undefined,
+                        limit:     args.limit ?? 10,
+                    });
 
-                        // Enrich messages with local timestamps if timezone is provided
-                        if(timezone) {
-                            addLocalTimestamps(result.messages, timezone);
-                        }
+                    // Enrich messages with local timestamps if timezone is provided
+                    if(timezone) {
+                        addLocalTimestamps(result.messages, timezone);
+                    }
 
-                        return {
-                            // Stryker disable next-line NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
-                            content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-                        };
-                    })),
+                    return {
+                        // Stryker disable next-line NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
+                        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+                    };
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
 
@@ -790,24 +747,23 @@ export function createDiscordMCPServer(options: DiscordMCPServerOptions) {
                     channelId: z.string().describe('Discord channel ID or #channel-name (e.g., #general)'),
                     limit:     z.number().int().positive().max(100).optional().describe('Number of messages to return (default 10, max 100)'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('getRecentMessages', async (args): Promise<CallToolResult> => {
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
-                        const result = await searchService.getRecentMessages(
-                            channelId,
-                            args.limit ?? 10
-                        );
+                async (args): Promise<CallToolResult> => {
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    const result = await searchService.getRecentMessages(
+                        channelId,
+                        args.limit ?? 10
+                    );
 
-                        // Enrich messages with local timestamps if timezone is provided
-                        if(timezone) {
-                            addLocalTimestamps(result.messages, timezone);
-                        }
+                    // Enrich messages with local timestamps if timezone is provided
+                    if(timezone) {
+                        addLocalTimestamps(result.messages, timezone);
+                    }
 
-                        return {
-                            // Stryker disable next-line NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
-                            content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-                        };
-                    })),
+                    return {
+                        // Stryker disable next-line NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
+                        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+                    };
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
@@ -818,54 +774,53 @@ export function createDiscordMCPServer(options: DiscordMCPServerOptions) {
                     channelId: z.string().describe('Discord channel ID or #channel-name (e.g., #general)'),
                     messageId: z.union([z.string(), z.array(z.string())]).describe('Discord message ID or array of message IDs'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('getMessageById', async (args): Promise<CallToolResult> => {
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
-                        // Handle array input
-                        if(Array.isArray(args.messageId)) {
-                            const results = await searchService.getMessagesById(
-                                channelId,
-                                args.messageId
-                            );
-
-                            // Enrich messages with local timestamps if timezone is provided
-                            if(timezone) {
-                                for(const msg of results) {
-                                    msg.localTimestamp = formatLocalDateTime(msg.timestamp, timezone);
-                                }
-                            }
-
-                            return {
-                                // Stryker disable next-line llm, NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
-                                content: [{ type: 'text' as const, text: JSON.stringify(results, null, 2) }],
-                            };
-                        }
-
-                        // Handle single string input (existing logic)
-                        const result = await searchService.getMessageById(
+                async (args): Promise<CallToolResult> => {
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    // Handle array input
+                    if(Array.isArray(args.messageId)) {
+                        const results = await searchService.getMessagesById(
                             channelId,
                             args.messageId
                         );
-                        if(!result) {
-                            return {
-                                content: [{ type: 'text' as const, text: 'Message not found' }],
-                            };
-                        }
 
-                        // Enrich message with local timestamp if timezone is provided
+                        // Enrich messages with local timestamps if timezone is provided
                         if(timezone) {
-                            result.localTimestamp = formatLocalDateTime(result.timestamp, timezone);
+                            for(const msg of results) {
+                                msg.localTimestamp = formatLocalDateTime(msg.timestamp, timezone);
+                            }
                         }
 
                         return {
                             // Stryker disable next-line llm, NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
-                            content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+                            content: [{ type: 'text' as const, text: JSON.stringify(results, null, 2) }],
                         };
-                    })),
+                    }
+
+                    // Handle single string input (existing logic)
+                    const result = await searchService.getMessageById(
+                        channelId,
+                        args.messageId
+                    );
+                    if(!result) {
+                        return {
+                            content: [{ type: 'text' as const, text: 'Message not found' }],
+                        };
+                    }
+
+                    // Enrich message with local timestamp if timezone is provided
+                    if(timezone) {
+                        result.localTimestamp = formatLocalDateTime(result.timestamp, timezone);
+                    }
+
+                    return {
+                        // Stryker disable next-line llm, NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
+                        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+                    };
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
 
-            tool(
+            queueingTool(
                 'sendDiscordMessage',
                 `Send a message to a Discord channel or DM to a user. Use this to communicate with users.
 
@@ -890,10 +845,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     files:            z.union([z.string(), z.array(z.string())]).optional().describe('File path(s) to attach. Must be inside the working directory (no symlinks).'),
                     requestingUserId: z.string().optional().describe('User id from the envelope/message header, for logging only.'),
                 },
-
-                // No outer health guard: a plain-text message is queued while Discord is unavailable,
-                // and sendDirect applies the same health check to the sends that are never queued.
-                withToolErrorHandling('sendDiscordMessage', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const threadError = validateThreadCreation(args.createThread, args.threadName);
                     if(threadError) {
                         return threadError;
@@ -907,7 +859,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         } catch (error) {
                             if(error instanceof PathSecurityError) {
                                 logger.warn({ tool: 'sendDiscordMessage', error: error.message, path: error.context.path }, 'Discord tool returned security error');
-                                return toolError(`Security Error: ${error.message}`);
+                                return mcpRefusal(`Security Error: ${error.message}`);
                             }
                             throw error;
                         }
@@ -919,7 +871,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         return sendDirect(args, validatedFiles, options);
                     }
                     return sendViaOutbox(args, options);
-                }),
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
@@ -936,91 +888,89 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     targetUserId:     z.string().optional().describe('Optional user ID to @mention in the question. Advisory only - anyone can answer.'),
                     requestingUserId: z.string().optional().describe('User id from the envelope/message header you are answering. Validated against the person allowlist; falls back to the bot user id when missing or not allowlisted.'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('askUserQuestion', async (args): Promise<CallToolResult> => {
-                        // 1. Validate options count
-                        const optionsError = validateQuestionOptions(args.options);
-                        if(optionsError) {
-                            return optionsError;
-                        }
+                async (args): Promise<CallToolResult> => {
+                    // 1. Validate options count
+                    const optionsError = validateQuestionOptions(args.options);
+                    if(optionsError) {
+                        return optionsError;
+                    }
 
-                        // 2. Build message with optional buttons, tagged with its own delivery code and nonce.
-                        // Validated before any channel is resolved or touched, so an over-budget question
-                        // fails clearly without a Discord round trip.
-                        const questionId = randomUUID();
-                        const deliveryToken = deliveryTokenForBase(questionId.replaceAll('-', '').slice(0, 16), 0);
-                        const questionContent = buildQuestionContent(args.question, args.targetUserId);
-                        const lengthError = validateQuestionLength(questionContent, deliveryToken);
-                        if(lengthError) {
-                            return lengthError;
-                        }
-                        const messageOptions = buildQuestionMessage(
-                            questionContent,
-                            deliveryToken,
-                            questionId,
-                            buttonBuilder,
-                            args.options
-                        );
+                    // 2. Build message with optional buttons, tagged with its own delivery code and nonce.
+                    // Validated before any channel is resolved or touched, so an over-budget question
+                    // fails clearly without a Discord round trip.
+                    const questionId = randomUUID();
+                    const deliveryToken = deliveryTokenForBase(questionId.replaceAll('-', '').slice(0, 16), 0);
+                    const questionContent = buildQuestionContent(args.question, args.targetUserId);
+                    const lengthError = validateQuestionLength(questionContent, deliveryToken);
+                    if(lengthError) {
+                        return lengthError;
+                    }
+                    const messageOptions = buildQuestionMessage(
+                        questionContent,
+                        deliveryToken,
+                        questionId,
+                        buttonBuilder,
+                        args.options
+                    );
 
-                        // 3. Resolve channel name to ID if needed
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    // 3. Resolve channel name to ID if needed
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
 
-                        // 4. Normalize channel ID (handles threads)
-                        const normalizeResult = await normalizeChannelId(client, channelId, retryHelper);
-                        if(isErrorResult(normalizeResult)) {
-                            return normalizeResult.error;
-                        }
+                    // 4. Normalize channel ID (handles threads)
+                    const normalizeResult = await normalizeChannelId(client, channelId, retryHelper);
+                    if(isErrorResult(normalizeResult)) {
+                        return normalizeResult.error;
+                    }
 
-                        const { normalizedChannelId, existingThreadId, channel } = normalizeResult;
+                    const { normalizedChannelId, existingThreadId, channel } = normalizeResult;
 
-                        // 5. Prepare target channel (existing thread or create new)
-                        const { targetChannel, threadId } = await prepareQuestionChannel(
-                            existingThreadId ? await client.channels.fetch(existingThreadId) : channel,
-                            channel,
-                            retryHelper,
-                            existingThreadId,
-                            args.createThread,
-                            args.threadName
-                        );
+                    // 5. Prepare target channel (existing thread or create new)
+                    const { targetChannel, threadId } = await prepareQuestionChannel(
+                        channel,
+                        retryHelper,
+                        existingThreadId,
+                        args.createThread,
+                        args.threadName
+                    );
 
-                        // 6. Send question. Questions are never queued: a failure returns a clear error
-                        // instead, and never claims nothing was posted: a lost response may hide a post
-                        // that the verified sender could not find where the question was sent.
-                        let sentMessage: Message;
-                        try {
-                            sentMessage = await options.verifiedSender.sendMessage(targetChannel, deliveryToken, () => targetChannel.send(messageOptions));
-                        } catch (error: unknown) {
-                            const message = error instanceof Error ? error.message : String(error);
-                            return toolError(`Error: the question's delivery could not be confirmed (questions are never queued): ${message}. Check the channel; if the question is not there, ask again when Discord is available.`);
-                        }
+                    // 6. Send question. Questions are never queued: a failure returns a clear error
+                    // instead, and never claims nothing was posted: a lost response may hide a post
+                    // that the verified sender could not find where the question was sent.
+                    let sentMessage: Message;
+                    try {
+                        sentMessage = await options.verifiedSender.sendMessage(targetChannel, deliveryToken, () => targetChannel.send(messageOptions));
+                    } catch (error: unknown) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        return mcpRefusal(`Error: the question's delivery could not be confirmed (questions are never queued): ${message}. Check the channel; if the question is not there, ask again when Discord is available.`);
+                    }
 
-                        logger.info({
-                            questionId,
-                            channelId:    args.channelId,
-                            threadId,
-                            targetUserId: args.targetUserId,
-                            hasOptions:   Boolean(args.options?.length),
-                            optionCount:  args.options?.length ?? 0,
-                            msg:          'Question asked via MCP tool',
-                        });
+                    logger.info({
+                        questionId,
+                        channelId:    args.channelId,
+                        threadId,
+                        targetUserId: args.targetUserId,
+                        hasOptions:   Boolean(args.options?.length),
+                        optionCount:  args.options?.length ?? 0,
+                        msg:          'Question asked via MCP tool',
+                    });
 
-                        // 7. Register question and wait for answer
-                        const result = await registerAndWaitForAnswer(questionRegistry, {
-                            questionId,
-                            normalizedChannelId,
-                            threadId,
-                            sentMessage,
-                            currentUserId:  validateRequestingUserId(args.requestingUserId, personAllowlist),
-                            clientUser:     client.user,
-                            question:       args.question,
-                            options:        args.options,
-                            targetUserId:   args.targetUserId,
-                            timeoutSeconds: args.timeoutSeconds,
-                        });
+                    // 7. Register question and wait for answer
+                    const result = await registerAndWaitForAnswer(questionRegistry, {
+                        questionId,
+                        normalizedChannelId,
+                        threadId,
+                        sentMessage,
+                        currentUserId:  validateRequestingUserId(args.requestingUserId, personAllowlist),
+                        clientUser:     client.user,
+                        question:       args.question,
+                        options:        args.options,
+                        targetUserId:   args.targetUserId,
+                        timeoutSeconds: args.timeoutSeconds,
+                    });
 
-                        // 8. Format and return result
-                        return formatQuestionResult(result, questionId, args.channelId, threadId);
-                    })),
+                    // 8. Format and return result
+                    return formatQuestionResult(result, questionId, args.channelId, threadId);
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
@@ -1032,60 +982,59 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     messageId: z.string().describe('Discord message ID to react to'),
                     emoji:     z.union([z.string(), z.array(z.string())]).describe('Emoji or array of emojis to react with (e.g., "👍" or ["👍", "❤️"])'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('addReaction', async (args): Promise<CallToolResult> => {
-                        // Resolve channel name to ID if needed
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
+                async (args): Promise<CallToolResult> => {
+                    // Resolve channel name to ID if needed
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
 
-                        // Fetch and validate channel
-                        const channelResult = await fetchAndValidateChannel(client, channelId, retryHelper);
-                        if(isErrorResult(channelResult)) {
-                            return channelResult.error;
+                    // Fetch and validate channel
+                    const channelResult = await fetchAndValidateChannel(client, channelId, retryHelper);
+                    if(isErrorResult(channelResult)) {
+                        return channelResult.error;
+                    }
+
+                    // Fetch the message
+                    const message = await retryHelper.withRetry(
+                        () => channelResult.channel.messages.fetch(args.messageId)
+                    );
+
+                    // Normalize emoji to array
+                    const emojis = Array.isArray(args.emoji) ? args.emoji : [args.emoji];
+
+                    // Add reactions sequentially
+                    const addedEmojis: string[] = [];
+                    const failedEmojis: { emoji: string, error: string }[] = [];
+
+                    for(const emoji of emojis) {
+                        try {
+                        // eslint-disable-next-line no-await-in-loop -- preserve emoji attempt order and ordered success/failure results
+                            await retryHelper.withRetry(
+                                () => message.react(emoji)
+                            );
+                            addedEmojis.push(emoji);
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            failedEmojis.push({ emoji, error: errorMessage });
                         }
+                    }
 
-                        // Fetch the message
-                        const message = await retryHelper.withRetry(
-                            () => channelResult.channel.messages.fetch(args.messageId)
-                        );
+                    const result = {
+                        success:      failedEmojis.length === 0,
+                        addedEmojis,
+                        failedEmojis: failedEmojis.length > 0 ? failedEmojis : undefined,
+                        channelId:    args.channelId,
+                        messageId:    args.messageId,
+                    };
 
-                        // Normalize emoji to array
-                        const emojis = Array.isArray(args.emoji) ? args.emoji : [args.emoji];
+                    if(failedEmojis.length > 0) {
+                        logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis }, 'Discord tool returned partial error: Some reactions failed');
+                    }
 
-                        // Add reactions sequentially
-                        const addedEmojis: string[] = [];
-                        const failedEmojis: { emoji: string, error: string }[] = [];
-
-                        for(const emoji of emojis) {
-                            try {
-                            // eslint-disable-next-line no-await-in-loop -- preserve emoji attempt order and ordered success/failure results
-                                await retryHelper.withRetry(
-                                    () => message.react(emoji)
-                                );
-                                addedEmojis.push(emoji);
-                            } catch (error) {
-                                const errorMessage = error instanceof Error ? error.message : String(error);
-                                failedEmojis.push({ emoji, error: errorMessage });
-                            }
-                        }
-
-                        const result = {
-                            success:      failedEmojis.length === 0,
-                            addedEmojis,
-                            failedEmojis: failedEmojis.length > 0 ? failedEmojis : undefined,
-                            channelId:    args.channelId,
-                            messageId:    args.messageId,
-                        };
-
-                        if(failedEmojis.length > 0) {
-                            logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis }, 'Discord tool returned partial error: Some reactions failed');
-                        }
-
-                        return {
-                            // Stryker disable next-line llm, NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
-                            content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-                            ...(failedEmojis.length > 0 && { isError: true }),
-                        };
-                    })),
+                    return {
+                        // Stryker disable next-line llm, NumberLiteralValue: JSON indentation changes only presentation whitespace, not the result data.
+                        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+                        ...(failedEmojis.length > 0 && { isError: true }),
+                    };
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
 
@@ -1095,15 +1044,14 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 {
                     channelId: z.string().describe('Discord channel ID or name with # prefix (e.g., #general)'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('muteChannel', async (args): Promise<CallToolResult> => {
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
-                        await channelRegistry.muteChannel(channelId);
-                        logger.info({ tool: 'muteChannel', channelId, msg: 'Channel muted' });
-                        return {
-                            content: [{ type: 'text' as const, text: JSON.stringify({ success: true, channelId, muted: true }) }],
-                        };
-                    })),
+                async (args): Promise<CallToolResult> => {
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    await channelRegistry.muteChannel(channelId);
+                    logger.info({ tool: 'muteChannel', channelId, msg: 'Channel muted' });
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify({ success: true, channelId, muted: true }) }],
+                    };
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
 
@@ -1113,15 +1061,14 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 {
                     channelId: z.string().describe('Discord channel ID or name with # prefix (e.g., #general)'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('unmuteChannel', async (args): Promise<CallToolResult> => {
-                        const channelId = channelRegistry.resolveChannelId(args.channelId);
-                        await channelRegistry.unmuteChannel(channelId);
-                        logger.info({ tool: 'unmuteChannel', channelId, msg: 'Channel unmuted' });
-                        return {
-                            content: [{ type: 'text' as const, text: JSON.stringify({ success: true, channelId, muted: false }) }],
-                        };
-                    })),
+                async (args): Promise<CallToolResult> => {
+                    const channelId = channelRegistry.resolveChannelId(args.channelId);
+                    await channelRegistry.unmuteChannel(channelId);
+                    logger.info({ tool: 'unmuteChannel', channelId, msg: 'Channel unmuted' });
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify({ success: true, channelId, muted: false }) }],
+                    };
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
 
@@ -1131,27 +1078,26 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 {
                     includesMuted: z.boolean().optional().describe('Include muted channels in the list (default: false)'),
                 },
-                withHealthGuard(options.healthRegistry, 'discord', options.reconnectionLoop,
-                    withToolErrorHandling('listChannels', async (args): Promise<CallToolResult> => {
-                        // Get channels based on includesMuted parameter (default false)
-                        const includesMuted = args.includesMuted === true;
-                        const channels = includesMuted
-                            ? channelRegistry.getAllChannels()
-                            : await channelRegistry.getUnmutedChannels();
+                async (args): Promise<CallToolResult> => {
+                    // Get channels based on includesMuted parameter (default false)
+                    const includesMuted = args.includesMuted === true;
+                    const channels = includesMuted
+                        ? channelRegistry.getAllChannels()
+                        : await channelRegistry.getUnmutedChannels();
 
-                        // Format output
-                        const formatted = channels.map(ch => ({
-                            channelId:     ch.channelId,
-                            channelName:   ch.channelName,
-                            guildId:       ch.guildId,
-                            isMuted:       ch.isMuted,
-                            wellKnownType: ch.isWellKnown,
-                        }));
+                    // Format output
+                    const formatted = channels.map(ch => ({
+                        channelId:     ch.channelId,
+                        channelName:   ch.channelName,
+                        guildId:       ch.guildId,
+                        isMuted:       ch.isMuted,
+                        wellKnownType: ch.isWellKnown,
+                    }));
 
-                        return {
-                            content: [{ type: 'text' as const, text: JSON.stringify({ channels: formatted, count: formatted.length }) }],
-                        };
-                    })),
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify({ channels: formatted, count: formatted.length }) }],
+                    };
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } }
             ),
         ],

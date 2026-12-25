@@ -5,7 +5,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { SDKMessage, SDKPartialAssistantMessage, SDKToolProgressMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { EVERY_NON_DISCORD_ENVELOPE_KIND } from '../../../helpers/envelope-kinds';
 import * as frames from '../../../helpers/sdk-frames';
 import { mockLogger } from '../../../setup';
 import {
@@ -47,20 +46,8 @@ function deepFreeze<T>(value: T): T {
     return value;
 }
 
-/**
- * Defaults `origin` to a human origin exactly when the effective `kind` (an override's, or the
- * 'discord' default) is `'discord'` — mirroring how every real `discord` envelope is built — so
- * the existing `envelope()`-based assertions below keep testing the human/other split they always
- * meant to, now that the reducer reads `origin` instead of `kind`. An explicit `origin` override
- * (including `undefined`) always wins, since it is spread last.
- */
 function envelope(overrides: Partial<EnvelopeMeta> = {}): EnvelopeMeta {
-    const kind = overrides.kind ?? 'discord';
-    return deepFreeze({
-        id: 'env-1', kind, queuedAt: T1,
-        ...(kind === 'discord' ? { origin: { role: 'human' as const, platform: 'discord' as const } } : {}),
-        ...overrides,
-    });
+    return deepFreeze({ id: 'env-1', kind: 'discord', ...overrides });
 }
 
 function frozenEvent(event: LedgerEvent): LedgerEvent {
@@ -72,15 +59,11 @@ describe('initialLedger', () => {
         expect(initialLedger('conversation')).toEqual({
             role:          'conversation',
             turn:          null,
-            queued:        { human: 0, other: 0 },
             tasks:         [],
             finishedTasks: [],
             compaction:    'none',
-            context:       { used: 0, window: 0, percentage: 0 },
-            process:       { rssBytes: 0 },
-            perch:         {},
-            cost:          { cumulativeUsd: 0, lastTurnUsd: 0 },
-            latency:       { bySource: {} },
+            context:       { percentage: 0 },
+            cost:          { cumulativeUsd: 0 },
         });
     });
 
@@ -89,164 +72,32 @@ describe('initialLedger', () => {
     });
 });
 
-describe('reduceLedger: envelope_queued', () => {
-    it('increments queued.human for kind discord with a human origin', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', origin: { role: 'human', platform: 'discord' }, at: T1 }));
-
-        expect(ledger.queued).toEqual({ human: 1, other: 0 });
-    });
-
-    it.each(EVERY_NON_DISCORD_ENVELOPE_KIND)('increments queued.other for kind %s', (kind) => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind, at: T1 }));
-
-        expect(ledger.queued).toEqual({ human: 0, other: 1 });
-    });
-
-    it('does not increment queued.human for kind discord without a human origin', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', at: T1 }));
-
-        expect(ledger.queued).toEqual({ human: 0, other: 1 });
-    });
-
-    it('increments queued.human for a non-discord kind carrying a human origin', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'perch', origin: { role: 'human', platform: 'discord' }, at: T1 }));
-
-        expect(ledger.queued).toEqual({ human: 1, other: 0 });
-    });
-});
-
 describe('reduceLedger: turn_submitted', () => {
-    it('decrements queued.human for a discord envelope and opens the turn', () => {
-        const queued = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', origin: { role: 'human', platform: 'discord' }, at: T1 }));
+    it('opens the turn from the envelope, stamped with the event\'s own time', () => {
+        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({
+            type: 'turn_submitted', envelope: envelope({ id: 'env-42', channelId: createChannelId('chan-1') }), at: T2,
+        }));
 
-        const ledger = reduceLedger(queued, frozenEvent({ type: 'turn_submitted', envelope: envelope({ queuedAt: T1, channelId: createChannelId('chan-1') }), at: T2 }));
-
-        expect(ledger.queued).toEqual({ human: 0, other: 0 });
         expect(ledger.turn).toEqual({
-            id:           'env-1',
-            kind:         'discord',
-            startedAt:    T2,
-            queuedAt:     T1,
-            envelopeId:   'env-1',
-            channelId:    createChannelId('chan-1'),
-            origin:       { role: 'human', platform: 'discord' },
-            phase:        null,
-            interrupting: false,
+            id:         'env-42',
+            kind:       'discord',
+            startedAt:  T2,
+            envelopeId: 'env-42',
+            channelId:  createChannelId('chan-1'),
+            phase:      null,
         });
     });
-
-    it('consumes exactly one of two queued human envelopes when the first one starts', () => {
-        const onceQueued = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', origin: { role: 'human', platform: 'discord' }, at: T1 }));
-        const twiceQueued = reduceLedger(onceQueued, frozenEvent({ type: 'envelope_queued', kind: 'discord', origin: { role: 'human', platform: 'discord' }, at: T2 }));
-
-        const started = reduceLedger(twiceQueued, frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T3 }));
-
-        expect(started.queued).toEqual({ human: 1, other: 0 });
-    });
-
-    it('decrements queued.other, not queued.human, for a discord-kind envelope with no human origin', () => {
-        const queued = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', at: T1 }));
-
-        const ledger = reduceLedger(queued, frozenEvent({ type: 'turn_submitted', envelope: envelope({ origin: undefined }), at: T2 }));
-
-        expect(ledger.queued).toEqual({ human: 0, other: 0 });
-    });
-
-    it('consumes exactly one of two queued non-human envelopes when the first one starts', () => {
-        const onceQueued = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'notification', at: T1 }));
-        const twiceQueued = reduceLedger(onceQueued, frozenEvent({ type: 'envelope_queued', kind: 'notification', at: T2 }));
-
-        const started = reduceLedger(twiceQueued, frozenEvent({ type: 'turn_submitted', envelope: envelope({ kind: 'notification' }), at: T3 }));
-
-        expect(started.queued).toEqual({ human: 0, other: 1 });
-    });
-
-    it('stamps turn.id from the envelope id', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-42' }), at: T2 }));
-
-        expect(ledger.turn?.id).toBe('env-42');
-    });
-
-    it('floors queued.human at 0 when nothing was queued', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T2 }));
-
-        expect(ledger.queued.human).toBe(0);
-    });
-
-    it('floors queued.other at 0 for a non-discord kind when nothing was queued', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope({ kind: 'notification' }), at: T2 }));
-
-        expect(ledger.queued.other).toBe(0);
-    });
-
-    it('sets perch.slot/endsAt from the envelope for kind perch', () => {
-        const endsAt = new Date('2026-09-04T19:00:00Z');
-        const ledger = reduceLedger(initialLedger('perch'), frozenEvent({
-            type:     'turn_submitted', at:       T2,
-            envelope: envelope({ kind: 'perch', perch: { slot: 'evening', endsAt } }),
-        }));
-
-        expect(ledger.perch).toEqual({ slot: 'evening', endsAt });
-    });
-
-    it('leaves perch untouched for a non-perch kind', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T2 }));
-
-        expect(ledger.perch).toEqual({});
-    });
-
-    it('leaves perch untouched for a discord envelope that happens to carry perch metadata', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({
-            type:     'turn_submitted', at:       T2,
-            envelope: envelope({ kind: 'discord', perch: { slot: 'evening', endsAt: T3 } }),
-        }));
-
-        expect(ledger.perch).toEqual({});
-    });
-
-    it('does not throw and leaves perch unchanged for a perch envelope with no perch metadata', () => {
-        expect(() => {
-            const ledger = reduceLedger(initialLedger('perch'), frozenEvent({
-                type:     'turn_submitted', at:       T2,
-                envelope: envelope({ kind: 'perch', perch: undefined }),
-            }));
-            expect(ledger.perch).toEqual({});
-        }).not.toThrow();
-    });
 });
 
-describe('reduceLedger: sdk_frame assistant + latency', () => {
+describe('reduceLedger: sdk_frame assistant', () => {
     function submitted(): Ledger {
-        return reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope({ queuedAt: T1 }), at: T2 }));
+        return reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T2 }));
     }
 
-    it('sets firstTokenAt and latency.bySource[kind] on the first assistant frame', () => {
+    it('sets the phase from the first assistant frame, stamped with the event\'s own time', () => {
         const ledger = reduceLedger(submitted(), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: T3 }));
 
-        expect(ledger.turn?.firstTokenAt).toEqual(T3);
-        expect(ledger.latency.bySource.discord).toBe(T3.getTime() - T1.getTime());
         expect(ledger.turn?.phase).toEqual({ type: 'responding', startedAt: T3 });
-    });
-
-    it('records a new source latency without losing latency already measured for another source', () => {
-        const perchQueued = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope({ kind: 'perch' }), at: T1 }));
-        const perchResponded = reduceLedger(perchQueued, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('perch response'), at: T2 }));
-        const perchFinished = reduceLedger(perchResponded, frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess(), at: T3 }));
-        const discordQueued = reduceLedger(perchFinished, frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-2', kind: 'discord' }), at: T3 }));
-        const at = new Date('2026-09-04T12:00:03Z');
-
-        const ledger = reduceLedger(discordQueued, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('discord response'), at }));
-
-        expect(ledger.latency.bySource).toEqual({ perch: T2.getTime() - T1.getTime(), discord: at.getTime() - T1.getTime() });
-    });
-
-    it('leaves firstTokenAt unchanged on a second assistant frame', () => {
-        const afterFirst = reduceLedger(submitted(), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: T3 }));
-
-        const afterSecond = reduceLedger(afterFirst, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('more'), at: T4 }));
-
-        expect(afterSecond.turn?.firstTokenAt).toEqual(T3);
-        expect(afterSecond.latency.bySource.discord).toBe(T3.getTime() - T1.getTime());
     });
 
     it('returns the same reference for a second assistant tool_use frame naming the same tool (phase short-circuit)', () => {
@@ -258,22 +109,13 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
         expect(second).toBe(first);
     });
 
-    it('does not set a latency entry when the turn has no queuedAt (e.g. a notification turn)', () => {
-        const notification = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('unsolicited'), at: T1 }));
-
-        const ledger = reduceLedger(notification, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('more'), at: T2 }));
-
-        expect(ledger.latency.bySource).toEqual({});
-    });
-
     it('opens a notification turn with startedAt === at when an assistant frame arrives with no turn open', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('unsolicited'), at: T1 }));
 
-        expect(ledger.turn).toMatchObject({ kind: 'notification', interrupting: false, phase: { type: 'responding' } });
+        expect(ledger.turn).toMatchObject({ kind: 'notification', phase: { type: 'responding' } });
         // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
         expect(ledger.turn?.startedAt).toEqual(T1);
         expect(ledger.turn?.phase?.startedAt).toEqual(T1);
-        expect(ledger.latency.bySource).toEqual({});
     });
 
     it('opens an idle root assistant turn but ignores an idle child assistant frame', () => {
@@ -299,10 +141,8 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
         }));
 
         expect(child.turn).toMatchObject({ kind: 'discord', phase: { type: 'responding' } });
-        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
-        expect(child.turn?.firstTokenAt).toEqual(T3);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
         expect(child.turn?.phase?.startedAt).toEqual(T3);
-        expect(child.latency.bySource.discord).toBe(T3.getTime() - T1.getTime());
     });
 
     it('stamps a spontaneously-opened notification turn with a non-empty id', () => {
@@ -325,12 +165,10 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
 });
 
 describe('reduceLedger: spontaneous_turn_opened', () => {
-    it('opens a notification turn carrying the conductor-minted id, with no queuedAt or envelopeId', () => {
+    it('opens a notification turn carrying the conductor-minted id, with no envelopeId', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'spontaneous_turn_opened', turnId: 'notification-1000', at: T1 }));
 
-        expect(ledger.turn).toEqual({
-            id: 'notification-1000', kind: 'notification', startedAt: T1, phase: null, interrupting: false,
-        });
+        expect(ledger.turn).toEqual({ id: 'notification-1000', kind: 'notification', startedAt: T1, phase: null });
     });
 
     it('returns the ledger by reference when a turn is already open (the awaitingTurnEnd id-skew window)', () => {
@@ -452,24 +290,6 @@ describe('reduceLedger: turn_synopsis', () => {
         expect(progressed.turn?.synopsis).toBe('reading the diff');
     });
 
-    it('keeps the synopsis across a phase_changed event, which swaps only the phase', () => {
-        const withSynopsis = reduceLedger(openTurn(), synopsis('mulling it over'));
-
-        const changed = reduceLedger(withSynopsis, frozenEvent({ type: 'phase_changed', phase: { type: 'thinking', startedAt: T3 }, at: T3 }));
-
-        expect(changed.turn?.phase).toStrictEqual({ type: 'thinking', startedAt: T3 });
-        expect(changed.turn?.synopsis).toBe('mulling it over');
-    });
-
-    it('a phase_changed to null clears the phase but not the synopsis', () => {
-        const withSynopsis = reduceLedger(openTurn(), synopsis('mulling it over'));
-
-        const cleared = reduceLedger(withSynopsis, frozenEvent({ type: 'phase_changed', phase: null, at: T3 }));
-
-        expect(cleared.turn?.phase).toBeNull();
-        expect(cleared.turn?.synopsis).toBe('mulling it over');
-    });
-
     it('keeps the synopsis through an in-turn compaction (compaction_started then compaction_completed)', () => {
         const withSynopsis = reduceLedger(openTurn(), synopsis('mulling it over'));
 
@@ -548,11 +368,11 @@ describe('reduceLedger: sdk_frame result', () => {
         return reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
     }
 
-    it('closes the turn and sets lastTurnUsd from the cost delta on a success result', () => {
+    it('closes the turn and records the running cost on a success result', () => {
         const withCost = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
 
         expect(withCost.turn).toBeNull();
-        expect(withCost.cost).toEqual({ cumulativeUsd: 0.05, lastTurnUsd: 0.05 });
+        expect(withCost.cost).toEqual({ cumulativeUsd: 0.05 });
     });
 
     it('stamps lastTurnEndedAt with the result frame\'s own `at` when the turn closes', () => {
@@ -576,11 +396,8 @@ describe('reduceLedger: sdk_frame result', () => {
         expect(ledger.cost.cumulativeUsd).toBeCloseTo(0.02);
     });
 
-    it('closes an interrupting turn on a success result with terminal_reason aborted_streaming', () => {
-        const interrupting = reduceLedger(openTurn(), frozenEvent({ type: 'interrupt_requested', at: T2 }));
-        expect(interrupting.turn?.interrupting).toBe(true);
-
-        const ledger = reduceLedger(interrupting, frozenEvent({
+    it('closes an interrupted turn on a success result with terminal_reason aborted_streaming', () => {
+        const ledger = reduceLedger(openTurn(), frozenEvent({
             type:  'sdk_frame', at:    T3,
             frame: frames.resultSuccess({ terminal_reason: 'aborted_streaming', total_cost_usd: 0.03 }),
         }));
@@ -588,41 +405,26 @@ describe('reduceLedger: sdk_frame result', () => {
         expect(ledger.turn).toBeNull();
     });
 
-    it('computes the delta against the running cumulative total, not against zero', () => {
-        const afterFirstTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
-        const secondTurn = reduceLedger(afterFirstTurn, frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-2' }), at: T2 }));
-
-        const ledger = reduceLedger(secondTurn, frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.08 }), at: T3 }));
-
-        expect(ledger.cost).toEqual({ cumulativeUsd: 0.08, lastTurnUsd: 0.03 });
-    });
-
     // A resumed or otherwise restarted session can report a cumulative below the one already
-    // folded in, which would make the delta negative. The clamp is the whole reason the ledger
-    // does not report a negative turn cost, so it is asserted at the boundary it protects.
-    it('clamps lastTurnUsd at 0 when a result reports a cumulative below the running total', () => {
+    // folded in; the ledger holds what the session last said, not the maximum it ever said.
+    it('takes the reported cumulative even when it is below the running total', () => {
         const afterFirstTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
         const secondTurn = reduceLedger(afterFirstTurn, frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-2' }), at: T2 }));
 
         const ledger = reduceLedger(secondTurn, frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.02 }), at: T3 }));
 
-        expect(ledger.cost).toEqual({ cumulativeUsd: 0.02, lastTurnUsd: 0 });
+        expect(ledger.cost).toEqual({ cumulativeUsd: 0.02 });
     });
 
-    it('updates cumulativeUsd only, leaving lastTurnUsd untouched, when no turn is open (a bare result)', () => {
-        // A real turn first, so lastTurnUsd is non-zero and cumulativeUsd is non-zero before the
-        // bare result arrives — this is the only way to prove line 115 (the actual bare-result
-        // update) runs, rather than the ledger.turn === null && cumulativeUsd === cost.cumulativeUsd
-        // early-return at line 112-114 (which a cumulative-0-against-0 bare result would take
-        // instead, without ever exercising the update or lastTurnUsd's preservation).
+    it('updates cumulativeUsd when no turn is open (a bare result)', () => {
         const afterTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
         expect(afterTurn.turn).toBeNull();
-        expect(afterTurn.cost).toEqual({ cumulativeUsd: 0.05, lastTurnUsd: 0.05 });
+        expect(afterTurn.cost).toEqual({ cumulativeUsd: 0.05 });
 
         const ledger = reduceLedger(afterTurn, frozenEvent({ type: 'sdk_frame', frame: frames.bareResult({ total_cost_usd: 0.07 }), at: T3 }));
 
         expect(ledger.turn).toBeNull();
-        expect(ledger.cost).toEqual({ cumulativeUsd: 0.07, lastTurnUsd: 0.05 });
+        expect(ledger.cost).toEqual({ cumulativeUsd: 0.07 });
     });
 
     it('is a no-op (same reference) for a bare result whose cost matches the running cumulative', () => {
@@ -634,7 +436,7 @@ describe('reduceLedger: sdk_frame result', () => {
     });
 
     describe('cost_baseline (a shouldQuery:false acknowledgement\'s running total)', () => {
-        it('sets cumulativeUsd while a turn is open, without closing the turn or touching lastTurnUsd', () => {
+        it('sets cumulativeUsd while a turn is open, without closing the turn', () => {
             const afterTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
             const secondTurn = reduceLedger(afterTurn, frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-2' }), at: T2 }));
 
@@ -642,18 +444,7 @@ describe('reduceLedger: sdk_frame result', () => {
 
             expect(ledger.turn).toBe(secondTurn.turn);
             expect(ledger.lastTurnEndedAt).toEqual(T2);
-            expect(ledger.cost).toEqual({ cumulativeUsd: 0.3, lastTurnUsd: 0.05 });
-        });
-
-        it('makes the next turn\'s cost a delta against the baseline: a resumed session\'s restored total is not billed to its first turn', () => {
-            const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'session_opened', sessionId: 'sess-1', at: T1 }));
-            const turn = reduceLedger(opened, frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-            const baselined = reduceLedger(turn, frozenEvent({ type: 'cost_baseline', cumulativeUsd: 0.030103, at: T2 }));
-
-            const ledger = reduceLedger(baselined, frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.0320696 }), at: T3 }));
-
-            expect(ledger.cost.cumulativeUsd).toBeCloseTo(0.0320696, 10);
-            expect(ledger.cost.lastTurnUsd).toBeCloseTo(0.0019666, 10);
+            expect(ledger.cost).toEqual({ cumulativeUsd: 0.3 });
         });
 
         it('is a no-op (same reference) when a negative-zero baseline meets a zero running cumulative', () => {
@@ -672,7 +463,7 @@ describe('reduceLedger: sdk_frame result', () => {
     });
 
     describe('cost_update (a later acknowledgement\'s running total: live spend, e.g. a background subagent\'s)', () => {
-        it('sets cumulativeUsd while a turn is open, without closing the turn or touching lastTurnUsd', () => {
+        it('sets cumulativeUsd while a turn is open, without closing the turn', () => {
             const afterTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
             const secondTurn = reduceLedger(afterTurn, frozenEvent({ type: 'turn_submitted', envelope: envelope({ id: 'env-2' }), at: T2 }));
 
@@ -680,7 +471,7 @@ describe('reduceLedger: sdk_frame result', () => {
 
             expect(ledger.turn).toBe(secondTurn.turn);
             expect(ledger.lastTurnEndedAt).toEqual(T2);
-            expect(ledger.cost).toEqual({ cumulativeUsd: 0.3, lastTurnUsd: 0.05 });
+            expect(ledger.cost).toEqual({ cumulativeUsd: 0.3 });
         });
 
         it('is a no-op (same reference) when the total matches the running cumulative', () => {
@@ -725,33 +516,6 @@ describe('reduceLedger: sdk_frame result', () => {
     });
 });
 
-describe('reduceLedger: interrupt_requested', () => {
-    it('is a no-op (same reference) when no turn is open', () => {
-        const ledger = initialLedger('conversation');
-
-        const next = reduceLedger(ledger, frozenEvent({ type: 'interrupt_requested', at: T1 }));
-
-        expect(next).toBe(ledger);
-    });
-
-    it('is a no-op (same reference) when the open turn is already interrupting', () => {
-        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-        const interrupting = reduceLedger(opened, frozenEvent({ type: 'interrupt_requested', at: T2 }));
-
-        const again = reduceLedger(interrupting, frozenEvent({ type: 'interrupt_requested', at: T3 }));
-
-        expect(again).toBe(interrupting);
-    });
-
-    it('sets turn.interrupting when a turn is open', () => {
-        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-
-        const ledger = reduceLedger(opened, frozenEvent({ type: 'interrupt_requested', at: T2 }));
-
-        expect(ledger.turn?.interrupting).toBe(true);
-    });
-});
-
 /** Folds a `task_started` frame built from `overrides` into `ledger`. */
 function startTask(ledger: Ledger, overrides: Parameters<typeof frames.taskStarted>[0], at: Date): Ledger {
     return reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at, frame: frames.taskStarted(overrides) }));
@@ -785,7 +549,7 @@ describe('reduceLedger: tasks', () => {
     ] as const)('task_started maps task_type %s to kind %s', (taskType, kind) => {
         const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: taskType, description: 'do a thing' }, T1);
 
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType, kind, description: 'do a thing' }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', kind, description: 'do a thing' }]);
         // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
         expect(ledger.tasks[0]?.startedAt).toEqual(T1);
     });
@@ -796,9 +560,9 @@ describe('reduceLedger: tasks', () => {
         }, T1);
 
         expect(ledger.tasks).toEqual([{
-            id:          'task-1',
-            toolUseId:   'toolu-1',
-            taskType:    'local_agent',
+            id:        'task-1',
+            toolUseId: 'toolu-1',
+
             kind:        'subagent',
             description: 'do a thing',
             label:       'sonnet-high',
@@ -814,10 +578,10 @@ describe('reduceLedger: tasks', () => {
         expect(ledger.finishedTasks).toEqual([]);
     });
 
-    it('task_started with no task_type defaults taskType to \'unknown\' and kind to \'other\'', () => {
+    it('task_started with no task_type defaults kind to \'other\'', () => {
         const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: undefined, description: 'do a thing' }, T1);
 
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType: 'unknown', kind: 'other', description: 'do a thing' }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', kind: 'other', description: 'do a thing' }]);
         // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
         expect(ledger.tasks[0]?.startedAt).toEqual(T1);
     });
@@ -1409,8 +1173,8 @@ describe('reduceLedger: tasks', () => {
         }));
 
         expect(ledger.tasks).toMatchObject([
-            { id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'first listing', background: true, status: 'running' },
-            { id: 'task-2', taskType: 'local_bash', kind: 'shell', description: 'other task', background: true, status: 'running' },
+            { id: 'task-1', kind: 'subagent', description: 'first listing', background: true, status: 'running' },
+            { id: 'task-2', kind: 'shell', description: 'other task', background: true, status: 'running' },
         ]);
         expect(ledger.tasks).toHaveLength(2);
         expect(ledger.finishedTasks).toEqual([]);
@@ -1427,7 +1191,7 @@ describe('reduceLedger: tasks', () => {
             ]),
         }));
 
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'first listing', background: true }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', kind: 'subagent', description: 'first listing', background: true }]);
         expect(ledger.tasks).toHaveLength(1);
         expect(ledger.tasks[0]?.startedAt).toEqual(T1);
         expect(ledger.finishedTasks).toEqual([]);
@@ -1474,8 +1238,8 @@ describe('reduceLedger: tasks', () => {
         }));
 
         expect(ledger.tasks).toMatchObject([
-            { id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'still running', background: true, status: 'running' },
-            { id: 'task-2', taskType: 'local_bash', kind: 'shell', description: 'new task', background: true, status: 'running' },
+            { id: 'task-1', kind: 'subagent', description: 'still running', background: true, status: 'running' },
+            { id: 'task-2', kind: 'shell', description: 'new task', background: true, status: 'running' },
         ]);
         // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
         expect(ledger.tasks[0]?.startedAt).toEqual(T1);
@@ -1555,35 +1319,6 @@ describe('reduceLedger: tasks', () => {
         expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
         // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
         expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T3);
-    });
-
-    it('task_lost moves the task to finishedTasks as stopped', () => {
-        const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
-
-        const ledger = reduceLedger(started, frozenEvent({ type: 'task_lost', taskId: 'task-1', at: T2 }));
-
-        expect(ledger.tasks).toEqual([]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
-        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
-        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
-    });
-
-    it('task_lost stops only the task it names', () => {
-        const first = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
-        const both = startTask(first, { task_id: 'task-2' }, T1);
-
-        const ledger = reduceLedger(both, frozenEvent({ type: 'task_lost', taskId: 'task-2', at: T2 }));
-
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', status: 'running' }]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-2', status: 'stopped' }]);
-    });
-
-    it('task_lost on an unknown id is a no-op (same reference)', () => {
-        const ledger = initialLedger('conversation');
-
-        const next = reduceLedger(ledger, frozenEvent({ type: 'task_lost', taskId: 'unknown', at: T1 }));
-
-        expect(next).toBe(ledger);
     });
 
     it('a tool_result for a running foreground task finishes it as completed', () => {
@@ -2314,13 +2049,13 @@ describe('reduceLedger: task run ids', () => {
 describe('reduceLedger: compaction', () => {
     it('compaction_started with a turn open flips the compaction flag and leaves the turn untouched', () => {
         const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-        const thinking = reduceLedger(opened, frozenEvent({ type: 'phase_changed', phase: { type: 'thinking', startedAt: T1 }, at: T1 }));
+        const responding = reduceLedger(opened, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: T1 }));
 
-        const ledger = reduceLedger(thinking, frozenEvent({ type: 'compaction_started', trigger: 'auto', at: T2 }));
+        const ledger = reduceLedger(responding, frozenEvent({ type: 'compaction_started', trigger: 'auto', at: T2 }));
 
         expect(ledger.compaction).toBe('compacting');
-        expect(ledger.turn).toBe(thinking.turn);
-        expect(ledger.turn?.phase).toEqual({ type: 'thinking', startedAt: T1 });
+        expect(ledger.turn).toBe(responding.turn);
+        expect(ledger.turn?.phase).toEqual({ type: 'responding', startedAt: T1 });
     });
 
     it('compaction_started is a no-op (same reference) when already compacting with a turn open', () => {
@@ -2347,13 +2082,12 @@ describe('reduceLedger: compaction', () => {
         expect(next).toBe(compacting);
     });
 
-    it('compaction_completed sets compaction to none and stamps lastCompactionAt', () => {
+    it('compaction_completed sets compaction to none and changes nothing else', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'compaction_completed', at: T2 }));
 
-        expect(ledger.compaction).toBe('none');
-        expect(ledger.context.lastCompactionAt).toEqual(T2);
+        expect(ledger).toEqual({ ...compacting, compaction: 'none' });
     });
 
     it('compaction_completed is a no-op (same reference) when compaction is already none', () => {
@@ -2364,23 +2098,21 @@ describe('reduceLedger: compaction', () => {
         expect(next).toBe(ledger);
     });
 
-    it('an sdk_frame compact_boundary alone no longer ends a compaction or stamps lastCompactionAt', () => {
+    it('an sdk_frame compact_boundary alone does not end a compaction', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'sdk_frame', frame: frames.compactBoundary(), at: T2 }));
 
         expect(ledger).toBe(compacting);
         expect(ledger.compaction).toBe('compacting');
-        expect(ledger.context.lastCompactionAt).toBeUndefined();
     });
 
-    it('compaction_failed returns compaction to none without stamping lastCompactionAt', () => {
+    it('compaction_failed sets compaction to none and changes nothing else', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'compaction_failed', reason: 'timeout', at: T2 }));
 
-        expect(ledger.compaction).toBe('none');
-        expect(ledger.context.lastCompactionAt).toBeUndefined();
+        expect(ledger).toEqual({ ...compacting, compaction: 'none' });
     });
 
     it('compaction_failed is a no-op (same reference) when compaction is already none', () => {
@@ -2392,92 +2124,32 @@ describe('reduceLedger: compaction', () => {
     });
 });
 
-describe('reduceLedger: context, process, phase, session', () => {
-    it('context_usage_polled sets used/window/percentage', () => {
+describe('reduceLedger: context, session', () => {
+    it('context_usage_polled keeps the percentage', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({
             type:  'context_usage_polled', at:    T1,
             usage: { totalTokens: 1000, maxTokens: 200_000, percentage: 0.5 },
         }));
 
-        expect(ledger.context).toEqual({ used: 1000, window: 200_000, percentage: 0.5 });
+        expect(ledger.context).toEqual({ percentage: 0.5 });
     });
 
-    it('keeps the compaction timestamp when a later context usage reading changes', () => {
-        const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
-        const compacted = reduceLedger(compacting, frozenEvent({ type: 'compaction_completed', at: T2 }));
-
-        const ledger = reduceLedger(compacted, frozenEvent({
-            type:  'context_usage_polled', at:    T3,
-            usage: { totalTokens: 1000, maxTokens: 200_000, percentage: 0.5 },
-        }));
-
-        expect(ledger.context).toEqual({ used: 1000, window: 200_000, percentage: 0.5, lastCompactionAt: T2 });
-    });
-
-    it('context_usage_polled is a no-op (same reference) when the usage is unchanged', () => {
+    it('context_usage_polled is a no-op (same reference) when the percentage is unchanged', () => {
         const usage = { totalTokens: 1000, maxTokens: 200_000, percentage: 0.5 };
         const polled = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'context_usage_polled', at: T1, usage }));
 
-        const next = reduceLedger(polled, frozenEvent({ type: 'context_usage_polled', at: T2, usage: { ...usage } }));
+        const next = reduceLedger(polled, frozenEvent({ type: 'context_usage_polled', at: T2, usage: { ...usage, totalTokens: 1001 } }));
 
         expect(next).toBe(polled);
     });
 
-    it.each([
-        ['used', { totalTokens: 1001, maxTokens: 200_000, percentage: 0.5 }],
-        ['window', { totalTokens: 1000, maxTokens: 199_999, percentage: 0.5 }],
-        ['percentage', { totalTokens: 1000, maxTokens: 200_000, percentage: 0.6 }],
-    ] as const)('context_usage_polled updates when only %s changes', (_field, changedUsage) => {
+    it('context_usage_polled updates when only the percentage changes', () => {
         const usage = { totalTokens: 1000, maxTokens: 200_000, percentage: 0.5 };
         const polled = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'context_usage_polled', at: T1, usage }));
 
-        const next = reduceLedger(polled, frozenEvent({ type: 'context_usage_polled', at: T2, usage: changedUsage }));
+        const next = reduceLedger(polled, frozenEvent({ type: 'context_usage_polled', at: T2, usage: { ...usage, percentage: 0.6 } }));
 
-        expect(next).not.toBe(polled);
-        expect(next.context).toEqual({
-            used:       changedUsage.totalTokens,
-            window:     changedUsage.maxTokens,
-            percentage: changedUsage.percentage,
-        });
-    });
-
-    it('tick sets process.rssBytes', () => {
-        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'tick', rssBytes: 123_456, at: T1 }));
-
-        expect(ledger.process).toEqual({ rssBytes: 123_456 });
-    });
-
-    it('tick is a no-op (same reference) when rssBytes is unchanged', () => {
-        const ticked = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'tick', rssBytes: 42, at: T1 }));
-
-        const next = reduceLedger(ticked, frozenEvent({ type: 'tick', rssBytes: 42, at: T2 }));
-
-        expect(next).toBe(ticked);
-    });
-
-    it('phase_changed with no turn open is a no-op (same reference)', () => {
-        const ledger = initialLedger('conversation');
-
-        const next = reduceLedger(ledger, frozenEvent({ type: 'phase_changed', phase: { type: 'thinking', startedAt: T1 }, at: T1 }));
-
-        expect(next).toBe(ledger);
-    });
-
-    it('phase_changed to null clears a phase the open turn already carries', () => {
-        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-        const responding = reduceLedger(opened, frozenEvent({ type: 'phase_changed', phase: { type: 'responding', startedAt: T2 }, at: T2 }));
-
-        const cleared = reduceLedger(responding, frozenEvent({ type: 'phase_changed', phase: null, at: T3 }));
-
-        expect(cleared.turn?.phase).toBeNull();
-    });
-
-    it('phase_changed with a turn open sets turn.phase', () => {
-        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
-
-        const ledger = reduceLedger(opened, frozenEvent({ type: 'phase_changed', phase: { type: 'responding', startedAt: T2 }, at: T2 }));
-
-        expect(ledger.turn?.phase).toEqual({ type: 'responding', startedAt: T2 });
+        expect(next.context).toEqual({ percentage: 0.6 });
     });
 
     // A new session id means the old session's tasks can never report again; they are stopped
@@ -2610,16 +2282,18 @@ describe('reduceLedger: unrelated frames and structural sharing', () => {
         expect(next).toBe(opened);
     });
 
-    it('keeps unrelated sub-objects by reference after an unrelated event (tick does not touch tasks/cost/queued)', () => {
+    it('keeps unrelated sub-objects by reference after an unrelated event (a context reading does not touch tasks/cost)', () => {
         const started = reduceLedger(initialLedger('conversation'), frozenEvent({
             type: 'sdk_frame', at: T1, frame: frames.taskStarted({ task_id: 'task-1' }),
         }));
 
-        const ledger = reduceLedger(started, frozenEvent({ type: 'tick', rssBytes: 42, at: T2 }));
+        const ledger = reduceLedger(started, frozenEvent({
+            type: 'context_usage_polled', at: T2, usage: { totalTokens: 1, maxTokens: 2, percentage: 0.5 },
+        }));
 
+        expect(ledger).not.toBe(started);
         expect(ledger.tasks).toBe(started.tasks);
         expect(ledger.cost).toBe(started.cost);
-        expect(ledger.queued).toBe(started.queued);
     });
 });
 
@@ -2640,18 +2314,16 @@ function collectDates(value: unknown, acc: Date[] = []): Date[] {
 }
 
 describe('reduceLedger: clock-free', () => {
-    it('never reads Date.now()/new Date(): no Date anywhere in a fully-populated ledger (open turn, tasks, perch) equals SENTINEL', () => {
+    it('never reads Date.now()/new Date(): no Date anywhere in a fully-populated ledger (open turn, tasks) equals SENTINEL', () => {
         let ledger = initialLedger('perch');
         const events: LedgerEvent[] = [
             { type: 'session_opened', sessionId: 'sess-1', at: T1 },
-            { type: 'envelope_queued', kind: 'perch', at: T1 },
-            { type: 'turn_submitted', envelope: envelope({ kind: 'perch', queuedAt: T1, perch: { slot: 'evening', endsAt: T2 } }), at: T2 },
+            { type: 'turn_submitted', envelope: envelope({ kind: 'perch' }), at: T2 },
             { type: 'sdk_frame', frame: frames.assistantText('hi'), at: T3 },
             { type: 'sdk_frame', frame: frames.taskStarted({ task_id: 't1' }), at: T3 },
             { type: 'compaction_started', trigger: 'auto', at: T1 },
             { type: 'compaction_completed', at: T2 },
             { type: 'context_usage_polled', at: T1, usage: { totalTokens: 1, maxTokens: 2, percentage: 0.5 } },
-            { type: 'tick', rssBytes: 1, at: T1 },
         ];
 
         for(const event of events) {
@@ -2662,7 +2334,6 @@ describe('reduceLedger: clock-free', () => {
         // Date scan below would trivially pass by finding nothing.
         expect(ledger.turn).not.toBeNull();
         expect(ledger.tasks.length).toBeGreaterThan(0);
-        expect(ledger.perch.slot).toBeDefined();
 
         const dates = collectDates(ledger);
         expect(dates.length).toBeGreaterThan(0);
@@ -2672,7 +2343,7 @@ describe('reduceLedger: clock-free', () => {
     });
 
     it('never mutates a deep-frozen ledger or event', () => {
-        const ledger = deepFreeze(reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', at: T1 })));
+        const ledger = deepFreeze(reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'session_opened', sessionId: 'sess-1', at: T1 })));
 
         expect(() => reduceLedger(ledger, frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T2 }))).not.toThrow();
     });

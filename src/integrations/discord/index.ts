@@ -24,8 +24,7 @@ export {
 export {
     ChannelRegistryBackend,
     ChannelRegistryManager,
-    DMTracker,
-    resolveChannelId
+    DMTracker
 } from './channel-registry';
 
 // Inbox (no conflicts — safe for export *)
@@ -117,7 +116,7 @@ export {
 export { DiscordHistoryProvider } from './history-provider';
 
 // Discord capability facade
-export { DiscordCapabilityImpl } from './capability';
+export { DiscordCapabilityImpl, sendApprovalCard } from './capability';
 export type { DiscordCapability, TextSendResult } from './capability';
 
 // Direct (never queued) sends, checked on Discord when their result is ambiguous

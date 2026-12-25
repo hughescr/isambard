@@ -1,7 +1,7 @@
 /**
  * Daily cost ceiling (design doc Q3 / plan amendment B4): a day-bucketed spend accumulator,
  * independent of {@link import('./ledger').Ledger}'s `cost.cumulativeUsd`'s `session_opened`
- * reset (`ledger.ts:336-341`, which zeroes `cumulativeUsd` only), tracked per-store via a
+ * reset (`ledger.ts`'s `reduceSessionOpened`), tracked per-store via a
  * `cumulativeUsd` delta so a caller can subscribe it to any number of {@link
  * import('./ledger').LedgerStore}s (conversation and perch) and see their spend accumulate into
  * one shared local-calendar-day bucket. `isPaused()` flips true once the day's total crosses a
@@ -93,8 +93,7 @@ export function createCostCeiling(params: CreateCostCeilingParams): CostCeiling 
     let paused = false;
     // The last snapshot actually handed to `persistence.save`, so a ledger-changing notification
     // that leaves the bucket untouched (the overwhelming majority — createLedgerStore notifies on
-    // every phase transition, task frame, envelope_queued/turn_submitted and tick, not only on a
-    // cumulativeUsd change) never re-writes a byte-identical row (finding: unconditional persist()
+    // every phase transition, task frame and turn_submitted, not only on a cumulativeUsd change) never re-writes a byte-identical row (finding: unconditional persist()
     // amplifies every ledger event into a journal write).
     let lastPersisted: CostCeilingSnapshot | undefined;
 

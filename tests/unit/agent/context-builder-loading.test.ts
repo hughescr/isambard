@@ -5,7 +5,7 @@ import type { BskyRejectionBackend } from '../../../src/integrations/bsky/reject
 import type { CalDAVClient, CalendarRegistryBackend, CalendarEventsResult, CalendarServerEntry } from '../../../src/integrations/caldav';
 import type { ServiceHealthRegistry } from '../../../src/services';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import { createMemoryPath, type ListResult, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { createMemoryPath, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 
@@ -215,506 +215,98 @@ describe('createContextBuilder loading methods', () => {
         });
     });
 
-    describe('loadHotState', () => {
-        test('should return empty string when no state items exist', async () => {
-            backend.getStateItemsScored = mock(async () => []);
+    describe('loadHotState rendering', () => {
+        const now = new Date('2025-01-15T12:00:00.000Z');
+        const updatedAt = '2025-01-15T10:00:00.000Z';
+        const contents = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth'];
+        const overflow = "...and 2 more state memories (use 'list /state' with recursive true to see all)";
 
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState();
+        test.each([
+            { name: 'no state', content: [], options: {}, sections: [], counts: [0, 0, 0] },
+            {
+                name:     'ordered full items with a single separator',
+                content:  contents.slice(0, 2),
+                options:  { maxStateFullItems: 2 },
+                sections: ['/state/1.md:\nfirst', '/state/2.md:\nsecond'],
+                counts:   [2, 0, 0],
+            },
+            {
+                name:     'default full cap before preview',
+                content:  contents,
+                options:  {},
+                sections: [
+                    '/state/1.md:\nfirst', '/state/2.md:\nsecond', '/state/3.md:\nthird', '/state/4.md:\nfourth',
+                    '/state/5.md:\nfifth', '/state/6.md:\nsixth', '/state/7.md:\nseventh', '/state/8.md:\neighth', '- /state/9.md (2h ago): ninth',
+                ],
+                counts: [8, 1, 0],
+            },
+            {
+                name:     'both tiers full with overflow',
+                content:  contents.slice(0, 5),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 2 },
+                sections: ['/state/1.md:\nfirst', '- /state/2.md (2h ago): second', '- /state/3.md (2h ago): third', overflow],
+                counts:   [1, 2, 2],
+            },
+            {
+                name:     'overflow at the state read cap is not an exact count',
+                content:  Array.from({ length: 50 }, () => 'state'),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 0 },
+                sections: ['/state/1.md:\nstate', "...and more state memories (use 'list /state' with recursive true to see all)"],
+                counts:   [1, 0, 49],
+            },
+            {
+                name:     'overflow one row below the read cap can be counted',
+                content:  Array.from({ length: 49 }, () => 'state'),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 0 },
+                sections: ['/state/1.md:\nstate', "...and 48 more state memories (use 'list /state' with recursive true to see all)"],
+                counts:   [1, 0, 48],
+            },
+            {
+                name:     'no full items',
+                content:  contents.slice(0, 3),
+                options:  { maxStateFullItems: 0, maxStatePreviewItems: 1 },
+                sections: ['- /state/1.md (2h ago): first', overflow],
+                counts:   [0, 1, 2],
+            },
+            {
+                name:     'no preview tier and exact character cap',
+                content:  ['first'],
+                options:  { maxStatePreviewItems: 0, maxStateItemMaxChars: 5 },
+                sections: ['/state/1.md:\nfirst'],
+                counts:   [1, 0, 0],
+            },
+            {
+                name:     'full content beyond the character cap',
+                content:  ['first!'],
+                options:  { maxStateItemMaxChars: 5 },
+                sections: ["/state/1.md:\nfirst\n[truncated — use 'memory view /state/1.md' for full content]"],
+                counts:   [1, 0, 0],
+            },
+        ])('renders $name', async ({ content, options, sections, counts }) => {
+            const getStateItemsScored = mock(async (_options: { now: Date, maxItems: number }) => content.map((text, index) => ({
+                item: {
+                    path:           createMemoryPath(`/state/${index + 1}.md`),
+                    content:        text,
+                    contentPreview: 'Not the full content',
+                    contentType:    'text/markdown' as const,
+                    metadata:       {},
+                    version:        1,
+                    createdAt:      updatedAt,
+                    updatedAt,
+                },
+                score: 1 - index / 10,
+            })));
+            backend.getStateItemsScored = getStateItemsScored;
+            const contextBuilder = createContextBuilder({ backend, ...options });
 
-            expect(result).toBe('');
+            const result = await contextBuilder.loadHotState(now);
+
+            const expected = sections.join('\n');
+            const [fullTierCount, previewTierCount, overflowCount] = counts;
+            expect(result).toBe(expected);
+            expect(getStateItemsScored.mock.calls).toEqual([[{ now, maxItems: 50 }]]);
             expect(mockLogger.debug).toHaveBeenCalledWith({ msg: 'Loading hot state...' });
-            expect(mockLogger.debug).toHaveBeenCalledWith({ fullTierCount: 0, previewTierCount: 0, overflowCount: 0, stateLength: 0 }, 'Hot state loaded');
-        });
-
-        test('should format items with full content in full tier', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/task1.md'),
-                        content:     'Current task details',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toContain('/state/task1.md:\nCurrent task details');
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 1, previewTierCount: 0, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should use preview format for items that overflow full tier', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Create 9 items to exceed maxStateFullItems (default 8)
-            const items = Array.from({ length: 9 }, (_, i) => ({
-                item: {
-                    path:           createMemoryPath(`/state/task${i}.md`),
-                    content:        `Content ${i}`,
-                    contentPreview: `Preview ${i}`,
-                    contentType:    'text/markdown' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // First 8 should be full content format
-            expect(result).toContain('/state/task0.md:\nContent 0');
-            expect(result).toContain('/state/task7.md:\nContent 7');
-            // 9th should be preview format
-            expect(result).toContain('- /state/task8.md (2h ago): Content 8');
-        });
-
-        test('should show overflow indicator when items exceed both tiers', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 50 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     'x'.repeat(200),
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.01,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    2,
-                maxStatePreviewItems: 2,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toContain('...and 46 more state memories (use \'list /state\' with recursive true to see all)');
-        });
-
-        test('should respect maxStateFullItems count', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 3 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     'x'.repeat(500),
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 2,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 2 full content items + 1 preview
-            const fullTierItems = (result.match(/\/state\/task\d+\.md:\n/g) ?? []).length;
-            expect(fullTierItems).toBe(2);
-            expect(result).toContain('/state/task0.md:');
-            expect(result).toContain('- /state/task2.md (2h ago):');
-            expect(result.indexOf('/state/task0.md:')).toBeLessThan(result.indexOf('- /state/task2.md (2h ago):'));
-        });
-
-        test('should respect maxStatePreviewItems count', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 40 }, (_, i) => ({
-                item: {
-                    path:           createMemoryPath(`/state/task${i}.md`),
-                    content:        'x'.repeat(5000),
-                    contentPreview: `Preview ${i}`,
-                    contentType:    'text/markdown' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.01,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    0, // Force all to preview tier
-                maxStatePreviewItems: 5,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 5 preview items
-            const previewItems = (result.match(/- \/state\/task\d+\.md \(2h ago\):/g) ?? []).length;
-            expect(previewItems).toBe(5);
-            // And overflow indicator
-            expect(result).toContain('...and 35 more state memories');
-            expect(result).toContain('- /state/task4.md (2h ago):');
-            expect(result.indexOf('- /state/task4.md (2h ago):')).toBeLessThan(result.indexOf('...and 35 more state memories'));
-        });
-
-        test('should truncate items exceeding maxStateItemMaxChars', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const longContent = 'x'.repeat(3000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/long.md'),
-                        content:     longContent,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateItemMaxChars: 2000,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should be truncated to 2000 chars with truncation message
-            expect(result).toContain('x'.repeat(2000));
-            expect(result).toContain('[truncated — use \'memory view /state/long.md\' for full content]');
-            expect(result).not.toContain('x'.repeat(2001));
-        });
-
-        test('should not truncate items within maxStateItemMaxChars', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const content = 'x'.repeat(2000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/short.md'),
-                        content,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateItemMaxChars: 2000,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should NOT be truncated
-            expect(result).toBe(`/state/short.md:\n${content}`);
-            expect(result).not.toContain('[truncated');
-        });
-
-        test('should break early when both tiers are full', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 20 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     `Content ${i}`,
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.05,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    2,
-                maxStatePreviewItems: 3,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 2 full + 3 preview = 5 shown, 15 overflow
-            expect(result).toContain('/state/task0.md:\nContent 0');
-            expect(result).toContain('/state/task1.md:\nContent 1');
-            expect(result).toContain('- /state/task2.md (2h ago): Content 2');
-            expect(result).toContain('- /state/task3.md (2h ago): Content 3');
-            expect(result).toContain('- /state/task4.md (2h ago): Content 4');
-            expect(result).toContain('...and 15 more state memories');
-        });
-
-        test('should include all items when count exactly equals maxStateFullItems', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 8 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     `Content ${i}`,
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 8,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // All 8 should be in full tier, 0 preview, 0 overflow
-            const fullTierItems = (result.match(/\/state\/task\d+\.md:\n/g) ?? []).length;
-            expect(fullTierItems).toBe(8);
-            expect(result).not.toContain('- /state/task');
-            expect(result).not.toContain('...and');
-        });
-
-        test('should render full items when preview tier is disabled', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            backend.getStateItemsScored = mock(async () => [{
-                item: {
-                    path:        createMemoryPath('/state/only.md'),
-                    content:     'Full content',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1,
-            }]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    1,
-                maxStatePreviewItems: 0,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toBe('/state/only.md:\nFull content');
-        });
-
-        test('should order items by sigmoid score (highest first)', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/high-score.md'),
-                        content:     'High score item',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                {
-                    item: {
-                        path:        createMemoryPath('/state/low-score.md'),
-                        content:     'Low score item',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.25,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // High score should appear before low score
-            const highIndex = result.indexOf('High score item');
-            const lowIndex = result.indexOf('Low score item');
-            expect(highIndex).toBeLessThan(lowIndex);
-        });
-
-        test('should pass { now } options to getStateItemsScored', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => []);
-
-            const contextBuilder = createContextBuilder({ backend });
-            await contextBuilder.loadHotState(now);
-
-            expect(backend.getStateItemsScored).toHaveBeenCalledWith({ now });
-        });
-
-        test('should log debug with correct tier counts', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/full.md'),
-                        content:     'Short',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 1, previewTierCount: 0, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should track preview tier count correctly', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Item with very long content that will be truncated in full tier
-            const longContent = 'x'.repeat(15_000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/truncated.md'),
-                        content:     longContent,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                // 9 more items to push first one beyond full tier
-                ...Array.from({ length: 9 }, (_, i) => ({
-                    item: {
-                        path:        createMemoryPath(`/state/item${i}.md`),
-                        content:     'Content',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.9 - i * 0.05,
-                })),
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 8,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // First 8 in full tier, last 2 in preview tier
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 8, previewTierCount: 2, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should use newline separator between sections', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/item1.md'),
-                        content:     'Item 1',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                {
-                    item: {
-                        path:        createMemoryPath('/state/item2.md'),
-                        content:     'Item 2',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.9,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Items should be separated by \n (not \n\n or empty)
-            expect(result).toBe('/state/item1.md:\nItem 1\n/state/item2.md:\nItem 2');
-        });
-
-        test('should include item in user memories when it exactly fills the budget (boundary test for <=)', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Format: "- /users/u/p (2h ago): Content"
-            // "- /users/u/p (2h ago): Content" = 30 chars
-            // But Content is < 100 chars so no truncation.
-            // Actually, let me compute: "- /users/u/p (2h ago): c" = 24 chars
-            // Need budget = 24. 24/4 = 6 tokens.
-
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/u/p'),
-                    content:        'c',
-                    contentPreview: 'c',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxUserTokens: 6, // 24 chars = "- /users/u/p (2h ago): c".length
-            });
-            const result = await contextBuilder.loadUserMemories('u', now);
-
-            // Should include the item (exactly fits)
-            expect(result).toBe('- /users/u/p (2h ago): c');
-            expect(result).not.toContain('...and');
+            expect(mockLogger.debug).toHaveBeenCalledWith({ fullTierCount, previewTierCount, overflowCount, stateLength: expected.length }, 'Hot state loaded');
         });
     });
 
@@ -851,8 +443,7 @@ describe('createContextBuilder loading methods', () => {
             } as unknown as CalDAVClient;
 
             mockCalendarRegistry = {
-                getAllCalendars:       mock(async () => [fakeServer]),
-                listRegisteredUserIds: mock(async () => []),
+                getAllCalendars: mock(async () => [fakeServer]),
             } as unknown as CalendarRegistryBackend;
         });
 
@@ -931,24 +522,6 @@ describe('createContextBuilder loading methods', () => {
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
             expect(result).toEqual({ events: [fakeEvent], failed, unread });
-        });
-
-        test('does not affect #buildCalendarSection: the failed-note behavior still renders after the refactor', async () => {
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events:      [fakeEvent],
-                failed:      [{ uid: 'bad-recurring', reason: 'malformed RRULE' }],
-                unavailable: [],
-            }));
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-            const calendarService: CalendarService = { client: mockCalDAVClient, registry: mockCalendarRegistry };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            expect(result).toContain("couldn't be parsed");
         });
     });
 
@@ -1049,49 +622,6 @@ describe('createContextBuilder loading methods', () => {
             await contextBuilder.loadUserMemories('alice');
 
             expect(backend.list).toHaveBeenCalledWith('/users/alice');
-        });
-
-        test('should use preview format when content is undefined but contentPreview exists', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.list = mock(async (): Promise<ListResult<MemoryToolItemData>> => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/note'),
-                    content:        undefined as unknown as string, // No full content (tag index item)
-                    contentPreview: 'A brief note about the user',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadUserMemories('user123', now);
-
-            // Should use preview format since no full content
-            expect(result).toContain('[preview] A brief note about the user... (memory view /users/user123/note for full)');
-        });
-
-        test('should use no-content format when both content and contentPreview are undefined', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.list = mock(async (): Promise<ListResult<MemoryToolItemData>> => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/empty'),
-                    content:        undefined as unknown as string,
-                    contentPreview: undefined,
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadUserMemories('user123', now);
-
-            expect(result).toContain('[no content]');
         });
 
         test('should multiply maxUserTokens by CHARS_PER_TOKEN (4) for budget', async () => {
@@ -1624,758 +1154,6 @@ describe('createContextBuilder loading methods', () => {
         });
     });
 
-    describe('buildUserMessagePrefix', () => {
-        test('includes an unavailable-service-health summary in the composed prefix', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-            const healthRegistry = {
-                buildStatusSummary: mock(() => '- discord: offline'),
-            } as unknown as ServiceHealthRegistry;
-
-            const contextBuilder = createContextBuilder({ backend, healthRegistry });
-            const result = await contextBuilder.buildUserMessagePrefix('user-health');
-
-            expect(result).toContain('## Service Status');
-            expect(result).toContain('- discord: offline');
-            expect(result).toContain('\n\n## Service Status\n');
-        });
-
-        test('omits service status when every service is healthy', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-            const healthRegistry = { buildStatusSummary: mock(() => undefined) } as unknown as ServiceHealthRegistry;
-            const result = await createContextBuilder({ backend, healthRegistry }).buildUserMessagePrefix('user-health');
-            expect(result).not.toContain('## Service Status');
-            expect(result.trim().split('\n\n')).toHaveLength(1);
-        });
-
-        test('should include time header as first section', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            // Add at least one memory so we get non-empty result
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/test'),
-                    content:        'test',
-                    contentPreview: 'test',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            expect(result).toContain('## Current Time');
-            // Time header should be first
-            const lines = result.split('\n\n');
-            expect(lines[0]).toContain('## Current Time');
-        });
-
-        test('should include time header even when no other context available', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user-empty');
-
-            // Time header is always included even with no other context
-            expect(result).toContain('## Current Time');
-            expect(result).toMatch(/\n\n$/);
-            expect(result.trim().split('\n\n')).toHaveLength(1);
-            expect(backend.searchByTimeRange).toHaveBeenCalledWith(
-                expect.any(String), expect.any(String), 'events', { limit: 50 }
-            );
-        });
-
-        test('should not include [About this user] section when no user memories exist', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/task.md'),
-                        content:     'Ensures non-empty result',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user-no-memories');
-
-            // Should NOT contain [About this user] when no user memories
-            expect(result).not.toContain('[About this user]');
-            // But should still have other content
-            expect(result).toContain('[Current state]');
-        });
-
-        test('should not include [Current state] section when no hot state exists', async () => {
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/pref'),
-                    content:        'Ensures non-empty result',
-                    contentPreview: 'Ensures non-empty result',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should NOT contain [Current state] when no hot state
-            expect(result).not.toContain('[Current state]');
-            // But should still have user memories
-            expect(result).toContain('[About this user]');
-        });
-
-        test('should not include [Recent events] section when no events exist', async () => {
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/pref'),
-                    content:        'Ensures non-empty result',
-                    contentPreview: 'Ensures non-empty result',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should NOT contain [Recent events] when no events
-            expect(result).not.toContain('[Recent events]');
-            // But should still have user memories
-            expect(result).toContain('[About this user]');
-        });
-
-        test('should include hot state section when loadHotState returns content', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/task.md'),
-                        content:     'Current task',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            expect(result).toContain('[Current state]');
-            expect(result).toContain('Current task');
-        });
-
-        test('should include recent events section when events exist', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [
-                {
-                    path:        createMemoryPath('/events/event1.md'),
-                    content:     'Event content',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            expect(result).toContain('[Recent events]');
-            // Should have full content format with path, age, and content
-            expect(result).toContain('/events/event1.md');
-            expect(result).toContain('Event content');
-        });
-
-        test('should include user memories section with correct format', async () => {
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/pref'),
-                    content:        'Likes cats',
-                    contentPreview: 'Likes cats',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // User memories section should contain [About this user] with the memory content
-            expect(result).toContain('[About this user]');
-            expect(result).toContain('Likes cats');
-        });
-
-        test('should format events with full content and double-newline separator', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [
-                {
-                    path:        createMemoryPath('/events/e1.md'),
-                    content:     'First event',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   new Date().toISOString(),
-                    updatedAt:   new Date().toISOString(),
-                },
-                {
-                    path:        createMemoryPath('/events/e2.md'),
-                    content:     'Second event',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   new Date().toISOString(),
-                    updatedAt:   new Date().toISOString(),
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Events should have full content format with path and content
-            const eventsSection = /\[Recent events\]\n([\s\S]*?)(?:\n\n## |$)/.exec(result);
-            expect(eventsSection).toBeTruthy();
-            // Events separated by double newlines
-            expect(eventsSection![1]).toContain('/events/e1.md');
-            expect(eventsSection![1]).toContain('First event');
-            expect(eventsSection![1]).toContain('/events/e2.md');
-            expect(eventsSection![1]).toContain('Second event');
-            // Check double-newline separator exists between events
-            expect(eventsSection![1]).toMatch(/First event\n\n\/events\/e2\.md[\s\S]*Second event/);
-        });
-
-        test('should join all sections with double newlines and add trailing newlines', async () => {
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/pref'),
-                    content:        'User memory',
-                    contentPreview: 'User memory',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/task.md'),
-                        content:     'State content',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-            backend.searchByTimeRange = mock(async () => [
-                {
-                    path:        createMemoryPath('/events/e1.md'),
-                    content:     'Event',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   new Date().toISOString(),
-                    updatedAt:   new Date().toISOString(),
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should have double newline between sections
-            expect(result).toContain('[About this user]');
-            expect(result).toContain('[Current state]');
-            expect(result).toContain('[Recent events]');
-            expect(result.indexOf('[About this user]')).toBeLessThan(result.indexOf('[Current state]'));
-            expect(result.indexOf('[Current state]')).toBeLessThan(result.indexOf('[Recent events]'));
-            // Should end with \n\n
-            expect(result).toMatch(/\n\n$/);
-        });
-
-        test('should pass userTimezone to formatTimeHeader', async () => {
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/test'),
-                    content:        'test',
-                    contentPreview: 'test',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123', 'America/Los_Angeles');
-
-            // Should contain user timezone in the header
-            expect(result).toContain('America/Los_Angeles');
-        });
-
-        test('should include fallback warning when isFallback is true', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []); // No recent events
-            backend.listByLayer = mock(async () => ({
-                items: Array.from({ length: 11 }, (_, index) => ({
-                    path:           createMemoryPath(`/events/old-event-${index}`),
-                    content:        `Old fallback event ${index}`,
-                    contentPreview: `Old fallback event ${index}`,
-                    contentType:    'text/plain' as const,
-                    tags:           new Set<string>(),
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      new Date(Date.UTC(2024, 11, 1, index)).toISOString(),
-                    updatedAt:      new Date(Date.UTC(2024, 11, 1, index)).toISOString(),
-                })),
-            })); // Fallback to old events
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            const warningIndex = result.indexOf('⚠️ No activity in the last 14 days. Showing older events:');
-            const olderEventIndex = result.indexOf('- /events/old-event-0');
-            expect(warningIndex).toBeGreaterThanOrEqual(0);
-            expect(olderEventIndex).toBeGreaterThan(warningIndex);
-        });
-
-        test('should NOT include fallback warning when isFallback is false', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [{
-                path:        createMemoryPath('/events/recent-event'),
-                content:     'Recent event within 14 days',
-                contentType: 'text/plain' as const,
-                tags:        new Set<string>(),
-                metadata:    {},
-                version:     1,
-                createdAt:   '2025-01-14T10:00:00.000Z',
-                updatedAt:   '2025-01-14T10:00:00.000Z',
-            }]); // Recent events - not a fallback
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should NOT contain fallback warning
-            expect(result).not.toContain('⚠️ No activity in the last 14 days');
-            expect(result).toContain('Recent event within 14 days');
-        });
-
-        test('should call summarizer when provided and remaining events exist', async () => {
-            const mockSummarizer = mock(async () => [{
-                startTime: '2025-01-15T10:00:00.000Z',
-                endTime:   '2025-01-15T11:00:00.000Z',
-                count:     5,
-                summary:   'Batch summary from summarizer',
-            }]);
-
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return more events than maxEventFullItems (default 10)
-                Array.from({ length: 15 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                summarizeEventBatches: mockSummarizer,
-            });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should call summarizer for remaining events
-            expect(mockSummarizer).toHaveBeenCalled();
-            expect(result).toContain('Batch summary from summarizer');
-            // Should NOT use preview format when summarizer is provided
-            expect(result).not.toContain('- /events/event10');
-        });
-
-        test('should fall back to preview format when summarizer throws error', async () => {
-            const mockSummarizer = mock(async () => {
-                throw new Error('LLM failure');
-            });
-
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return more events than maxEventFullItems (default 10)
-                Array.from({ length: 15 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                summarizeEventBatches: mockSummarizer,
-            });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should call summarizer (which throws error)
-            expect(mockSummarizer).toHaveBeenCalled();
-            // Should log warning
-            expect(mockLogger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    msg: 'Event summarization failed, falling back to preview format',
-                })
-            );
-            // Should fall back to preview format for older events instead of crashing
-            expect(result).toContain('- /events/event0');
-            expect(result).toContain('- /events/event4');
-            // Should NOT contain batch summary (summarizer failed)
-            expect(result).not.toContain('Batch summary from summarizer');
-            // Should still contain newest 10 full-content events (event5-event14)
-            expect(result).toContain('Event 5 content');
-            expect(result).toContain('Event 14 content');
-        });
-
-        test('should NOT call summarizer when provided but no remaining events exist', async () => {
-            const mockSummarizer = mock(async () => [{
-                startTime: '2025-01-15T10:00:00.000Z',
-                endTime:   '2025-01-15T11:00:00.000Z',
-                count:     5,
-                summary:   'Batch summary from summarizer',
-            }]);
-
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return exactly maxEventFullItems (default 10) - no remaining
-                Array.from({ length: 10 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                summarizeEventBatches: mockSummarizer,
-            });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should NOT call summarizer when no remaining events
-            expect(mockSummarizer).not.toHaveBeenCalled();
-            expect(result).not.toContain('Batch summary from summarizer');
-        });
-
-        test('should use preview format when summarizer not provided and remaining events exist', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return more events than maxEventFullItems (default 10)
-                Array.from({ length: 15 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            // NO summarizer provided
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should show older events in preview format, newest in full
-            // Newest 10 should be full content (event5-event14)
-            expect(result).toContain('Event 5 content');
-            expect(result).toContain('Event 14 content');
-            // Oldest 5 should be in preview format (event0-event4)
-            expect(result).toContain('- /events/event0');
-            expect(result).toContain('- /events/event4');
-        });
-
-        test('should correctly split events into full and remaining items', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                Array.from({ length: 12 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend, maxEventFullItems: 5 });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Newest 5 should be full display (event7-event11, since array is ascending)
-            expect(result).toContain('/events/event7');
-            expect(result).toContain('Event 7 content');
-            expect(result).toContain('/events/event11');
-            expect(result).toContain('Event 11 content');
-
-            // Older events should be in preview format (event0-event6)
-            expect(result).toContain('- /events/event0');
-            expect(result).toContain('- /events/event6');
-
-            // Verify event11 (newest) is NOT in preview format (should be full display)
-            const event11Lines = result.split('\n').filter(line => line.includes('/events/event11'));
-            expect(event11Lines.some(line => line.startsWith('- '))).toBe(false);
-
-            // Verify the split is correct by checking full display format for event11
-            expect(result).toMatch(/\/events\/event11 \([^)]+\):\nEvent 11 content/);
-            // And preview format for event6 (older)
-            expect(result).toMatch(/^- \/events\/event6/m);
-        });
-
-        test('should handle exactly maxEventFullItems events without remaining items', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                Array.from({ length: 5 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i} content`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend, maxEventFullItems: 5 });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // All 5 should be full display
-            expect(result).toContain('Event 0 content');
-            expect(result).toContain('Event 4 content');
-
-            // Should NOT have any preview format items (no lines starting with "- /events/")
-            const previewLines = result.split('\n').filter(line => line.trim().startsWith('- /events/'));
-            expect(previewLines).toHaveLength(0);
-        });
-
-        test('should correctly slice events array at maxEventFullItems boundary', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return 11 events (maxEventFullItems=10, so 10 full + 1 remaining)
-                Array.from({ length: 11 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i}`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Newest 10 events should be full display (event1-event10)
-            expect(result).toContain('/events/event1 (');
-            expect(result).toContain('Event 1');
-            expect(result).toContain('/events/event10 (');
-            expect(result).toContain('Event 10');
-
-            // Event 0 (oldest) should be preview format only
-            expect(result).toContain('- /events/event0');
-            // Verify event 0 is NOT in full display format
-            expect(result).not.toMatch(/\/events\/event0 \([^)]+\):\nEvent 0/);
-        });
-
-        test('should handle empty remainingItems (no else-if branch execution)', async () => {
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () =>
-                // Return exactly 10 events (maxEventFullItems=10, no remaining)
-                Array.from({ length: 10 }, (_, i) => ({
-                    path:        createMemoryPath(`/events/event${i}`),
-                    content:     `Event ${i}`,
-                    contentType: 'text/plain' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   new Date(Date.UTC(2025, 0, 15, 10 + i)).toISOString(),
-                }))
-            );
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // All 10 events should be full display
-            expect(result).toContain('Event 0');
-            expect(result).toContain('Event 9');
-            // No preview format lines
-            expect(result).not.toMatch(/^- \/events\//m);
-        });
-
-        test('should truncate event content when it exceeds maxEventItemMaxChars', async () => {
-            const retainedPrefix = 'EVENT-FULL-PREFIX-7x3';
-            const longContent = `${retainedPrefix}${'A'.repeat(3000)}`; // Longer than default 2000
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [
-                {
-                    path:        createMemoryPath('/events/long-event'),
-                    content:     longContent,
-                    contentType: 'text/markdown' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-            ]);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // The full-event view must preserve the leading content as well as its retrieval marker.
-            // A reversed String#slice(max, 0) keeps the marker but drops this prefix.
-            expect(result).toContain(retainedPrefix);
-            expect(result).toContain('[truncated — use \'memory view /events/long-event\' for full content]');
-            // Content should be truncated to ~2000 chars (plus truncation message)
-            const eventSectionMatch = /\/events\/long-event[\s\S]*?\n\n/.exec(result);
-            const eventSection = eventSectionMatch?.[0] ?? '';
-            // Should be significantly shorter than 3000 chars
-            expect(eventSection.length).toBeLessThan(2200);
-        });
-
-        test('should respect custom maxEventItemMaxChars option', async () => {
-            const longContent = 'B'.repeat(1500);
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [
-                {
-                    path:        createMemoryPath('/events/custom-event'),
-                    content:     longContent,
-                    contentType: 'text/markdown' as const,
-                    tags:        new Set<string>(),
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-            ]);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend, maxEventItemMaxChars: 1000 });
-            const result = await contextBuilder.buildUserMessagePrefix('user123');
-
-            // Should be truncated at custom limit
-            expect(result).toContain('[truncated — use \'memory view /events/custom-event\' for full content]');
-        });
-
-        test('keeps event content at the exact character limit in user and perch contexts', async () => {
-            const content = 'E'.repeat(100);
-            backend.list = mock(async () => ({ items: [] }));
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => [{
-                path:        createMemoryPath('/events/exact-limit'),
-                content,
-                contentType: 'text/plain' as const,
-                tags:        new Set<string>(),
-                metadata:    {},
-                createdAt:   '2025-01-15T10:00:00.000Z',
-                updatedAt:   '2025-01-15T10:00:00.000Z',
-            }]);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-            const builder = createContextBuilder({ backend, maxEventItemMaxChars: 100 });
-            const user = await builder.buildUserMessagePrefix('user123');
-            const perch = await builder.buildPerchContext();
-            expect(user).toContain('/events/exact-limit (');
-            expect(user).toContain(`:\n${content}`);
-            expect(perch).toContain(`:\n${content}`);
-            expect(user).not.toContain('[truncated');
-            expect(perch).not.toContain('[truncated');
-        });
-    });
-
     describe('buildPerchContext', () => {
         test('orders every populated documented section after its predecessor', async () => {
             const now = new Date('2026-03-18T10:00:00.000Z');
@@ -2394,8 +1172,7 @@ describe('createContextBuilder loading methods', () => {
 
             const calendarService = {
                 registry: {
-                    listRegisteredUserIds: mock(async () => ['order-user']),
-                    getAllCalendars:       mock(async () => [{ serverId: 'server', description: 'Order', serverUrl: 'https://calendar.example', username: 'user', password: 'pass', calendars: [{ calendarPath: '/order', label: 'Order' }] }]),
+                    listAllServers: mock(async () => [{ serverId: 'server', description: 'Order', serverUrl: 'https://calendar.example', username: 'user', password: 'pass', calendars: [{ calendarPath: '/order', label: 'Order' }] }]),
                 },
                 client: {
                     getContextEvents: mock(async () => ({ events: [{ uid: 'calendar-order', summary: 'Calendar order marker', time: { kind: 'timed', start: new Date('2026-03-18T11:00:00.000Z'), end: new Date('2026-03-18T12:00:00.000Z') }, calendarLabel: 'Order', status: 'confirmed' as const }], failed: [], unavailable: [] })),
@@ -2405,7 +1182,7 @@ describe('createContextBuilder loading methods', () => {
                 wildDuckClient: {
                     getMailboxCounts: mock(async () => ({ total: 1, unseen: 1 })),
                     listMessages:     mock(async () => [{ id: 1, from: { address: 'order@example.com' }, subject: 'Inbox order marker', date: '2026-03-18T09:00:00.000Z' }]),
-                    searchByKeyword:  mock(async (_folder: string, keyword: string) => (keyword === 'SendRejectedByAdmin' ? [2] : [])),
+                    searchByKeyword:  mock(async (_folder: string, keyword: string) => ({ uids: keyword === 'SendRejectedByAdmin' ? [2] : [], hasMore: false })),
                     getMessage:       mock(async () => ({ id: 2, subject: 'Rejected order marker', to: [{ address: 'recipient@example.com' }], metaData: { rejectedAt: '2026-03-18T09:30:00.000Z', reason: 'Order test' } })),
                 },
             };
@@ -2416,7 +1193,9 @@ describe('createContextBuilder loading methods', () => {
             const bskyRejectionBackend = { listRejections: mock(async () => [{ type: 'dm' as const, uuid: 'order-rejection', text: 'Rejected Bluesky order marker', recipientHandles: ['other.bsky.social'], convoId: 'order-convo', reason: 'Order test', rejectedAt: '2026-03-18T09:45:00.000Z' }]) } as unknown as BskyRejectionBackend;
 
             const result = await createContextBuilder({ backend, calendarService, emailService, bskyDMService, bskyRejectionBackend }).buildPerchContext(now);
-            const orderedHeadings = ['## Current Time', '## Recent Focus', '## Recent Events', '## Calendar', '## Inbox', '## Messages You Attempted to Send (Rejected by Admin)', '## Bluesky DMs', '## Rejected Bluesky Posts/DMs'];
+            expect(result).toStartWith('## Recent Focus\n');
+            expect(result).toEndWith('Text: Rejected Bluesky order marker');
+            const orderedHeadings = ['## Recent Focus', '## Recent Events', '## Calendar', '## Inbox', '## Messages You Attempted to Send (Rejected by Admin)', '## Bluesky DMs', '## Rejected Bluesky Posts/DMs'];
             for(let index = 1; index < orderedHeadings.length; index++) {
                 expect(result.indexOf(orderedHeadings[index])).toBeGreaterThan(result.indexOf(orderedHeadings[index - 1]));
             }
@@ -2433,20 +1212,35 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, healthRegistry });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).toContain('## Service Status');
-            expect(result).toContain('- email: offline');
-            expect(result).toContain('\n\n## Service Status\n');
+            expect(result).toBe('## Service Status\n⚠️ Some services are currently unavailable:\n- email: offline\nAll other services are operating normally.');
         });
 
-        test('should include time header', async () => {
+        test('omits the service status when every service is healthy', async () => {
+            backend.getStateItemsScored = mock(async () => []);
+            backend.searchByTimeRange = mock(async () => []);
+            backend.listByLayer = mock(async () => ({ items: [] }));
+            const buildStatusSummary = mock(() => undefined);
+            const healthRegistry = { buildStatusSummary } as unknown as ServiceHealthRegistry;
+
+            expect(await createContextBuilder({ backend, healthRegistry }).buildPerchContext()).toBe('');
+            expect(buildStatusSummary).toHaveBeenCalledTimes(1);
+        });
+
+        test('is empty when there is nothing to show, without a clock of its own', async () => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));
 
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildPerchContext();
+            expect(await createContextBuilder({ backend }).buildPerchContext()).toBe('');
+        });
 
-            expect(result).toContain('## Current Time');
+        test('fails when a memory read fails', async () => {
+            backend.getStateItemsScored = mock(async () => []);
+            backend.searchByTimeRange = mock(async () => {
+                throw new Error('database closed');
+            });
+
+            await expect(createContextBuilder({ backend }).buildPerchContext()).rejects.toThrow('database closed');
         });
 
         test('should include top 3 state memories under Recent Focus', async () => {
@@ -2689,17 +1483,6 @@ describe('createContextBuilder loading methods', () => {
             expect(result).toContain(exactContent);
         });
 
-        test('should end with trailing double newline', async () => {
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildPerchContext();
-
-            expect(result).toMatch(/\n\n$/);
-        });
-
         test('should call loadRecentEvents with limit of 5', async () => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
@@ -2745,15 +1528,15 @@ describe('createContextBuilder loading methods', () => {
             expect(result).not.toContain('y'.repeat(3000));
         });
 
-        test('should NOT truncate event content within maxEventItemMaxChars', async () => {
+        test('keeps perch event content at the exact custom character limit', async () => {
             const now = new Date('2025-01-15T12:00:00.000Z');
-            const shortContent = 'Short event content that fits';
+            const content = 'E'.repeat(100);
 
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => [
                 {
-                    path:        createMemoryPath('/events/short-event.md'),
-                    content:     shortContent,
+                    path:        createMemoryPath('/events/exact-limit.md'),
+                    content,
                     contentType: 'text/markdown' as const,
                     metadata:    {},
                     version:     1,
@@ -2763,11 +1546,10 @@ describe('createContextBuilder loading methods', () => {
             ]);
             backend.listByLayer = mock(async () => ({ items: [] }));
 
-            const contextBuilder = createContextBuilder({ backend });
+            const contextBuilder = createContextBuilder({ backend, maxEventItemMaxChars: 100 });
             const result = await contextBuilder.buildPerchContext(now);
 
-            expect(result).not.toContain('[truncated');
-            expect(result).toContain(shortContent);
+            expect(result).toBe(`## Recent Events\n/events/exact-limit.md (2h ago):\n${content}`);
         });
 
         // -------------------------------------------------------------------
@@ -2791,7 +1573,7 @@ describe('createContextBuilder loading methods', () => {
                         { id: 1, from: { name: 'Alice', address: 'alice@example.com' }, subject: 'Hello', date: '2025-01-15T10:00:00.000Z' },
                         { id: 2, from: { address: 'bob@example.com' },                  subject: 'World', date: '2025-01-15T11:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2822,7 +1604,7 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 5, unseen: 3 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => [{ id: 1, from: { address: 'alice@example.com' }, subject: 'Hello', date: '2025-01-15T10:00:00.000Z' }]),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2841,7 +1623,7 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 5, unseen: 0 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => []),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2865,7 +1647,7 @@ describe('createContextBuilder loading methods', () => {
                     }),
                     getMessage:      mock(() => Promise.resolve(null)),
                     listMessages:    mock(async () => []),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2894,7 +1676,7 @@ describe('createContextBuilder loading methods', () => {
                     listMessages:     mock(async () => [
                         { id: 10, from: { address: 'x@x.com' }, subject: 'Only', date: '2025-01-15T09:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2918,7 +1700,7 @@ describe('createContextBuilder loading methods', () => {
                     listMessages:     mock(async () => [
                         { id: 42, from: { address: 'sender@example.com' }, subject: 'Test', date: '2025-01-15T09:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2950,12 +1732,7 @@ describe('createContextBuilder loading methods', () => {
                         },
                     })),
                     listMessages:    mock(async () => []),
-                    searchByKeyword: mock(async (_folder: string, keyword: string) => {
-                        if(keyword === 'SendRejectedByAdmin') {
-                            return [99];
-                        }
-                        return []; // No gave-up drafts — isolate subject to rejection line only
-                    }),
+                    searchByKeyword: mock(async () => ({ uids: [99], hasMore: true })),
                 },
             };
 
@@ -2981,18 +1758,17 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 0, unseen: 0 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => []),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
             const contextBuilder = createContextBuilder({ backend, emailService });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).not.toContain('Messages You Attempted to Send');
-            expect(result.trim().split('\n\n')).toHaveLength(1);
+            expect(result).toBe('');
         });
 
-        test('should skip drafts without rejectedAt in metaData', async () => {
+        test.each([false, true])('reports whether more drafts exist when none on the first page can be shown (%s)', async (hasMore) => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));
@@ -3010,7 +1786,7 @@ describe('createContextBuilder loading methods', () => {
                     })),
                     listMessages:    mock(async () => []),
                     searchByKeyword: mock(async (_folder: string, keyword: string) => {
-                        return keyword === 'SendRejectedByAdmin' ? [55] : [];
+                        return { uids: keyword === 'SendRejectedByAdmin' ? [55] : [], hasMore };
                     }),
                 },
             };
@@ -3018,7 +1794,11 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, emailService });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).not.toContain('Messages You Attempted to Send');
+            if(hasMore) {
+                expect(result).toContain('## Messages You Attempted to Send (Rejected by Admin)\nMore rejected drafts are available beyond the first 250 search results.');
+            } else {
+                expect(result).not.toContain('Messages You Attempted to Send');
+            }
         });
 
         test('should log warning and not crash when searchByKeyword throws', async () => {
@@ -3058,7 +1838,7 @@ describe('createContextBuilder loading methods', () => {
                     getMessage:       mock(() => Promise.reject(new Error('WildDuck getMessage failed'))),
                     listMessages:     mock(async () => []),
                     searchByKeyword:  mock(async (_folder: string, keyword: string) => {
-                        return keyword === 'SendRejectedByAdmin' ? [99] : [];
+                        return { uids: keyword === 'SendRejectedByAdmin' ? [99] : [], hasMore: false };
                     }),
                 },
             };

@@ -28,7 +28,7 @@ export type {
 
 export { systemClock } from './clock';
 
-export { type ActivityPhase, activityPhaseSchema, isActivityPhase, phaseFromFrame } from './activity-phase';
+export { type ActivityPhase, phaseFromFrame } from './activity-phase';
 
 export {
     type Ledger,
@@ -42,44 +42,35 @@ export {
     type LedgerTurn,
     type LedgerWorkflowAgent,
     type LedgerWorkflowPhase,
-    type QuotaSource,
     type QuotaWindow,
     type QuotaWindowObservation,
-    type QuotaWindows,
     initialLedger,
     reduceLedger,
-    createLedgerStore,
-    fileQuotaWindow,
-    hasQuotaWindow,
-    toQuotaWindow
+    createLedgerStore
 } from './ledger';
 
 export {
-    QUOTA_LINE_PREFIX,
     type ComposeAmbientLinesParams,
     type TimeHeaderProvider,
     composeAmbientLines,
     withAmbientLines
 } from './ambient-lines';
 
-export {
-    projectQuotaPolled,
-    unifiedAnthropicQuotaId,
-    type AnthropicQuotaSource,
-    type VendorScopeLabel,
-    type VendorQuotaKind,
-    type VendorSnapshot,
-    type VendorStatus,
-    type VendorObservation,
-    type VendorQuota,
-    type VendorBalance,
-    type VendorSpendLimit,
-    type VendorHistory,
-    type VendorHistoryBlock,
-    type VendorHistoryModel,
-    type VendorTokenMix,
-    type VendorReferencePrice,
-    type VendorReferencePrices
+export type {
+    VendorScopeLabel,
+    VendorQuotaKind,
+    VendorSnapshot,
+    VendorStatus,
+    VendorObservation,
+    VendorQuota,
+    VendorBalance,
+    VendorSpendLimit,
+    VendorHistory,
+    VendorHistoryBlock,
+    VendorHistoryModel,
+    VendorTokenMix,
+    VendorReferencePrice,
+    VendorReferencePrices
 } from './provider-snapshot';
 
 export {
@@ -110,8 +101,6 @@ export {
 
 export { createSynopsisGenerator, type SynopsisContext, type SynopsisGenerator } from './synopsis-generator';
 
-export { createInterruptFlag, type InterruptFlag } from './interrupt-flag';
-
 export {
     openSession,
     sdkFrameToAgentStreamEvent,
@@ -126,7 +115,6 @@ export {
     buildNotificationEnvelope,
     buildPeerEnvelope,
     buildCatchupEnvelope,
-    buildWrapUpEnvelope,
     buildContinuationEnvelope,
     buildBootEnvelope,
     buildCompactEnvelope,
@@ -137,8 +125,7 @@ export {
     type BuildPerchEnvelopeParams,
     type BuildNotificationEnvelopeParams,
     type BuildPeerEnvelopeParams,
-    type BuildCatchupEnvelopeParams,
-    type BuildWrapUpEnvelopeParams
+    type BuildCatchupEnvelopeParams
 } from './envelope';
 
 export { buildCatchupText, type CatchupSummary } from './catchup-text';
@@ -185,34 +172,20 @@ export {
 } from './compaction-guard';
 
 export {
-    createCompactionTelemetry,
-    type CompactionTelemetry,
-    type CompactionTelemetryRecord,
-    type CreateCompactionTelemetryParams
-} from './compaction-telemetry';
-
-export {
     createContextPolicy,
     type ContextPolicy,
     type CreateContextPolicyParams,
+    type EventsDelta,
     type EventsDeltaSource,
     type StateTopSetSource,
     type StateTopSetDelta,
+    type StateTopSetRead,
     type CalendarAgendaSource,
-    type CalendarDelta,
+    type CalendarAgenda,
     type HealthNote,
     DEFAULT_CALENDAR_POLL_INTERVAL_MS,
     DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
 } from './context-policy';
-
-export {
-    computeTunedThreshold,
-    createCompactionThresholdTuner,
-    DEFAULT_STEP_PERCENT,
-    INTERVAL_HISTORY_WINDOW,
-    type CompactionThresholdBand,
-    type CreateCompactionThresholdTunerParams
-} from './compaction-tuner';
 
 export {
     createConductor,
@@ -272,15 +245,6 @@ export {
     type NotifyParams,
     type CreateNotificationBridgeParams
 } from './notification-bridge';
-
-export {
-    agendaKey,
-    agendaFingerprint,
-    diffAgenda,
-    dayWindow,
-    toAgenda,
-    type AgendaEntry
-} from './calendar-delta';
 
 export {
     createQuotaNotes,

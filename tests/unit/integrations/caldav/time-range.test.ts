@@ -1,53 +1,9 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
-import { DateTime, Zone } from 'luxon';
+import { DateTime } from 'luxon';
 import { calendarSortKey, dayOrderMs, displayDay, resolveFloating, resolveToInstant } from '@/integrations/caldav/time-range';
 import { createLocalDate, createLocalDateTime, type CalendarTimeRange } from '@/integrations/caldav/types';
 
 const LA = 'America/Los_Angeles';
-
-const SPRING_FORWARD_MS = Date.parse('2026-03-08T10:00:00.000Z'); // 02:00 PST -> 03:00 PDT
-const FALL_BACK_MS = Date.parse('2026-11-01T09:00:00.000Z');      // 02:00 PDT -> 01:00 PST
-
-/**
- * tests/setup.ts mocks Intl.DateTimeFormat with fixed, DST-free offsets, so IANA zones have no DST
- * in unit tests. This hand-built Luxon zone carries 2026's US Pacific transitions instead.
- */
-class PacificDstZone extends Zone {
-    override get type(): string {
-        return 'test-pacific-dst';
-    }
-
-    override get name(): string {
-        return 'Test/Pacific';
-    }
-
-    override get isUniversal(): boolean {
-        return false;
-    }
-
-    override get isValid(): boolean {
-        return true;
-    }
-
-    override offsetName(): string {
-        return 'TPT';
-    }
-
-    override formatOffset(): string {
-        return '';
-    }
-
-    override offset(ts: number): number {
-        return ts >= SPRING_FORWARD_MS && ts < FALL_BACK_MS ? -420 : -480;
-    }
-
-    override equals(other: Zone): boolean {
-        return other === this;
-    }
-}
-
-// resolveFloating takes a zone name; Luxon also accepts a Zone instance wherever it takes one.
-const DST_ZONE = new PacificDstZone() as unknown as string;
 
 const allDay: CalendarTimeRange = { kind: 'all_day', start: createLocalDate('2026-03-01'), endExclusive: createLocalDate('2026-03-02') };
 const floating: CalendarTimeRange = { kind: 'floating', start: createLocalDateTime('2026-03-01T09:00:00'), end: createLocalDateTime('2026-03-01T10:30:00') };
@@ -60,13 +16,13 @@ describe('resolveFloating', () => {
     });
 
     test('resolveFloating resolves a repeated fall-back wall time to the earlier instant', () => {
-        expect(resolveFloating(createLocalDateTime('2026-11-01T01:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-11-01T08:30:00.000Z');
-        expect(resolveFloating(createLocalDateTime('2026-11-01T02:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-11-01T10:30:00.000Z');
+        expect(resolveFloating(createLocalDateTime('2026-11-01T01:30:00'), LA).toUTC().toISO()).toBe('2026-11-01T08:30:00.000Z');
+        expect(resolveFloating(createLocalDateTime('2026-11-01T02:30:00'), LA).toUTC().toISO()).toBe('2026-11-01T10:30:00.000Z');
     });
 
     test('resolveFloating shifts a spring-forward gap wall time forward by the gap', () => {
-        expect(resolveFloating(createLocalDateTime('2026-03-08T02:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-03-08T10:30:00.000Z');
-        expect(resolveFloating(createLocalDateTime('2026-03-08T01:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-03-08T09:30:00.000Z');
+        expect(resolveFloating(createLocalDateTime('2026-03-08T02:30:00'), LA).toUTC().toISO()).toBe('2026-03-08T10:30:00.000Z');
+        expect(resolveFloating(createLocalDateTime('2026-03-08T01:30:00'), LA).toUTC().toISO()).toBe('2026-03-08T09:30:00.000Z');
     });
 
     test('resolveFloating rejects an empty display zone name', () => {
@@ -87,8 +43,8 @@ describe('resolveFloating clock independence', () => {
         // Luxon's own guess for an ambiguous wall time starts from the zone's offset at the current date.
         jest.useFakeTimers();
         jest.setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
-        expect(DateTime.fromISO('2026-11-01T01:30:00', { zone: DST_ZONE }).toUTC().toISO()).toBe('2026-11-01T09:30:00.000Z');
-        expect(resolveFloating(createLocalDateTime('2026-11-01T01:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-11-01T08:30:00.000Z');
+        expect(DateTime.fromISO('2026-11-01T01:30:00', { zone: LA }).toUTC().toISO()).toBe('2026-11-01T09:30:00.000Z');
+        expect(resolveFloating(createLocalDateTime('2026-11-01T01:30:00'), LA).toUTC().toISO()).toBe('2026-11-01T08:30:00.000Z');
     });
 });
 

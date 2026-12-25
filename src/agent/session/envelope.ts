@@ -8,8 +8,8 @@
  *
  * Builders whose header carries a timestamp (`buildDiscordEnvelope`, `buildPerchEnvelope`,
  * `buildNotificationEnvelope`, `buildPeerEnvelope`, `buildCatchupEnvelope`) take `now`/`timezone` and stamp the
- * header via `formatEnvelopeStamp`. The remaining builders (`buildWrapUpEnvelope`,
- * `buildContinuationEnvelope`, `buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
+ * header via `formatEnvelopeStamp`. The remaining builders (`buildContinuationEnvelope`,
+ * `buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
  * brief-specified signature, but `Envelope.createdAt` is non-optional — so each of those also
  * takes a plain `now: Date` (a small, deliberate signature addition beyond the brief) purely to
  * populate `createdAt` without reaching for `new Date()` inside a "pure builder" module.
@@ -73,33 +73,6 @@ function renderStateChangedSection(stateChanged: { added: string[], removed: str
     return renderSection('State changed', lines.join('\n'));
 }
 
-/**
- * Renders the `[Calendar]` section body: on `isFirst`, just the full `agenda` text (no change
- * list, since there is no prior injection to diff against). Otherwise a `+/-/~` change list
- * (one already-formatted `HH:mm–HH:mm summary` line per entry, mirroring
- * `renderStateChangedSection`'s prefixing) followed by the full `agenda` text — the change list
- * is omitted (not a blank leading line) when all three lists are empty. `undefined` when
- * `calendarChanged` is `undefined` (or its rendered body would be empty).
- */
-function renderCalendarChangedSection(calendarChanged: BuildDiscordEnvelopeParams['calendarChanged']): string | undefined {
-    if(!calendarChanged) {
-        return undefined;
-    }
-    if(calendarChanged.isFirst) {
-        return renderSection('Calendar', calendarChanged.agenda);
-    }
-    const lines = [
-        ...calendarChanged.added.map(line => `+${line}`),
-        ...calendarChanged.removed.map(line => `-${line}`),
-        ...calendarChanged.changed.map(line => `~${line}`),
-    ];
-    // Each part is included only when non-empty, so a non-empty change list with an empty
-    // agenda (e.g. the day's only event was just cancelled) doesn't leave a dangling trailing
-    // newline, and an empty change list with a non-empty agenda doesn't gain a leading blank line.
-    const body = [lines.join('\n'), calendarChanged.agenda].filter(part => part.length > 0).join('\n');
-    return renderSection('Calendar', body);
-}
-
 /** `#channel-name (Guild)` for a guild channel, or `DM` for a direct message. */
 function formatDiscordChannelSegment(isDM: boolean, channelName: string, guildName: string | undefined): string {
     if(isDM) {
@@ -131,15 +104,8 @@ export interface BuildDiscordEnvelopeParams {
      * entirely when `undefined` or when all three lists are empty.
      */
     stateChanged?:     { added: string[], removed: string[], changed: string[] }
-    /**
-     * Calendar delta since the last mark (Q12): `agenda` is the full agenda text (already
-     * formatted, e.g. via `formatCalendarContext`, plus any note about events that could not be
-     * parsed or calendars that could not be read); `added`/`removed`/`changed` are already
-     * `HH:mm–HH:mm summary` lines this builder prefixes with `+`/`-`/`~`. Rendered as a
-     * `[Calendar]` section — on `isFirst` just the full agenda text, otherwise the `+/-/~`
-     * change list followed by the full agenda text; omitted entirely when `undefined`.
-     */
-    calendarChanged?:  { agenda: string, added: string[], removed: string[], changed: string[], isFirst: boolean }
+    /** The day's whole agenda, already formatted, when it is not the one shown last (Q12). It replaces that one. Rendered as the `[Calendar]` section. */
+    calendarAgenda?:   string
     channelList?:      string
     healthNote?:       string
     images?:           PlatformImage[]
@@ -165,7 +131,7 @@ export interface BuildDiscordEnvelopeParams {
 export function buildDiscordEnvelope(params: BuildDiscordEnvelopeParams): DiscordQueryEnvelope {
     const {
         messages, authorId, authorName, channelId, channelName, guildName, isDM,
-        now, timezone, timeHeader, newEvents, userMemoryBlock, stateChanged, calendarChanged, channelList, healthNote, images, continuationNote,
+        now, timezone, timeHeader, newEvents, userMemoryBlock, stateChanged, calendarAgenda, channelList, healthNote, images, continuationNote,
     } = params;
 
     const stamp = formatEnvelopeStamp(now, timezone);
@@ -186,7 +152,7 @@ export function buildDiscordEnvelope(params: BuildDiscordEnvelopeParams): Discor
         // guard here would only produce a mutation-equivalent branch with no observable effect.
         newEvents ? renderSection('Recent events', newEvents.join('\n')) : undefined,
         renderStateChangedSection(stateChanged),
-        renderCalendarChangedSection(calendarChanged),
+        renderSection('Calendar', calendarAgenda),
         renderSection('Channels', channelList),
         continuationNote,
         ...messages.map(message => message.content),
@@ -396,33 +362,6 @@ export function buildCatchupEnvelope(params: BuildCatchupEnvelopeParams): QueryE
         text,
         createdAt:    now,
         synopsisSeed: toSynopsisSeed(body),
-    };
-}
-
-/** Inputs to {@link buildWrapUpEnvelope}. */
-export interface BuildWrapUpEnvelopeParams {
-    minutesLeft: number
-    now:         Date
-}
-
-/**
- * Builds a wrap-up envelope: `[WRAP-UP · perch slot ends in N min]` plus a one-line
- * instruction.
- * @param params Wrap-up envelope inputs
- * @returns A `wrapup`-kind {@link QueryEnvelope}
- */
-export function buildWrapUpEnvelope(params: BuildWrapUpEnvelopeParams): QueryEnvelope {
-    const { minutesLeft, now } = params;
-    const header = `[WRAP-UP · perch slot ends in ${minutesLeft} min]`;
-    const instruction = 'Wrap up your current work now; the perch slot is ending.';
-
-    return {
-        id:           crypto.randomUUID(),
-        mode:         'query',
-        kind:         'wrapup',
-        text:         joinSections([header, instruction]),
-        createdAt:    now,
-        synopsisSeed: toSynopsisSeed(instruction),
     };
 }
 

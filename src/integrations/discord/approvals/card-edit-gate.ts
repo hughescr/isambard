@@ -14,7 +14,7 @@ export class ApprovalCardEditGate {
     private readonly held = new Map<string, Set<Promise<void>>>();
 
     /** Hold the card with this message id; call the returned function exactly once to release it. */
-    hold(messageId: string): () => void {
+    private hold(messageId: string): () => void {
         let release!: () => void;
         const edit = new Promise<void>((resolve) => {
             release = resolve;
@@ -47,7 +47,7 @@ export class ApprovalCardEditGate {
     }
 
     /** Settles once every current hold on the card is released; undefined when the card is not held. */
-    pendingEdit(messageId: string): Promise<unknown> | undefined {
+    private pendingEdit(messageId: string): Promise<unknown> | undefined {
         const holds = this.held.get(messageId);
         return holds === undefined ? undefined : Promise.all(holds);
     }

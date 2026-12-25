@@ -54,6 +54,18 @@ describe('scripts/deploy-running.sh', () => {
         expect(guard).toBeLessThan(onlyLine('send_byte 3'));
     });
 
+    test.each([
+        ['bun --no-env-file src/index.ts', true],
+        ['bun --no-env-file --hot src/index.ts', true],
+        ['bun --no-env-file src/index_ts', false],
+        ['bun --no-env-file --watch src/index.ts', false],
+    ])('finds Izzy by the command of this start script and of the one before it: %s', (command, found) => {
+        const [, pattern] = /^readonly app_command='(.+)'$/u.exec(CODE_LINES[onlyLine('readonly app_command=')])!;
+
+        // `pgrep -f -x` matches the whole command against an extended regular expression.
+        expect(new RegExp(`^(?:${pattern})$`, 'u').test(command)).toBe(found);
+    });
+
     test('never kills a process or closes a pane or session', () => {
         expect(CODE_LINES.filter(line => /\b(?:kill|pkill|killall|close-pane|kill-session|delete-session)\b/u.test(line))).toEqual([]);
     });

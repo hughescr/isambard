@@ -854,6 +854,30 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         }));
     });
 
+    test.each([
+        ['with a user name and password, for one user', null, 'https://alice:marker-secret@caldav.example.com/'],
+        ['with a user name and password, for everyone', 'shared', 'https://alice:marker-secret@caldav.example.com/'],
+        ['that is not a URL', null, 'https://alice:marker-secret'],
+        ['of another protocol', null, 'alice:marker-secret@caldav.example.com/'],
+    ])('refuses a server URL %s, and neither repeats, logs nor uses it', async (_name, group, serverUrl) => {
+        const logMethods = Object.values(mockLogger);
+        for(const method of logMethods) {
+            method.mockClear();
+        }
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, group, 'add-server', {
+            server_url: serverUrl, username: 'alice', password: 'typed-password', description: 'Work',
+        });
+
+        await expectHandlerToWaitForReply(() => handler.handle(asChatInput), editReply, {
+            content: 'The server URL must be an http or https address without a user name or password in it. Use the username and password options for those.',
+        });
+
+        expect(editReply).toHaveBeenCalledTimes(1);
+        // Nothing at any level, so the URL is in no log line.
+        expect(logMethods.flatMap(method => method.mock.calls)).toEqual([]);
+        expect(mockCaldav.discoverCalendars).not.toHaveBeenCalled();
+    });
+
     test('auto-adds single calendar without showing select menu', async () => {
         mockCaldav.discoverCalendars.mockResolvedValue([
             { path: '/cal/only', displayName: 'Only Calendar' },
@@ -1163,6 +1187,27 @@ describe('CalendarCommandHandler - /calendar list', () => {
         expect(replyArg.content).toBe('**iCloud** (aabbccdd-1111-2222-3333-444455556666):\n  - Home (/cal/home)\n  - Family (/cal/family)\n\n**Work** (bbbbccdd-1111-2222-3333-444455556666):\n  - Work Calendar (/cal/work)');
     });
 
+    test('sends a list that is longer than one message in private parts, split between lines', async () => {
+        const header = `**Work** (${TEST_SERVER_UUID}):`;
+        const label = 'x'.repeat(2000 - header.length - '\n  -  (/a)'.length);
+        mockRegistry.getUserRecord.mockResolvedValue({
+            userId:    USER_ID, createdAt: '', updatedAt: '', servers:   [{
+                serverId:    TEST_SERVER_UUID, description: 'Work', serverUrl:   'https://caldav.example.com', username:    'u', password:    'p',
+                calendars:   [{ calendarPath: '/a', label }, { calendarPath: '/b', label: 'Second' }],
+            }],
+        });
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'list');
+        const followUp = mock(async (_part: { content: string, flags: MessageFlags }) => {});
+        Object.assign(asChatInput, { followUp });
+
+        await handler.handle(asChatInput);
+
+        const firstPart = `${header}\n  - ${label} (/a)`;
+        expect(firstPart).toHaveLength(2000);
+        expect(editReply.mock.calls).toEqual([[{ content: firstPart }]]);
+        expect(followUp.mock.calls).toEqual([[{ content: '- Second (/b)', flags: MessageFlags.Ephemeral }]]);
+    });
+
     test('handles list error gracefully', async () => {
         mockRegistry.getUserRecord.mockRejectedValue(new Error('database timeout'));
 
@@ -1218,6 +1263,18 @@ describe('CalendarCommandHandler - /calendar remove-server', () => {
             expect(mockRegistry.removeServer).not.toHaveBeenCalled();
             expect(editReply).toHaveBeenCalledWith({ content: 'Missing required server ID.' });
         }));
+    });
+
+    test('does not report failed removal when the server removal reply is lost', async () => {
+        mockRegistry.getUserRecord.mockResolvedValue(testServerRecord);
+        mockRegistry.removeServer.mockResolvedValue(true);
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'remove-server', { server_id: TEST_SERVER_UUID });
+        const lost = new Error('reply lost');
+        editReply.mockRejectedValueOnce(lost);
+
+        await expect(handler.handle(asChatInput)).rejects.toBe(lost);
+        expect(mockRegistry.removeServer).toHaveBeenCalledTimes(1);
+        expect(editReply.mock.calls).toEqual([[{ content: `Removed server "iCloud" (${TEST_SERVER_UUID}).` }]]);
     });
 
     test('waits for remove-server outcome replies before resolving', async () => {
@@ -1482,6 +1539,18 @@ describe('CalendarCommandHandler - /calendar remove-calendar', () => {
             expect(mockRegistry.removeCalendar).not.toHaveBeenCalled();
             expect(editReply).toHaveBeenCalledWith({ content: 'Missing required calendar details.' });
         }));
+    });
+
+    test('does not report failed removal when the calendar removal reply is lost', async () => {
+        mockRegistry.getUserRecord.mockResolvedValue(testServerRecord);
+        mockRegistry.removeCalendar.mockResolvedValue(true);
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'remove-calendar', { server_id: TEST_SERVER_UUID, calendar_path: 'Home' });
+        const lost = new Error('reply lost');
+        editReply.mockRejectedValueOnce(lost);
+
+        await expect(handler.handle(asChatInput)).rejects.toBe(lost);
+        expect(mockRegistry.removeCalendar).toHaveBeenCalledTimes(1);
+        expect(editReply.mock.calls).toEqual([[{ content: 'Removed calendar "Home" (/calendars/home) from server "iCloud".' }]]);
     });
 
     test('waits for remove-calendar outcome replies before resolving', async () => {
@@ -2483,7 +2552,7 @@ describe('CalendarCommandHandler - /calendar shared remove-calendar', () => {
         await expectHandlerToWaitForReply(
             () => handler.handle(removed.asChatInput),
             removed.editReply,
-            { content: 'Removed shared calendar "Holidays" (/shared/holidays).' }
+            { content: 'Removed shared calendar "Holidays" (/shared/holidays) from server "Holidays".' }
         );
 
         mockRegistry.getSharedRecord.mockRejectedValue(new Error('read failed'));

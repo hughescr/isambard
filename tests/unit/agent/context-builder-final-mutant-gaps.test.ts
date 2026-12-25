@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
-import { createContextBuilder, formatMemoryPreview, type CalendarService } from '@/agent/context-builder';
+import { createContextBuilder, formatMemoryPreview } from '@/agent/context-builder';
 import type { BlueskyClient } from '@/integrations/bsky';
 import { MemoryToolBackend } from '@/storage/memory-tool/backend';
 import { createMemoryPath } from '@/storage/memory-tool/types';
@@ -103,7 +103,7 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath(`/users/u/${'p'.repeat(9980)}`);
         const memory = item(path, 'x');
-        const formatted = formatMemoryPreview(path, memory.content, undefined, memory.updatedAt, NOW);
+        const formatted = formatMemoryPreview(path, memory.content, memory.updatedAt, NOW);
         expect(formatted).toHaveLength(10_000);
         store.list = mock(async () => ({ items: [memory] }));
         expect(await createContextBuilder({ backend: store }).loadUserMemories('u', NOW)).toBe(formatted);
@@ -113,7 +113,7 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath(`/users/u/${'p'.repeat(9981)}`);
         const memory = item(path, 'x');
-        const formatted = formatMemoryPreview(path, memory.content, undefined, memory.updatedAt, NOW);
+        const formatted = formatMemoryPreview(path, memory.content, memory.updatedAt, NOW);
         expect(formatted).toHaveLength(10_001);
         store.list = mock(async () => ({ items: [memory] }));
         expect(await createContextBuilder({ backend: store }).loadUserMemories('u', NOW)).toContain('...and 1 more user memories');
@@ -137,76 +137,14 @@ describe('context builder final mutation boundaries', () => {
         expect(await createContextBuilder({ backend: store }).loadUserMemories('u')).toContain('(2h ago)');
     });
 
-    test('calendar formatting honors the requested timezone across a day boundary', async () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(NOW);
-        const store = backend();
-        store.list = mock(async () => ({ items: [] }));
-        store.getStateItemsScored = mock(async () => []);
-        store.searchByTimeRange = mock(async () => []);
-        store.listByLayer = mock(async () => ({ items: [] }));
-        const calendarService = {
-            registry: { getAllCalendars: mock(async () => [{}]) },
-            client:   { getContextEvents: mock(async () => ({ events: [{ uid: 'event', summary: 'Late event', time: { kind: 'timed', start: new Date('2026-03-19T06:30:00.000Z'), end: new Date('2026-03-19T07:00:00.000Z') }, calendarLabel: 'Main' }], failed: [], unavailable: [] })) },
-        } as unknown as CalendarService;
-        const result = await createContextBuilder({ backend: store, calendarService }).buildUserMessagePrefix('u', 'America/Los_Angeles');
-        expect(result).toContain('Today (Wed Mar 18)');
-    });
-
-    test('calendar day labels use the context clock captured before loading calendars', async () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(new Date('2026-03-18T23:59:00.000Z'));
-        const store = backend();
-        store.list = mock(async () => ({ items: [] }));
-        store.getStateItemsScored = mock(async () => []);
-        store.searchByTimeRange = mock(async () => []);
-        store.listByLayer = mock(async () => ({ items: [] }));
-        const calendarService = {
-            registry: { getAllCalendars: mock(async () => [{}]) },
-            client:   { getContextEvents: mock(async () => {
-                jest.setSystemTime(new Date('2026-03-19T00:00:00.000Z'));
-                return { events: [{ uid: 'event', summary: 'Late event', time: { kind: 'timed', start: new Date('2026-03-18T22:00:00.000Z'), end: new Date('2026-03-18T22:30:00.000Z') }, calendarLabel: 'Main' }], failed: [], unavailable: [] };
-            }) },
-        } as unknown as CalendarService;
-
-        const result = await createContextBuilder({ backend: store, calendarService }).buildUserMessagePrefix('u', 'UTC');
-
-        expect(result).toContain('Today (Wed Mar 18)');
-    });
-
-    test('older event previews measure age from the event to the context clock', async () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(NOW);
-        const store = backend();
-        store.list = mock(async () => ({ items: [] }));
-        store.getStateItemsScored = mock(async () => []);
-        store.searchByTimeRange = mock(async () => [
-            { ...item('/events/older.md', 'event'), updatedAt: '2026-03-18T10:00:00.000Z' },
-            item('/events/recent.md', 'recent'),
-        ]);
-        const result = await createContextBuilder({ backend: store, maxEventFullItems: 1 }).buildUserMessagePrefix('u');
-        expect(result).toContain('- /events/older.md (2h ago): event');
-    });
-
-    test('full event rendering measures age from the event to the context clock', async () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(NOW);
-        const store = backend();
-        store.list = mock(async () => ({ items: [] }));
-        store.getStateItemsScored = mock(async () => []);
-        store.searchByTimeRange = mock(async () => [{ ...item('/events/full.md', 'event'), updatedAt: '2026-03-18T10:00:00.000Z' }]);
-        const result = await createContextBuilder({ backend: store }).buildUserMessagePrefix('u');
-        expect(result).toContain('/events/full.md (2h ago):\nevent');
-    });
-
     test('user-memory budget includes an item that exactly fills it', async () => {
         const store = backend();
         const path = createMemoryPath('/users/u/exact');
         let content = '';
-        let formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+        let formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         for(let index = 0; formatted.length % 4 !== 0 && index < 4; index++) {
             content += 'x';
-            formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+            formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         }
         expect(formatted.length % 4).toBe(0);
         store.list = mock(async () => ({ items: [item(path, content)] }));
@@ -220,10 +158,10 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath('/users/u/over');
         let content = '';
-        let formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+        let formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         for(let index = 0; formatted.length % 4 !== 1 && index < 4; index++) {
             content += 'x';
-            formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+            formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         }
         expect(formatted.length % 4).toBe(1);
         store.list = mock(async () => ({ items: [item(path, content)] }));
@@ -239,12 +177,12 @@ describe('context builder final mutation boundaries', () => {
         const firstPath = createMemoryPath('/users/u/first');
         const secondPath = createMemoryPath('/users/u/second');
         const content = 'x';
-        const first = formatMemoryPreview(firstPath, content, undefined, NOW.toISOString(), NOW);
+        const first = formatMemoryPreview(firstPath, content, NOW.toISOString(), NOW);
         let secondContent = 'x';
-        let second = formatMemoryPreview(secondPath, secondContent, undefined, NOW.toISOString(), NOW);
+        let second = formatMemoryPreview(secondPath, secondContent, NOW.toISOString(), NOW);
         for(let index = 0; (first.length + second.length) % 4 !== 0 && index < 4; index++) {
             secondContent += 'x';
-            second = formatMemoryPreview(secondPath, secondContent, undefined, NOW.toISOString(), NOW);
+            second = formatMemoryPreview(secondPath, secondContent, NOW.toISOString(), NOW);
         }
         expect((first.length + second.length) % 4).toBe(0);
         store.list = mock(async () => ({ items: [item(firstPath, content), item(secondPath, secondContent)] }));

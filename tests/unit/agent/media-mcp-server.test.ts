@@ -1,49 +1,25 @@
 import { describe, test, expect, spyOn } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMediaMCPServer } from '../../../src/agent/media-mcp-server';
 import * as utils from '../../../src/utils';
 import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
+import { getTool, getToolHandler, serverVersion } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, unknown> }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Partial<Record<string, RegisteredTool>>, server: { _serverInfo: { version: string } } }
-
-function getRegisteredTool(server: ReturnType<typeof createMediaMCPServer>, toolName: string): RegisteredTool {
-    const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
-    if(!registeredTool) {
-        throw new Error(`Tool ${toolName} not found`);
-    }
-    return registeredTool;
-}
-
-function getToolHandler(server: ReturnType<typeof createMediaMCPServer>, toolName: string) {
-    return getRegisteredTool(server, toolName).handler;
-}
-
-test('missing registered tools are rejected by the lookup guard', () => {
-    expect(() => getRegisteredTool(createMediaMCPServer(), 'missing-tool')).toThrow('Tool missing-tool not found');
-});
 
 test('should create server with correct properties', () => {
     const server = createMediaMCPServer();
     expect(server.name).toBe('media');
     expect(server.type).toBe('sdk');
-    expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+    expect(serverVersion(server)).toBe('1.0.0');
 });
 
 test.each([
-    ['analyzeVideoFromUrl', 'Download and analyze a video from a URL. Extracts scene-based frames, metadata, and subtitles/transcription.'],
-    ['analyzeLocalVideo', 'Analyze a video file already saved to disk. Extracts scene-based frames, metadata, and subtitles/transcription.'],
+    ['analyzeVideoFromUrl', 'Download and analyze a video from a URL. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.'],
+    ['analyzeLocalVideo', 'Analyze a video file already saved to disk. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.'],
     ['getVideoFrames', 'Extract additional frames from a previously downloaded video. Use to focus on specific time ranges.'],
     ['generateSpectrogramFromAudio', 'Generate an audio spectrogram image from a video or audio file. Useful for identifying speech patterns and audio content.'],
 ])('tool %s should have correct description', (toolName, expectedDescription) => {
     const server         = createMediaMCPServer();
-    const registeredTool = getRegisteredTool(server, toolName);
+    const registeredTool = getTool(server, toolName);
     expect(registeredTool.description).toBe(expectedDescription);
 });
 
@@ -54,7 +30,7 @@ test.each([
     ['generateSpectrogramFromAudio', ['filePath']],
 ])('tool %s should have correct input schema fields', (toolName, expectedFields) => {
     const server         = createMediaMCPServer();
-    const registeredTool = getRegisteredTool(server, toolName);
+    const registeredTool = getTool(server, toolName);
     for(const field of expectedFields) {
         expect(registeredTool.inputSchema.shape[field]).toBeDefined();
     }
@@ -307,7 +283,7 @@ describe('getVideoFrames tool — path validation and frame count cap', () => {
 
     test('should reject frame count exceeding max via Zod schema', () => {
         const server         = createMediaMCPServer();
-        const registeredTool = getRegisteredTool(server, 'getVideoFrames');
+        const registeredTool = getTool(server, 'getVideoFrames');
         const countSchema    = registeredTool.inputSchema.shape.count as { safeParse: (v: unknown) => { success: boolean } };
         const parseResult    = countSchema.safeParse(21);
         expect(parseResult.success).toBe(false);
@@ -315,7 +291,7 @@ describe('getVideoFrames tool — path validation and frame count cap', () => {
 
     test('should accept frame count at the max', () => {
         const server         = createMediaMCPServer();
-        const registeredTool = getRegisteredTool(server, 'getVideoFrames');
+        const registeredTool = getTool(server, 'getVideoFrames');
         const countSchema    = registeredTool.inputSchema.shape.count as { safeParse: (v: unknown) => { success: boolean } };
         const parseResult    = countSchema.safeParse(20);
         expect(parseResult.success).toBe(true);

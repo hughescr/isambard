@@ -3,6 +3,7 @@ import { type Client, type ActivitiesOptions, ActivityType  } from 'discord.js';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import { PresenceManager, type PresenceManagerDeps  } from '@/integrations/discord/presence/manager';
 import type { PresenceView } from '@/integrations/discord/presence/presence-view';
+import type { IdlePhrase } from '@/integrations/discord/presence/status-generator-idle';
 import type { PresencePhase, PresenceConfig } from '@/integrations/discord/presence/types';
 
 // Typed mock shapes that expose both real interface and bun mock methods
@@ -32,6 +33,7 @@ const respondingView: PresenceView = { ...activeView, phase: { type: 'responding
 
 const thinkingActivity = { name: '💬 • 1 🪾 • Status for thinking', type: ActivityType.Custom };
 const respondingActivity = { name: '💬 • 1 🪾 • Status for responding', type: ActivityType.Custom };
+const dozingActivity = { name: '💤 • 1 🪾 • Dozing peacefully', type: ActivityType.Custom };
 
 describe('PresenceManager', () => {
     let mockClient: MockedClient;
@@ -59,6 +61,17 @@ describe('PresenceManager', () => {
         }
     }
 
+    /** Makes the idle generator hold every phrase, in call order, until the test releases it. */
+    function holdIdlePhrases(): ((text: string) => void)[] {
+        const releases: ((text: string) => void)[] = [];
+        mockIdleGenerator.generate = mock(() => new Promise<IdlePhrase>((resolve) => {
+            releases.push((text) => {
+                resolve({ text, type: ActivityType.Custom });
+            });
+        }));
+        return releases;
+    }
+
     beforeEach(() => {
         jest.useFakeTimers();
         jest.clearAllTimers();
@@ -80,7 +93,7 @@ describe('PresenceManager', () => {
 
         mockIdleGenerator = {
             generate: mock(async () => ({
-                name: '💤 Dozing peacefully',
+                text: 'Dozing peacefully',
                 type: ActivityType.Custom,
             })),
         };
@@ -166,10 +179,10 @@ describe('PresenceManager', () => {
             await manager.applyView(activeView);
             await manager.applyView(idleView);
 
-            expect(mockIdleGenerator.generate.mock.calls).toEqual([[{ prefix: '💤 • 1 🪾', compacting: false }]]);
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
             expect(mockClient.user.setActivity.mock.calls).toEqual([
                 [thinkingActivity],
-                [{ name: '💤 Dozing peacefully', type: ActivityType.Custom }],
+                [dozingActivity],
             ]);
         });
 
@@ -309,17 +322,16 @@ describe('PresenceManager', () => {
         });
 
         it('records the forced idle apply, so an identical active apply straight after is still deduped', async () => {
-            // The idle line happens to be word-for-word the text the next active view renders.
-            mockIdleGenerator.generate = mock(async () => thinkingActivity);
+            // The next active view happens to render word-for-word the idle line.
             const manager = createManager();
 
             await manager.applyView(idleView);
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
 
-            await manager.applyView(activeView);
+            await manager.applyView({ ...activeView, prefix: idleView.prefix, synopsis: 'Dozing peacefully' });
 
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
-            expect(mockLogger.debug).toHaveBeenCalledWith({ activity: thinkingActivity }, 'Presence unchanged, skipping update');
+            expect(mockLogger.debug).toHaveBeenCalledWith({ activity: dozingActivity }, 'Presence unchanged, skipping update');
         });
     });
 
@@ -430,7 +442,7 @@ describe('PresenceManager', () => {
 
             expect(mockActiveGenerator.generate).not.toHaveBeenCalled();
             expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: '💤 Dozing peacefully', type: ActivityType.Custom });
+            expect(mockClient.user.setActivity).toHaveBeenCalledWith(dozingActivity);
         });
 
         it('null→active: a first active view uses only the active generator', async () => {
@@ -444,7 +456,7 @@ describe('PresenceManager', () => {
             expect(jest.getTimerCount()).toBe(0);
         });
 
-        it('idle→idle: a second idle view refreshes once more on the same loop, without a second setInterval or any clearInterval', async () => {
+        it('idle→idle: a second identical idle view changes nothing, with no second setInterval or any clearInterval', async () => {
             const setIntervalSpy = spyOn(globalThis, 'setInterval');
             const clearIntervalSpy = spyOn(globalThis, 'clearInterval');
             const manager = createManager();
@@ -454,8 +466,8 @@ describe('PresenceManager', () => {
 
             expect(setIntervalSpy).toHaveBeenCalledTimes(1);
             expect(clearIntervalSpy).not.toHaveBeenCalled();
-            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(2);
-            expect(mockClient.user.setActivity).toHaveBeenCalledTimes(2);
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
+            expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
         });
 
         it('active→active: consecutive active views never touch the idle generator or timers', async () => {
@@ -524,7 +536,7 @@ describe('PresenceManager', () => {
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
             await drainTicks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(3);
-            expect(mockIdleGenerator.generate).toHaveBeenLastCalledWith({ prefix: '💤 • 1 🪾', compacting: false });
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[dozingActivity], [dozingActivity], [dozingActivity]]);
         });
     });
 
@@ -550,38 +562,80 @@ describe('PresenceManager', () => {
     });
 
     describe('applyView (P11)', () => {
-        it('idle view starts the idle refresh and passes { prefix, compacting } to idleStatusGenerator.generate', async () => {
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('session record changes while idle ask the model for nothing and repaint nothing', async () => {
+            const manager = createManager();
 
             await manager.applyView(idleView);
+            await manager.applyView({ ...idleView });
+            await manager.applyView({ ...idleView });
+            await manager.applyView({ ...idleView });
 
-            expect(mockIdleGenerator.generate).toHaveBeenCalledWith({ prefix: '💤 • 1 🪾', compacting: false });
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: '💤 Dozing peacefully', type: ActivityType.Custom });
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[dozingActivity]]);
         });
 
-        it('an idle-to-idle prefix change refreshes the status immediately, not just on the next periodic interval', async () => {
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('an idle-to-idle prefix change redraws the same phrase at once, without a model call', async () => {
+            const manager = createManager();
 
             await manager.applyView(idleView);
-            const callCountAfterFirst = mockIdleGenerator.generate.mock.calls.length;
+            await manager.applyView({ ...idleView, prefix: '💤 • 2 🪾', compacting: true });
 
-            const changedView: PresenceView = { ...idleView, prefix: '💤 • 2 🪾' };
-            await manager.applyView(changedView);
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
+            expect(mockClient.user.setActivity.mock.calls).toEqual([
+                [dozingActivity],
+                [{ name: '💤 • 2 🪾 • compacting • Dozing peacefully', type: ActivityType.Custom }],
+            ]);
+        });
 
-            expect(mockIdleGenerator.generate.mock.calls).toHaveLength(callCountAfterFirst + 1);
-            expect(mockIdleGenerator.generate).toHaveBeenLastCalledWith({ prefix: '💤 • 2 🪾', compacting: false });
+        it('a prefix change while the interval is writing a new phrase redraws the phrase already on screen', async () => {
+            const manager = createManager();
+            await manager.applyView(idleView);
+            const releases = holdIdlePhrases();
+            jest.advanceTimersByTime(config.idleRefreshIntervalMs);
+
+            void manager.applyView({ ...idleView, prefix: '💤' });
+            await drainTicks();
+            expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • Dozing peacefully', type: ActivityType.Custom });
+
+            releases[0]('Stirring a little');
+            await drainTicks();
+            expect(mockClient.user.setActivity.mock.calls.map(([activity]) => (activity as ActivitiesOptions).name)).toEqual([
+                '💤 • 1 🪾 • Dozing peacefully', '💤 • Dozing peacefully', '💤 • Stirring a little',
+            ]);
+        });
+
+        it('shows the prefix alone when the generator has no phrase, and keeps redrawing it', async () => {
+            mockIdleGenerator.generate = mock(async () => ({ type: ActivityType.Custom }));
+            const manager = createManager();
+
+            await manager.applyView(idleView);
+            await manager.applyView({ ...idleView, prefix: '💤' });
+
+            expect(mockClient.user.setActivity.mock.calls).toEqual([
+                [{ name: '💤 • 1 🪾', type: ActivityType.Custom }],
+                [{ name: '💤', type: ActivityType.Custom }],
+            ]);
+        });
+
+        it('takes the activity type of the idle line from the idle generator', async () => {
+            mockIdleGenerator.generate = mock(async () => ({ text: 'Dozing peacefully', type: ActivityType.Watching }));
+
+            await createManager().applyView(idleView);
+
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[{ ...dozingActivity, type: ActivityType.Watching }]]);
+        });
+
+        it('a rejected generation rejects applyView, and the next interval still writes a phrase', async () => {
+            mockIdleGenerator.generate = mock(async () => ({ text: 'Dozing peacefully', type: ActivityType.Custom }))
+                .mockRejectedValueOnce(new Error('generator broke'));
+            const manager = createManager();
+
+            await expect(manager.applyView(idleView)).rejects.toThrow('generator broke');
+            expect(mockClient.user.setActivity).not.toHaveBeenCalled();
+
+            jest.advanceTimersByTime(config.idleRefreshIntervalMs);
+            await drainTicks();
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[dozingActivity]]);
         });
 
         it('active view stops the idle refresh and applies renderPresenceText(view, digest)', async () => {
@@ -630,250 +684,138 @@ describe('PresenceManager', () => {
             });
         });
 
-        it('periodic idle refresh recomposes the prefix via recomposeIdlePrefix instead of re-rendering a stale cached one (Q3/B4: the ⏸ perch marker must clear at midnight even with no ledger event to trigger a fresh applyView)', async () => {
-            // A call counter (rather than reassigning a captured variable) drives the sequence: the
-            // ceiling is paused for the first recompose (the initial applyView), then clears for
-            // the second (the periodic timer's own refresh) — with no further test-side mutation
-            // in between, so nothing here races the async idle-generation path.
-            const prefixesByCall = ['💤 • ⏸ perch', '💤'];
-            let recomposeCallCount = 0;
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-                recomposeIdlePrefix:   () => {
-                    const prefix = prefixesByCall[recomposeCallCount] ?? prefixesByCall.at(-1)!;
-                    recomposeCallCount += 1;
-                    return { prefix, compacting: false };
-                },
-            });
+        it('the periodic idle refresh recomposes the prefix instead of drawing a stale one (Q3/B4: the ⏸ perch marker must clear at midnight even with no ledger event to trigger a fresh applyView)', async () => {
+            let paused = true;
+            const manager = createManager({ recomposeIdlePrefix: () => ({ prefix: paused ? '💤 • ⏸ perch' : '💤', compacting: false }) });
 
             await manager.applyView(idleView);
-            expect(mockIdleGenerator.generate).toHaveBeenLastCalledWith({ prefix: '💤 • ⏸ perch', compacting: false });
+            expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • ⏸ perch • Dozing peacefully', type: ActivityType.Custom });
 
             // The cost ceiling clears at local midnight from a wall-clock rollover, not a ledger
-            // event — nothing calls applyView() again, but the periodic idle refresh timer still
-            // fires and must recompose rather than reuse the stale cached prefix.
+            // event — nothing calls applyView() again, but the periodic timer still fires.
+            paused = false;
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await Promise.resolve();
-            await Promise.resolve();
+            await drainTicks();
 
-            expect(mockIdleGenerator.generate).toHaveBeenLastCalledWith({ prefix: '💤', compacting: false });
+            expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • Dozing peacefully', type: ActivityType.Custom });
         });
 
-        it('recomposeIdlePrefix also supplies the compacting marker the idle refresh renders with', async () => {
+        it('recomposeIdlePrefix also supplies the compacting marker the idle line is drawn with', async () => {
             const manager = createManager({ recomposeIdlePrefix: () => ({ prefix: '💤 • recomposed', compacting: true }) });
 
             await manager.applyView(idleView);
 
-            expect(mockIdleGenerator.generate.mock.calls).toEqual([[{ prefix: '💤 • recomposed', compacting: true }]]);
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: '💤 Dozing peacefully', type: ActivityType.Custom });
+            expect(mockClient.user.setActivity.mock.calls).toEqual([
+                [{ name: '💤 • recomposed • compacting • Dozing peacefully', type: ActivityType.Custom }],
+            ]);
         });
 
-        it('isolates recomposed state and stale-result checks from generator input mutation', async () => {
-            const recomposed = { prefix: '💤 • stable', compacting: false };
-            mockIdleGenerator.generate = mock(async (options) => {
-                if(options) {
-                    options.prefix = 'mutated by generator';
-                    options.compacting = true;
-                }
-                return { name: 'Stable idle status', type: ActivityType.Custom };
-            });
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-                recomposeIdlePrefix:   () => recomposed,
+        it('remembers each accepted phrase as the previous status, before drawing it', async () => {
+            const setPreviousStatus = mock((_text: string) => {
+                expect(mockClient.user.setActivity).not.toHaveBeenCalled();
             });
 
-            await manager.applyView(idleView);
+            await createManager({ setPreviousStatus }).applyView(idleView);
 
-            expect(recomposed).toEqual({ prefix: '💤 • stable', compacting: false });
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({
-                name: 'Stable idle status', type: ActivityType.Custom,
-            });
+            expect(setPreviousStatus.mock.calls).toEqual([['Dozing peacefully']]);
+            expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
         });
 
-        it('without recomposeIdlePrefix, periodic idle refresh keeps rendering the last composed prefix', async () => {
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('remembers nothing when the generator has no phrase', async () => {
+            mockIdleGenerator.generate = mock(async () => ({ type: ActivityType.Custom }));
+            const setPreviousStatus = mock((_text: string) => undefined);
 
+            await createManager({ setPreviousStatus }).applyView(idleView);
+
+            expect(setPreviousStatus).not.toHaveBeenCalled();
+        });
+
+        it('without recomposeIdlePrefix, the periodic idle refresh draws the last idle view', async () => {
+            const manager = createManager();
             await manager.applyView(idleView);
+            await manager.applyView({ ...idleView, prefix: '💤 • 3 🪾' });
+            mockClient.user.setActivity.mockClear();
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await Promise.resolve();
-            await Promise.resolve();
+            await drainTicks();
 
-            expect(mockIdleGenerator.generate).toHaveBeenLastCalledWith({ prefix: '💤 • 1 🪾', compacting: false });
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 3 🪾 • Dozing peacefully', type: ActivityType.Custom }]]);
         });
 
-        it('discards a stale idle result when the composed prefix changes during generation', async () => {
-            const idleGeneratePromises: { resolve: (value: ActivitiesOptions) => void }[] = [];
-            mockIdleGenerator.generate = mock(() => new Promise<ActivitiesOptions>((resolve) => {
-                idleGeneratePromises.push({ resolve });
-            }));
-
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
-
-            const staleView: PresenceView = { ...idleView, prefix: '💤 • 1 🪾' };
-            const freshView: PresenceView = { ...idleView, prefix: '💤 • 2 🪾' };
-
-            void manager.applyView(staleView);
-            await Promise.resolve();
-            expect(idleGeneratePromises).toHaveLength(1);
-
-            void manager.applyView(freshView);
-            await Promise.resolve();
-            expect(idleGeneratePromises).toHaveLength(2);
-
-            // Resolve the stale (first) generation — must be discarded, not applied.
-            idleGeneratePromises[0].resolve({ name: 'Stale idle status', type: ActivityType.Custom });
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(mockClient.user.setActivity).not.toHaveBeenCalledWith(
-                expect.objectContaining({ name: 'Stale idle status' })
-            );
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { prefixAtStart: '💤 • 1 🪾', currentPrefix: '💤 • 2 🪾' },
-                'Discarding stale idle status (composed prefix changed during generation)'
-            );
-
-            // Resolve the fresh (second) generation — must be applied.
-            idleGeneratePromises[1].resolve({ name: 'Fresh idle status', type: ActivityType.Custom });
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: 'Fresh idle status', type: ActivityType.Custom });
-        });
-
-        it('keeps the newer in-flight refresh registered when an older prefix generation settles', async () => {
-            const idleGeneratePromises: { resolve: (value: ActivitiesOptions) => void }[] = [];
-            mockIdleGenerator.generate = mock(() => new Promise<ActivitiesOptions>((resolve) => {
-                idleGeneratePromises.push({ resolve });
-            }));
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
-            const oldView: PresenceView = { ...idleView, prefix: 'old' };
-            const newView: PresenceView = { ...idleView, prefix: 'new' };
-
-            void manager.applyView(oldView);
-            await Promise.resolve();
-            void manager.applyView(newView);
-            await Promise.resolve();
-            expect(idleGeneratePromises).toHaveLength(2);
-
-            idleGeneratePromises[0].resolve({ name: 'old status', type: ActivityType.Custom });
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            void manager.applyView(newView);
-            await Promise.resolve();
-
-            expect(idleGeneratePromises).toHaveLength(2);
-            idleGeneratePromises[1].resolve({ name: 'new status', type: ActivityType.Custom });
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-        });
-
-        it('discards an idle status whose generation was still in flight when an active view arrived (interrupt-then-new-turn gap)', async () => {
-            const idleGeneratePromises: { resolve: (value: ActivitiesOptions) => void }[] = [];
-            mockIdleGenerator.generate = mock(() => new Promise<ActivitiesOptions>((resolve) => {
-                idleGeneratePromises.push({ resolve });
-            }));
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('a prefix change while the first phrase is being written starts no second model call, and the phrase lands under the new prefix', async () => {
+            const releases = holdIdlePhrases();
+            const manager = createManager();
 
             void manager.applyView(idleView);
-            await Promise.resolve();
-            expect(idleGeneratePromises).toHaveLength(1);
+            void manager.applyView({ ...idleView, prefix: '💤 • 2 🪾' });
+            await drainTicks();
+            expect(releases).toHaveLength(1);
+            expect(mockClient.user.setActivity).not.toHaveBeenCalled();
 
+            releases[0]('Settling in');
+            await drainTicks();
+
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 2 🪾 • Settling in', type: ActivityType.Custom }]]);
+        });
+
+        it('a new idle period asks for its own phrase and ignores the answer meant for the previous period', async () => {
+            const releases = holdIdlePhrases();
+            const manager = createManager();
+            void manager.applyView(idleView);
             await manager.applyView(activeView);
-            (mockClient.user.setActivity as ReturnType<typeof mock>).mockClear();
+            void manager.applyView(idleView);
+            expect(releases).toHaveLength(2);
+            mockClient.user.setActivity.mockClear();
 
-            idleGeneratePromises[0].resolve({ name: 'Stale idle line', type: ActivityType.Custom });
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+            releases[0]('Written for the last idle period');
+            await drainTicks();
+            expect(mockClient.user.setActivity).not.toHaveBeenCalled();
+            expect(mockLogger.debug).toHaveBeenCalledWith('Ignoring idle phrase, its idle period has ended');
+
+            releases[1]('Written for this one');
+            await drainTicks();
+            expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 1 🪾 • Written for this one', type: ActivityType.Custom }]]);
+        });
+
+        it.each([
+            { desc: 'an active view arrived', end: (manager: PresenceManager) => manager.applyView(activeView) },
+            { desc: 'the manager stopped', end: async (manager: PresenceManager) => manager.stop() },
+            { desc: 'the caller ended the idle period', end: async (manager: PresenceManager) => manager.endIdlePeriod() },
+        ])('neither draws nor remembers a phrase that arrives after $desc, and the loop is stopped', async ({ end }) => {
+            const releases = holdIdlePhrases();
+            const setPreviousStatus = mock((_text: string) => undefined);
+            const manager = createManager({ setPreviousStatus });
+            void manager.applyView(idleView);
+            await end(manager);
+            mockClient.user.setActivity.mockClear();
+            expect(jest.getTimerCount()).toBe(0);
+
+            releases[0]('Too late');
+            await drainTicks();
 
             expect(mockClient.user.setActivity).not.toHaveBeenCalled();
-            expect(mockLogger.debug).toHaveBeenCalledWith({ currentPhase: 'thinking' }, 'Discarding stale idle status (no longer idle)');
+            expect(setPreviousStatus).not.toHaveBeenCalled();
         });
 
-        it('two idle views arriving while the first idle generation is still in flight (both sessions going idle at boot) start exactly ONE refresh loop and ONE generation', async () => {
-            const idleGeneratePromises: { resolve: (value: ActivitiesOptions) => void }[] = [];
-            mockIdleGenerator.generate = mock(() => new Promise<ActivitiesOptions>((resolve) => {
-                idleGeneratePromises.push({ resolve });
-            }));
-
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('two idle views arriving while the first phrase is being written (both sessions going idle at boot) start exactly ONE refresh loop and ONE generation', async () => {
+            const releases = holdIdlePhrases();
+            const manager = createManager();
 
             void manager.applyView(idleView);
-            await Promise.resolve();
             void manager.applyView(idleView);
-            await Promise.resolve();
+            await drainTicks();
+            expect(releases).toHaveLength(1);
 
-            // Same prefix, generation still in flight: the second view joins it rather than
-            // spending a second Haiku call on an identical status.
-            expect(idleGeneratePromises).toHaveLength(1);
-
-            idleGeneratePromises[0].resolve({ name: 'Once', type: ActivityType.Custom });
-            // Drain the generate → retry wrapper → setActivity → in-flight cleanup chain.
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+            releases[0]('Once');
+            await drainTicks();
 
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
-            const startedLogs = (mockLogger.debug as ReturnType<typeof mock>).mock.calls.filter(call => call.at(-1) === 'Started idle status refresh');
+            const startedLogs = (mockLogger.debug as MockWithCalls).mock.calls.filter(call => call.at(-1) === 'Started idle status refresh');
             expect(startedLogs).toHaveLength(1);
 
             // Exactly one periodic loop: one tick later there is exactly one more generation.
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await Promise.resolve();
-            expect(idleGeneratePromises).toHaveLength(2);
+            expect(releases).toHaveLength(2);
         });
     });
     describe('applyView awaits the presence work it triggers (dropped-await guards)', () => {
@@ -883,24 +825,14 @@ describe('PresenceManager', () => {
         // used, and assert applyView is still unsettled. Nothing here waits on a real timer.
         async function drainMicrotasks(): Promise<void> {
             for(let i = 0; i < 30; i++) {
-                // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch), covering generate → in-flight coalescing → refreshIdleStatus → applyPresenceUpdate → retry wrapper
+                // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch), covering generate → refreshIdlePhrase → forcePresenceUpdate → retry wrapper
                 await Promise.resolve();
             }
         }
 
-        it('applyView(idle) stays pending until the idle status it started has been generated and applied (await on startIdleRefresh/refreshIdleStatus)', async () => {
-            let releaseIdle!: (value: ActivitiesOptions) => void;
-            mockIdleGenerator.generate = mock(() => new Promise<ActivitiesOptions>((resolve) => {
-                releaseIdle = resolve;
-            }));
-
-            const manager = new PresenceManager({
-                discordClient:         mockClient as unknown as Client,
-                activeStatusGenerator: mockActiveGenerator,
-                idleStatusGenerator:   mockIdleGenerator,
-                config,
-                logger:                mockLogger,
-            });
+        it('applyView(idle) stays pending until the phrase it asked for has been written and applied', async () => {
+            const releases = holdIdlePhrases();
+            const manager = createManager();
 
             let settled = false;
             const applied = manager.applyView(idleView).finally(() => {
@@ -910,11 +842,37 @@ describe('PresenceManager', () => {
             await drainMicrotasks();
             expect(settled).toBe(false);
 
-            releaseIdle({ name: 'Gated idle line', type: ActivityType.Custom });
+            releases[0]('Gated idle line');
             await applied;
 
             expect(settled).toBe(true);
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: 'Gated idle line', type: ActivityType.Custom });
+            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: '💤 • 1 🪾 • Gated idle line', type: ActivityType.Custom });
+        });
+
+        it('an idle redraw stays pending until its presence update has reached Discord', async () => {
+            const manager = createManager();
+            await manager.applyView(idleView);
+            let releaseRetry!: () => void;
+            mockWithDiscordRetry.mockImplementationOnce(async <T>(operation: () => Promise<T>, _options?: unknown): Promise<T> => {
+                await new Promise<void>((resolve) => {
+                    releaseRetry = resolve;
+                });
+                return operation();
+            });
+
+            let settled = false;
+            const applied = manager.applyView({ ...idleView, prefix: '💤' }).finally(() => {
+                settled = true;
+            });
+
+            await drainMicrotasks();
+            expect(settled).toBe(false);
+
+            releaseRetry();
+            await applied;
+
+            expect(settled).toBe(true);
+            expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • Dozing peacefully', type: ActivityType.Custom });
         });
 
         it('applyView(active) stays pending until its presence update has reached Discord (await on applyPresenceUpdate)', async () => {
@@ -976,14 +934,14 @@ describe('PresenceManager', () => {
 
             await drainMicrotasks();
             // The idle line has been generated by now; only the Discord write is still outstanding.
-            expect(mockIdleGenerator.generate).toHaveBeenCalledWith({ prefix: '💤 • 1 🪾', compacting: false });
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);
 
             releaseRetry();
             await applied;
 
             expect(settled).toBe(true);
-            expect(mockClient.user.setActivity).toHaveBeenCalledWith({ name: '💤 Dozing peacefully', type: ActivityType.Custom });
+            expect(mockClient.user.setActivity).toHaveBeenCalledWith(dozingActivity);
         });
     });
 });

@@ -38,7 +38,6 @@ const PERCH_CONFIG: PerchConfig = {
     timezone:              'America/Los_Angeles',
     intervalMinutes:       60,
     slotWindowMinutes:     20,
-    wrapUpLeadMinutes:     3,
     interruptGraceMinutes: 7,
 };
 
@@ -57,7 +56,6 @@ describe('perch slot rollover and a requested reopen', () => {
             queryFn,
             buildOptions: (resume?: string) => (resume === undefined ? {} : { resume }),
             clock,
-            readRss:      () => 4096,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
             retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
@@ -129,7 +127,6 @@ describe('perch slot rollover and a requested reopen', () => {
             queryFn,
             buildOptions: () => ({}),
             clock,
-            readRss:      () => 4096,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
             retryPolicy:  DEFAULT_RETRY_CONFIG.claude,

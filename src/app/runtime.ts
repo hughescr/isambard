@@ -7,10 +7,14 @@
  *
  * Policy, per role:
  *  - conversation — opened first, under {@link CONDUCTOR_OPEN_TIMEOUT_MS}. A rejected or timed-out
- *    open logs and calls the injected `exit(1)`: there is no fallback agent to degrade to, and
- *    exiting lets the deploy's process supervisor restart the process. Perch is not attempted.
+ *    open logs and calls the injected `exit(1)`: there is no fallback agent to degrade to. Nothing
+ *    restarts the process; that is done by hand. Perch is not attempted.
  *  - perch — opened next, under the same timeout. A failure logs and leaves perch disabled for the
  *    rest of the process, with no restart and no retry.
+ *
+ * A session that opened, went away later and could not be reopened takes the same path
+ * ({@link SessionSupervisor.sessionLost}, #282), and its owner is told in Discord. The application
+ * is running by then, so a lost conversation stops it in the normal way before the `exit(1)`.
  *
  * Every session open goes through `Conductor.open()`, whose `[BOOT]` handshake is what makes the
  * real SDK emit its `system/init` frame at all (see `src/agent/session/conductor.ts`). Lifecycle
@@ -19,6 +23,7 @@
  * @module app/runtime
  */
 import type { Logger } from '@hughescr/logger';
+import { stopThenExit } from './lifecycle';
 import type { StartupChain } from './startup-chain';
 import {
     computeRecovery,
@@ -31,6 +36,7 @@ import {
     type Conductor,
     type SessionJournal,
     type SessionOpenOutcome,
+    type SessionRole,
     type Shutdown,
     type TimerHandle
 } from '@/agent';
@@ -76,7 +82,11 @@ export interface CreateSessionSupervisorParams {
     joinProducers?: () => Promise<void>
     /** Stops live ingress; the shutdown's first step. */
     stopIngress:    () => void | Promise<void>
-    /** Terminates the process; called with `1` when the conversation open fails. */
+    /** Stops the whole application, as a signal does. */
+    stopApp:        () => Promise<void>
+    /** Starts to post `text` where the owner sees it. Must not throw; a failed post is its own to log. */
+    tellOwner:      (text: string) => void
+    /** Terminates the process; called with `1` when the conversation open fails, or its session is lost. */
     exit:           (code: number) => void
     clock:          Clock
     logger:         Pick<Logger, 'info' | 'warn' | 'error'>
@@ -90,12 +100,20 @@ export interface SessionSupervisor {
     readonly shutdown: Shutdown | undefined
     /** Runs boot-time crash recovery through `adapter` once the conversation session is open; a no-op otherwise. */
     runRecovery(adapter: BootRecoveryAdapter): Promise<void>
+    /**
+     * Applies the policy for a session that opened, went away and could not be reopened (#282).
+     * Conversation: stops ingress, tells the owner, stops the application within its time limit and
+     * exits with `1`. Perch: tells the owner; the conductor's `failed` lifecycle keeps perch off.
+     */
+    sessionLost(role: SessionRole): void
 }
 
 /**
  * Stop host ingress and start the shutdown budget before the conductors drain, but keep
  * outbound tools alive until their turns have finished. The shared flush, host and app
- * fallback join the same work. With no host, the fallback starts the budget itself.
+ * fallback join the same work. With no host, the fallback starts the budget itself. At the
+ * deadline it stops waiting but cancels nothing: work left behind may write to a closed store and
+ * lose that write, so the next start can repeat it.
  */
 export function createProducerJoin(stop: () => readonly Promise<unknown>[], deadlineMs: number, clock: Clock, logger: Pick<Logger, 'warn'>): {
     begin:  (work: Promise<unknown>) => void
@@ -167,7 +185,7 @@ export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSin
  * @returns A {@link SessionSupervisor}.
  */
 export function createSessionSupervisor(params: CreateSessionSupervisorParams): SessionSupervisor {
-    const { conversation, perch, openTimeoutMs = CONDUCTOR_OPEN_TIMEOUT_MS, turnWaitMs, deadlineMs, stopIngress, exit, clock, logger } = params;
+    const { conversation, perch, openTimeoutMs = CONDUCTOR_OPEN_TIMEOUT_MS, turnWaitMs, deadlineMs, stopIngress, stopApp, tellOwner, exit, clock, logger } = params;
 
     let openPromise: Promise<SessionOpenOutcome> | undefined;
     let shutdown: Shutdown | undefined;
@@ -232,7 +250,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
             try {
                 await runWithin(() => conversation.conductor.open(), openTimeoutMs, 'conductor.open() timed out', clock);
             } catch (err) {
-                logger.error({ error: errorText(err), msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+                logger.error({ error: errorText(err), msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
                 exit(1);
                 return { conversation: 'failed', perch: 'absent' };
             }
@@ -273,6 +291,21 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
             if(openedConversation) {
                 await adapter.recover(createBootRecoveryRuntime(openedConversation.journal, clock, logger, openedConversation.openingAt));
             }
+        },
+
+        sessionLost(role: SessionRole): void {
+            // The notice can arrive after the next start, so it gives the time and reads as past.
+            const ended = `Izzy's ${role} session ended at <t:${Math.floor(clock.now() / 1000)}:f> and could not be reopened`;
+            if(role === 'perch') {
+                logger.error({ msg: 'Perch session lost and could not be reopened — perch disabled for this process, no restart' });
+                tellOwner(`${ended}. Perch time is off until the next restart; everything else keeps running. The log has the error.`);
+                return;
+            }
+            logger.error({ msg: 'Conversation session lost and could not be reopened — shutting down; start Izzy again by hand' });
+            void stopIngress();
+            // Before the stop, which refuses new sends but finishes the ones already accepted.
+            tellOwner(`${ended}, so Izzy shut down. They answer nothing until someone starts them again by hand. The log has the error.`);
+            stopThenExit({ stop: stopApp, deadlineMs, clock, logger, exit, exitCode: 1, cause: { reason: 'conversation session lost' } });
         },
     };
 }

@@ -6,7 +6,7 @@ import {
 } from '@/agent';
 import type { StorageConfig, VectorIndexConfig } from '@/config';
 import { TransactionRollbackFailedError } from '@/errors';
-import { OutboxBackend } from '@/services';
+import { ApprovedOutboundActionBackend, OutboxBackend } from '@/services';
 import {
     openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob, ensureMemoryFts, ensureMemoryRevisionsFts,
     loadVecExtension, ensureVecTables, deleteMemoryVector, deleteMemoryVectors, createEmbeddingWorker, ggufFilename,
@@ -198,11 +198,13 @@ export async function createStorageLayer(options: CreateStorageLayerOptions): Pr
         // #57: integration checkpoints live in the operational-state store, not in memory.
         const operationalStateStore = new OperationalStateBackend(db);
 
+        const approvedActionBackend = new ApprovedOutboundActionBackend(db);
         const expiryJob = createExpiryJob({
             db,
             now:   () => Date.now(),
             hooks: {
-                deleteExpiredOutbox: nowSeconds => outboxBackend.deleteExpired(nowSeconds),
+                deleteExpiredApprovedActions: nowSeconds => approvedActionBackend.deleteExpired(nowSeconds),
+                deleteExpiredOutbox:          nowSeconds => outboxBackend.deleteExpired(nowSeconds),
                 ...(connection && { deleteMemoryVectors: deleteMemoryVectors(connection) }),
                 ...(wakeWorker && { afterPass: wakeWorker }),
             },

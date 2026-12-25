@@ -1,7 +1,9 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { BskyAuthError } from '@/errors';
 import {
     DEFAULT_CLAIM_LEASE_MS,
+    MIN_RETRY_DELAY_MS,
     STALE_CLAIM_ERROR,
     createApprovedOutboundActionExecutor,
     type ApprovedOutboundActionExecutor,
@@ -21,7 +23,7 @@ import type { ServiceHealthRegistry } from '@/services/health-registry';
 /**
  * Two executors sharing one store stand in for two bot processes sharing the database file.
  * The store applies each claim and settle atomically under the same conditions the real
- * backend's guarded updates use: a claim needs the row still `approved` at the listed
+ * backend's guarded updates use: a claim needs the row still in the listed state at the listed
  * revision, a settle needs the row still `sending` under the settling claim's `claimId`.
  */
 
@@ -69,7 +71,7 @@ function createFakeStore(initial: ApprovedOutboundAction) {
 
     const backend: ExecutorDeps['backend'] = {
         listOpen: mock(async () => {
-            const snapshot = [...rows.values()].filter(row => row.state === 'approved' || row.state === 'sending' || row.state === 'unverified');
+            const snapshot = [...rows.values()].filter(row => row.state !== 'executed');
             await listingGate;
             return snapshot;
         }),
@@ -85,13 +87,15 @@ function createFakeStore(initial: ApprovedOutboundAction) {
         }),
         claim: mock(async (action: ApprovedOutboundAction) => {
             const row = rows.get(action.id);
-            if(row?.state !== 'approved' || row.updatedAt !== action.updatedAt) {
+            if(row === undefined || row.state !== action.state || row.updatedAt !== action.updatedAt) {
                 return undefined;
             }
-            const claimed: ClaimedApprovedOutboundAction = { ...row, state: 'sending', claimId: crypto.randomUUID(), updatedAt: FROZEN_AT };
+            const { failureKind: _failureKind, outcomeReportPending: _pending, ...rest } = row;
+            const claimed: ClaimedApprovedOutboundAction = { ...rest, state: 'sending', claimId: crypto.randomUUID(), updatedAt: FROZEN_AT };
             rows.set(action.id, claimed);
             return claimed;
         }),
+        expire:      mock(async () => undefined),
         settleClaim: mock(async (claimed: ClaimedApprovedOutboundAction, outcome: ClaimOutcome) => {
             const fault = settleFaults.shift();
             const row = rows.get(claimed.id);
@@ -117,11 +121,6 @@ function createFakeStore(initial: ApprovedOutboundAction) {
         },
         failNextSettle(fault: SettleFault): void {
             settleFaults.push(fault);
-        },
-        /** What retry-on-reconnect does to a transient failure: back to approved, same frozen clock. */
-        resetToApproved(): void {
-            const { failureKind: _failureKind, outcomeReportPending: _pending, ...rest } = current();
-            rows.set(ACTION_ID, { ...rest, state: 'approved', updatedAt: FROZEN_AT });
         },
     };
 }
@@ -301,12 +300,15 @@ describe('approved outbound action executor across processes', () => {
         await expect(processA.executeOnce()).rejects.toThrow('response lost');
         expect(store.current()).toMatchObject({ state: 'failed', failureKind: 'transient', updatedAt: FROZEN_AT });
 
-        // The service reconnects, the row is reset, and process B claims it at the same instant.
-        store.resetToApproved();
+        // Process B's clock says that the retry is due, and its claim is stamped with the same instant.
         const executorsB = makeExecutors();
         const sendB = Promise.withResolvers<undefined>();
         executorsB.bsky_reply.mockImplementation(async () => sendB.promise);
-        const passB = botProcess(store, { executors: executorsB }).executeOnce();
+        const passB = botProcess(store, {
+            executors: executorsB,
+            registry:  makeHealthRegistry({ available: { bsky: true } }),
+            now:       () => Date.parse(FROZEN_AT) + MIN_RETRY_DELAY_MS,
+        }).executeOnce();
         await flush();
         const claimB = store.current();
         expect(claimB).toMatchObject({ state: 'sending', updatedAt: FROZEN_AT });

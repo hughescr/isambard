@@ -1,4 +1,6 @@
+import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import { chain } from 'lodash-es';
+
 /**
  * Maximum message length allowed by Discord API.
  */
@@ -46,12 +48,9 @@ function splitWordByCharacters(word: string, maxLength: number): string[] {
  * @returns Array of chunks split at word boundaries (always non-empty)
  */
 function pushNonEmpty(chunks: string[], chunk: string): void {
-    // Stryker disable next-line LlmMethod: every unit splitUnits joins is already trimmed (paragraphs are trimmed and compacted, sentences trimmed, words come from splitting a trimmed text on \s+), so a chunk is never whitespace-only and chunk.trim() !== '' coincides with chunk !== ''.
+    // Stryker disable next-line LlmMethod: a chunk that is not empty holds a unit with text (paragraphs and sentences are trimmed, words come from splitting a trimmed text on \s+, and every group of rows starts with a name), so it is never whitespace-only and chunk.trim() !== '' coincides with chunk !== ''.
     if(chunk !== '') {
-        chunks.push(
-            // Stryker disable next-line LlmMethod: a chunk is one trimmed non-empty unit or such units joined by single separators (no unit is empty: every sentence contains its boundary character and the text is trimmed), so it has no edge whitespace and chunk.trim() equals chunk.
-            chunk
-        );
+        chunks.push(chunk.trim()); // A part can start with an indented row or end with a blank one
     }
 }
 
@@ -158,4 +157,19 @@ export function splitMessage(text: string, maxLength: number = DISCORD_SAFE_LENG
     // Split by paragraphs first (this cascades to sentences, words, then characters as needed).
     // Stryker disable next-line llm: splitByParagraphs trims every paragraph and compacts the empties away, so the edge whitespace that normalization removes can never reach a chunk and text and normalized yield the same paragraphs.
     return splitByParagraphs(normalized, maxLength);
+}
+
+/** Pack formatted rows into Discord messages, splitting a row only if it cannot fit by itself. */
+function splitMessageLines(lines: string[]): string[] {
+    return splitUnits(lines, DISCORD_MAX_LENGTH, '\n', splitMessage);
+}
+
+/** Answer a deferred command with `lines`, in as many private messages as they need, or with `whenEmpty`. */
+export async function replyWithLines(interaction: ChatInputCommandInteraction, lines: string[], whenEmpty: string): Promise<void> {
+    const [first, ...rest] = splitMessageLines(lines);
+    await interaction.editReply({ content: first ?? whenEmpty });
+    for(const content of rest) {
+        // eslint-disable-next-line no-await-in-loop -- the parts must appear in order
+        await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+    }
 }

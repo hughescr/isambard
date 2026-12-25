@@ -46,10 +46,10 @@
  *
  * Two role variants share one builder: `conversation` re-seeds the sections above; `perch`
  * re-seeds the task list and `ContextBuilder.buildPerchContext`'s own block verbatim
- * for `fresh`/`compact` (it already carries a time header, top state and recent events, so
- * those sections are not rendered separately for perch, and there is no channel list) and, for
- * `restart_resume`, only lost tasks/undelivered/active tasks — no task list or perch context
- * fetch at all.
+ * for `fresh`/`compact` (it already carries top state and recent events, so
+ * those sections are not rendered separately for perch, and there is no channel list), plus lost
+ * tasks/undelivered for `fresh` and active tasks for `compact`; and, for `restart_resume`, only
+ * lost tasks/undelivered/active tasks — no task list or perch context fetch at all.
  *
  * NO bundle of any kind carries an `## Identity` section (WP4a): identity is rendered into the
  * session's own SDK `systemPrompt` instead, and a change to it drives a controlled
@@ -62,9 +62,7 @@
  * boot turn carries the same time / other-session / quota block every other envelope does. It is
  * rendered ahead of the body but is NOT one of the sections the empty-`restart_resume` test consults, so
  * a restart_resume with nothing to report still renders `''` rather than waking the session with a clock.
- * The perch `fresh`/`compact` bundle consequently carries the header twice — once ambient, once
- * as the bare `formatTimeHeader()` that leads `buildPerchContext`'s own block — exactly as the
- * perch SLOT envelope already does; `buildPerchContext` stays ledger-unaware by design.
+ * `buildPerchContext`'s own block has no clock, so a perch bundle carries the header once.
  *
  * Design decision (folded gap, "cross-platform history has no home"): the boot bundle does NOT
  * carry a cross-platform-history section. History is tool-only in the long-lived session —
@@ -168,11 +166,11 @@ export interface BootBundleParts {
     perchContext?:    string
     /** Conversation only; fresh only. */
     recentUsers:      string[]
-    /** Rendered for every kind except `compact` (nothing was lost across a compaction). */
+    /** Nothing is lost across a compaction: conversation does not render this for `compact`, and the perch caller passes `[]`. */
     lostTasks:        string[]
-    /** Rendered for every kind except `compact`. */
+    /** As for `lostTasks`. */
     undelivered:      string[]
-    /** Conversation: every kind. Perch: `restart_resume` only (fresh/compact never rendered it). */
+    /** Conversation: every kind. Perch: `restart_resume` and `compact`. */
     activeTasks:      string[]
 }
 
@@ -242,6 +240,7 @@ function perchSections(parts: BootBundleParts): (string | undefined)[] {
     return [
         renderHeadingSection('Task list', parts.taskListSummary),
         parts.perchContext,
+        parts.kind === 'compact' ? renderListSection('Background tasks', parts.activeTasks) : undefined,
         renderListSection('Background tasks lost at restart', parts.lostTasks),
         renderListSection('Envelopes without a delivered response', parts.undelivered),
     ];
@@ -317,7 +316,7 @@ async function loadEventsSection(
 
     const nowDate = new Date(now());
     const items = await contextBuilder.loadRecentEventsSince(windowMs, bootEventsLimit, nowDate);
-    return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, nowDate)).join('\n') || undefined;
+    return items.map(item => formatMemoryPreview(item.path, item.content, item.updatedAt, nowDate)).join('\n') || undefined;
 }
 
 /**

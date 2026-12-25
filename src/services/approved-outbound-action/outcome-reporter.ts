@@ -1,6 +1,6 @@
+import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop } from '../single-flight-loop';
 import type { ServiceLogger } from '../types';
 import type { ApprovedOutboundActionBackend } from './backend';
-import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop } from './single-flight-loop';
 import { deliveryWindowStart, type ApprovedOutboundAction } from './types';
 
 /**
@@ -113,7 +113,7 @@ export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeR
                 result.pending++;
                 continue;
             }
-            // A false return means the row moved on (a retry reset or a newer outcome), whose
+            // A false return means the row moved on (a retry or a newer outcome), whose
             // own marker still stands, so there is nothing more to do for this one.
             // eslint-disable-next-line no-await-in-loop -- clear this report before delivering the next.
             await backend.markOutcomeReported(action);
@@ -125,9 +125,8 @@ export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeR
 
     const loop = createSingleFlightLoop({
         run:            reportPending,
-        madeProgress:   result => result.delivered > 0,
         baseIntervalMs: deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-        maxIntervalMs:  MAX_POLL_INTERVAL_MS,
+        backoff:        { madeProgress: result => result.delivered > 0, maxIntervalMs: MAX_POLL_INTERVAL_MS },
         logger,
         label:          'Approved outbound action outcome report',
     });

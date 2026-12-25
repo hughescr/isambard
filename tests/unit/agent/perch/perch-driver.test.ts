@@ -4,8 +4,7 @@ import { FakeClock } from '../../../helpers/fake-clock';
 import type { ActivityLogger } from '@/agent/activity-types';
 import { createPerchDriver, type PerchDriverDeps, type PerchSlotHooks } from '@/agent/perch/perch-driver';
 import type { PerchConfig } from '@/agent/perch/types';
-import type { Conductor, ConductorStatus, Envelope, SubmitOptions, TurnResult } from '@/agent/session';
-import { createChannelId } from '@/agent/types';
+import type { Conductor, Envelope, SubmitOptions, TurnResult } from '@/agent/session';
 
 /** Flushes enough microtask ticks for a promise chain (e.g. an awaited contextBuilder call) to settle. */
 async function flush(): Promise<void> {
@@ -22,10 +21,10 @@ function makeTurnResult(): TurnResult {
     return { ...RESULT_BASE, status: 'completed', response: 'ok' };
 }
 
-/** A TurnResult for a turn interrupted by an explicit `interruptCurrent` (the perch driver's own slot ceiling). */
+/** A TurnResult for a turn that the slot's own signal interrupted. */
 function makeInterruptedTurnResult(): TurnResult {
     return {
-        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null, sessionId: undefined }, cancellationSource: 'interrupt_current',
+        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null, sessionId: undefined }, cancellationSource: 'caller_signal',
     };
 }
 
@@ -38,58 +37,18 @@ interface FakeSubmission {
     reject:   (error: Error) => void
 }
 
-/** What {@link createFakeConductor}'s `status()` reports as the conductor's currently active turn. */
-type FakeActiveTurn = NonNullable<ConductorStatus['turn']>;
-
 /**
- * A fake conductor exposing only the surface `createPerchDriver` depends on
- * (`submit`/`interruptCurrent`/`status`). Every `submit()` call is captured (never auto-resolved)
- * so tests control exactly when a turn "finishes".
- *
- * `status()` mirrors the real conductor's own single-active-turn semantics closely enough for
- * these tests: by default, a `submit()` call becomes the "active" turn immediately UNLESS some
- * other turn is already active (mimicking `routeIncoming`'s enqueue-behind-a-running-turn
- * behaviour) — call `setActiveTurn` before `driver.runSlot(...)` to simulate an unrelated turn
- * (e.g. a live perch-channel Discord message) already running when the slot submission arrives,
- * so it merely queues instead of becoming active. A submission's own settle (`resolve`/`reject`)
- * clears `activeTurn` when it was the one holding it.
+ * A fake conductor that captures every `submit()` call and never settles it by itself, so tests
+ * control exactly when a turn "finishes". What the conductor does with the submission's `signal`
+ * and `canStart` is covered on a real one in `perch-slot-limits.test.ts`.
  */
-function createFakeConductor(): Pick<Conductor, 'submit' | 'interruptCurrent' | 'status'> & {
-    submissions:      FakeSubmission[]
-    interruptCurrent: Mock<() => Promise<void>>
-    status:           Mock<() => ConductorStatus>
-    setActiveTurn:    (turn: FakeActiveTurn | null) => void
-} {
+function createFakeConductor(): Pick<Conductor, 'submit'> & { submissions: FakeSubmission[] } {
     const submissions: FakeSubmission[] = [];
-    let activeTurn: FakeActiveTurn | null = null;
     return {
         submissions,
         submit: mock((envelope: Envelope, options: SubmitOptions) => new Promise<TurnResult>((resolve, reject) => {
-            activeTurn ??= { kind: envelope.kind, envelopeId: envelope.id, channelId: envelope.channelId };
-            submissions.push({
-                envelope,
-                options,
-                resolve: (result) => {
-                    if(activeTurn?.envelopeId === envelope.id) {
-                        activeTurn = null;
-                    }
-                    resolve(result);
-                },
-                reject: (error) => {
-                    if(activeTurn?.envelopeId === envelope.id) {
-                        activeTurn = null;
-                    }
-                    reject(error);
-                },
-            });
+            submissions.push({ envelope, options, resolve, reject });
         })),
-        interruptCurrent: mock(() => Promise.resolve()),
-        status:           mock(() => ({
-            role: 'perch', sessionId: undefined, lifecycle: 'open', queueLength: 0, turn: activeTurn,
-        })),
-        setActiveTurn(turn: FakeActiveTurn | null): void {
-            activeTurn = turn;
-        },
     };
 }
 
@@ -106,11 +65,7 @@ function createMockActivityLogger(): ActivityLogger {
     return { log: mock(() => Promise.resolve()) };
 }
 
-// Distinct minute values so ArithmeticOperator mutants (endsAt +/- lead, +/- grace) cannot
-// survive: wrapUpLeadMinutes (3) and interruptGraceMinutes (7) are both different from each
-// other and from slotWindowMinutes (20).
 const MAX_SESSION_MINUTES = 20;
-const WRAP_UP_TIMEOUT_MINUTES = 3;
 const INTERRUPT_GRACE_MINUTES = 7;
 const MINUTE_MS = 60_000;
 
@@ -120,7 +75,6 @@ function makeConfig(overrides: Partial<PerchConfig> = {}): PerchConfig {
         timezone:              'America/Los_Angeles',
         intervalMinutes:       60,
         slotWindowMinutes:     MAX_SESSION_MINUTES,
-        wrapUpLeadMinutes:     WRAP_UP_TIMEOUT_MINUTES,
         interruptGraceMinutes: INTERRUPT_GRACE_MINUTES,
         ...overrides,
     };
@@ -135,8 +89,6 @@ describe('createPerchDriver', () => {
     let deps: PerchDriverDeps;
 
     beforeEach(() => {
-        // A non-zero epoch distinguishes delay = fireAt - now from the + mutant while all
-        // advance() assertions remain relative to this start.
         clock = new FakeClock(Date.parse('2026-09-05T12:00:00.000Z'));
         conductor = createFakeConductor();
         activityLogger = createMockActivityLogger();
@@ -191,27 +143,6 @@ describe('createPerchDriver', () => {
         expect(conductor.submissions[0].envelope.text).toContain('- Perch: idle');
     });
 
-    test('submits the wrap-up envelope exactly at endsAt - wrapUpLeadMinutes while the slot turn is still running, at priority \'urgent\'', async () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-
-        const wrapUpAt = (MAX_SESSION_MINUTES - WRAP_UP_TIMEOUT_MINUTES) * MINUTE_MS;
-
-        clock.advance(wrapUpAt - 1);
-        expect(conductor.submit).toHaveBeenCalledTimes(1);
-
-        clock.advance(1);
-        expect(conductor.submit).toHaveBeenCalledTimes(2);
-        const { envelope: wrapUp, options: wrapUpOptions } = conductor.submissions[1];
-        expect(wrapUp.kind).toBe('wrapup');
-        expect(wrapUp.text).toContain(`ends in ${WRAP_UP_TIMEOUT_MINUTES} min`);
-        // 'urgent' (not 'normal'): the conductor's own priority queue puts an 'urgent'-priority item
-        // ahead of any 'normal'-priority one already queued — the only lever available (see the
-        // module doc) to make the wrap-up the very next turn the conductor runs once the slot
-        // turn ends, since nothing can inject it into the still-running slot turn itself.
-        expect(wrapUpOptions.priority).toBe('urgent');
-    });
-
     test('stamps the slot envelope with the exact instant the slot started', () => {
         const startMs = clock.now();
         const driver = createPerchDriver(deps);
@@ -221,166 +152,132 @@ describe('createPerchDriver', () => {
         expect(conductor.submissions[0].envelope.createdAt).toEqual(new Date(startMs));
     });
 
-    test('stamps the wrap-up envelope with the instant its timer fired, not the slot start or end', () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-
-        const wrapUpAt = (MAX_SESSION_MINUTES - WRAP_UP_TIMEOUT_MINUTES) * MINUTE_MS;
-        const firedAtMs = clock.now() + wrapUpAt;
-        clock.advance(wrapUpAt);
-
-        expect(conductor.submissions[1].envelope.kind).toBe('wrapup');
-        expect(conductor.submissions[1].envelope.createdAt).toEqual(new Date(firedAtMs));
-    });
-
-    test('submits the wrap-up immediately when its lead time exceeds the configured session duration', () => {
-        deps = { ...deps, config: makeConfig({ slotWindowMinutes: 1, wrapUpLeadMinutes: 2 }) };
+    test('a trigger that names no slot gets the slot of the current local hour', () => {
         const driver = createPerchDriver(deps);
 
-        driver.runSlot('afternoon');
-        clock.advance(0);
+        expect(driver.runSlot()).toBe('started');
 
-        expect(conductor.submit).toHaveBeenCalledTimes(2);
-        expect(conductor.submissions[1].envelope.kind).toBe('wrapup');
+        expect(conductor.submissions[0].envelope.text).toContain('[PERCH · Afternoon (2pm-4pm Pacific) slot');
+        expect(logger.info).toHaveBeenCalledWith({ slot: 'afternoon' }, 'Starting perch slot');
     });
 
-    test('an already-due wrap-up is armed with a delay of exactly zero, never a negative one', () => {
-        // The Clock port hands the delay straight to setTimeout, and both Bun and Node treat a
-        // negative delay as a contract violation (Bun emits TimeoutNegativeWarning on stderr and
-        // re-clamps to 1ms), so the driver must clamp an overdue wrap-up to 0 itself.
-        deps = { ...deps, config: makeConfig({ slotWindowMinutes: 1, wrapUpLeadMinutes: 2 }) };
-        const setTimer = jest.spyOn(clock, 'setTimer');
-        const driver = createPerchDriver(deps);
+    describe('the time limit', () => {
+        test.each([
+            ['the configured grace period', INTERRUPT_GRACE_MINUTES, INTERRUPT_GRACE_MINUTES],
+            ['2 minutes when the grace period is omitted', undefined, 2],
+        ])('aborts the slot\'s signal at endsAt plus %s', (_label, interruptGraceMinutes, grace) => {
+            const driver = createPerchDriver({ ...deps, config: makeConfig({ interruptGraceMinutes }) });
+            driver.runSlot('afternoon');
+            const { signal } = conductor.submissions[0].options;
 
-        driver.runSlot('afternoon');
-
-        const delays = setTimer.mock.calls.map(([, ms]) => ms);
-        expect(delays).toContain(0);
-        expect(delays.every(ms => ms >= 0)).toBe(true);
-    });
-
-    test('a wrap-up submission failure is logged but does not crash the driver', async () => {
-        conductor.submit = mock((envelope, options) => {
-            if(envelope.kind === 'wrapup') {
-                return Promise.reject(new Error('conductor rejected the wrap-up envelope'));
-            }
-            return new Promise<TurnResult>((resolve, reject) => {
-                conductor.submissions.push({ envelope, options, resolve, reject });
-            });
+            clock.advance((MAX_SESSION_MINUTES + grace) * MINUTE_MS - 1);
+            expect(signal?.aborted).toBe(false);
+            clock.advance(1);
+            expect(signal?.aborted).toBe(true);
         });
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
 
-        const wrapUpAt = (MAX_SESSION_MINUTES - WRAP_UP_TIMEOUT_MINUTES) * MINUTE_MS;
-        clock.advance(wrapUpAt);
-        await Promise.resolve();
+        test('counts from the trigger, not from the end of the context build', async () => {
+            const context = Promise.withResolvers<string>();
+            const driver = createPerchDriver({ ...deps, contextBuilder: { buildPerchContext: () => context.promise } });
+            driver.runSlot('afternoon');
+            clock.advance((MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS);
+            context.resolve('');
+            await flush();
 
-        expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Failed to submit perch wrap-up envelope');
+            expect(conductor.submissions[0].options.signal?.aborted).toBe(true);
+        });
+
+        test('is disarmed when the slot ends, and the next slot has its own', async () => {
+            const driver = createPerchDriver(deps);
+            driver.runSlot('afternoon');
+            conductor.submissions[0].resolve(makeTurnResult());
+            await flush();
+            clock.advance(MINUTE_MS);
+            driver.runSlot('afternoon');
+
+            clock.advance((MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS - 1);
+            expect(conductor.submissions.map(({ options }) => options.signal?.aborted)).toEqual([false, false]);
+            clock.advance(1);
+            expect(conductor.submissions.map(({ options }) => options.signal?.aborted)).toEqual([false, true]);
+        });
     });
 
-    test('does not submit a wrap-up envelope when the slot turn already finished', async () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
+    describe('a pause', () => {
+        test('refuses a trigger, and the next trigger after the pause starts', () => {
+            let paused = true;
+            const driver = createPerchDriver({ ...deps, isPerchPaused: () => paused });
 
-        conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
+            expect(driver.runSlot('afternoon')).toBe('refused');
+            expect(conductor.submit).not.toHaveBeenCalled();
+            expect(activityLogger.log).not.toHaveBeenCalled();
+            expect(logger.debug).toHaveBeenCalledWith({ slot: 'afternoon' }, 'Perch slot refused - perch paused');
 
-        clock.runAll();
-        expect(conductor.submit).toHaveBeenCalledTimes(1);
+            paused = false;
+            expect(driver.runSlot('afternoon')).toBe('started');
+        });
+
+        test('refuses a trigger during a running slot instead of postponing it', async () => {
+            let paused = false;
+            const driver = createPerchDriver({ ...deps, isPerchPaused: () => paused });
+            driver.runSlot('afternoon');
+            paused = true;
+            expect(driver.runSlot('afternoon')).toBe('refused');
+            paused = false;
+            conductor.submissions[0].resolve(makeTurnResult());
+            await flush();
+
+            expect(conductor.submit).toHaveBeenCalledTimes(1);
+        });
+
+        test('drops a postponed slot for good', async () => {
+            let paused = false;
+            const driver = createPerchDriver({ ...deps, isPerchPaused: () => paused });
+            driver.runSlot('afternoon');
+            expect(driver.runSlot('afternoon')).toBe('deferred');
+            paused = true;
+            conductor.submissions[0].resolve(makeTurnResult());
+            await flush();
+            expect(conductor.submit).toHaveBeenCalledTimes(1);
+
+            paused = false;
+            expect(driver.runSlot('afternoon')).toBe('started');
+            conductor.submissions[1].resolve(makeTurnResult());
+            await flush();
+            expect(conductor.submit).toHaveBeenCalledTimes(2);
+        });
     });
 
-    test('interrupts the running slot turn exactly at endsAt + interruptGraceMinutes', () => {
-        const driver = createPerchDriver(deps);
+    test('a slot may start only before its end and while perch is not paused', () => {
+        let paused = false;
+        const driver = createPerchDriver({ ...deps, isPerchPaused: () => paused });
         driver.runSlot('afternoon');
+        const { canStart } = conductor.submissions[0].options;
 
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-
-        clock.advance(interruptAt - 1);
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
-
+        expect(canStart?.()).toBe(true);
+        paused = true;
+        expect(canStart?.()).toBe(false);
+        paused = false;
+        clock.advance(MAX_SESSION_MINUTES * MINUTE_MS - 1);
+        expect(canStart?.()).toBe(true);
         clock.advance(1);
-        expect(conductor.interruptCurrent).toHaveBeenCalledTimes(1);
+        expect(canStart?.()).toBe(false);
     });
 
-    test('does not interrupt once the slot turn (tracked by its own submit) has already settled', async () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
+    test('a slot may start when no pause is wired', () => {
+        createPerchDriver(deps).runSlot('afternoon');
 
-        conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
-
-        clock.runAll();
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
+        expect(conductor.submissions[0].options.canStart?.()).toBe(true);
     });
 
-    test('does not interrupt an unrelated turn still active when the slot envelope is merely queued behind it at grace time', () => {
-        // Simulates the race the module doc describes: a perch-channel Discord turn was already
-        // running when the hourly trigger fired, so the slot's own submit() call only enqueues
-        // behind it (conductor.status().turn stays the foreign turn) — armInterruptTimer must
-        // never interrupt THAT turn just because the driver's own `slotRunning` flag is true.
-        conductor.setActiveTurn({ kind: 'discord', envelopeId: 'live-discord-1', channelId: createChannelId('chan-1') });
+    test('a slot that was withdrawn before its turn started is not reported as completed', async () => {
         const driver = createPerchDriver(deps);
         driver.runSlot('afternoon');
+        conductor.submissions[0].resolve({ ...RESULT_BASE, status: 'withdrawn', response: null, cancellationSource: 'caller_signal' });
+        await flush();
 
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt);
-
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
-    });
-
-    test('does not interrupt a non-perch turn even if it reports the slot envelope id', () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-        const slotEnvelopeId = conductor.submissions[0].envelope.id;
-        conductor.setActiveTurn({ kind: 'discord', envelopeId: slotEnvelopeId, channelId: createChannelId('chan-1') });
-
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt);
-
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
-    });
-
-    test('does not interrupt a different perch turn', () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-        conductor.setActiveTurn({ kind: 'perch', envelopeId: 'different-perch-envelope' });
-
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt);
-
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
-    });
-
-    test('interrupts the slot turn once it becomes the conductor\'s active turn, even though it started out queued behind another', () => {
-        conductor.setActiveTurn({ kind: 'discord', envelopeId: 'live-discord-1', channelId: createChannelId('chan-1') });
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-        const slotEnvelopeId = conductor.submissions[0].envelope.id;
-
-        // The foreign turn finishes and the conductor promotes the slot's own queued envelope.
-        conductor.setActiveTurn({ kind: 'perch', envelopeId: slotEnvelopeId });
-
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt);
-
-        expect(conductor.interruptCurrent).toHaveBeenCalledTimes(1);
-    });
-
-    test('does not interrupt when the running turn at grace time is the wrap-up turn, not the slot turn', async () => {
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-
-        // Let the wrap-up fire, then finish the SLOT turn (not the wrap-up turn) before grace.
-        const wrapUpAt = (MAX_SESSION_MINUTES - WRAP_UP_TIMEOUT_MINUTES) * MINUTE_MS;
-        clock.advance(wrapUpAt);
-        expect(conductor.submit).toHaveBeenCalledTimes(2);
-
-        conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
-
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt - wrapUpAt);
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
+        expect(activityLogger.log).toHaveBeenLastCalledWith({ type: 'perch-end', summary: 'Perch slot withdrawn before its turn started' });
+        expect(logger.info).toHaveBeenLastCalledWith({ slot: 'afternoon' }, 'Perch slot withdrawn before its turn started');
+        expect(driver.runSlot('afternoon')).toBe('started');
     });
 
     test('an overlapping trigger while a slot turn is running submits nothing and returns "deferred"', () => {
@@ -393,7 +290,7 @@ describe('createPerchDriver', () => {
         expect(conductor.submit).toHaveBeenCalledTimes(1);
     });
 
-    test('repeated overlapping triggers submit zero wrap-ups and, once the slot ends, submit exactly one slot envelope for the current hour', async () => {
+    test('repeated overlapping triggers submit exactly one slot envelope for the current hour, once the slot ends', async () => {
         getCurrentLocalHour.mockReturnValue(10); // mid-morning
         const driver = createPerchDriver(deps);
         driver.runSlot('mid-morning');
@@ -409,12 +306,10 @@ describe('createPerchDriver', () => {
         conductor.submissions[0].resolve(makeTurnResult());
         await Promise.resolve();
 
-        // Exactly one new submission, for the hour current at completion time (11 -> unscheduled),
-        // and it is a slot envelope, never a wrap-up.
+        // Exactly one new submission, for the hour current at completion time (11 -> unscheduled).
         expect(conductor.submit).toHaveBeenCalledTimes(2);
         expect(conductor.submissions[1].envelope.kind).toBe('perch');
         expect(conductor.submissions[1].envelope.text).toContain('Unscheduled');
-        expect(conductor.submissions.every(s => s.envelope.kind === 'perch')).toBe(true);
 
         conductor.submissions[1].resolve(makeTurnResult());
         await flush();
@@ -477,13 +372,13 @@ describe('createPerchDriver', () => {
             expect(calls).toEqual(['start', 'end']);
         });
 
-        test('onSlotEnd fires when the overrun interrupt is what ends the slot', async () => {
+        test('onSlotEnd fires when the time limit is what ends the slot', async () => {
             const { calls, hooks } = recordingHooks();
             const driver = createPerchDriver({ ...deps, slotHooks: hooks });
             driver.runSlot('afternoon');
 
             clock.advance((MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS);
-            expect(conductor.interruptCurrent).toHaveBeenCalledTimes(1);
+            expect(calls).toEqual(['start']);
             conductor.submissions[0].resolve(makeInterruptedTurnResult());
             await flush();
 
@@ -537,7 +432,7 @@ describe('createPerchDriver', () => {
         conductor.submissions[0].resolve(makeTurnResult());
         await flush();
         expect(log).toHaveBeenCalledTimes(2);
-        expect(driver.runSlot('afternoon')).toBe('deferred');
+        expect(driver.runSlot('afternoon')).toBe('refused');
         end.resolve();
         await flush();
         expect(close).not.toHaveBeenCalled();
@@ -565,7 +460,11 @@ describe('createPerchDriver', () => {
         expect(close).toHaveBeenCalledTimes(1);
     });
 
-    test('stop() clears timers and the pending flag: no wrap-up, no interrupt, and no auto-resumed slot', async () => {
+    test('stop() before any slot resolves', async () => {
+        await expect(createPerchDriver(deps).stop()).resolves.toBeUndefined();
+    });
+
+    test('stop() disarms the time limit and the pending flag: no abort, and no auto-resumed slot', async () => {
         const driver = createPerchDriver(deps);
         driver.runSlot('afternoon');
         expect(driver.runSlot('afternoon')).toBe('deferred');
@@ -574,25 +473,13 @@ describe('createPerchDriver', () => {
 
         clock.runAll();
         expect(conductor.submit).toHaveBeenCalledTimes(1);
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
+        expect(conductor.submissions[0].options.signal?.aborted).toBe(false);
 
         conductor.submissions[0].resolve(makeTurnResult());
         await stopping;
 
         expect(conductor.submit).toHaveBeenCalledTimes(1);
         expect(getCurrentLocalHour).not.toHaveBeenCalled();
-    });
-
-    test('an interrupt failure is logged but does not crash the driver', async () => {
-        conductor.interruptCurrent = mock(() => Promise.reject(new Error('SDK interrupt failed')));
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-
-        const interruptAt = (MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS;
-        clock.advance(interruptAt);
-        await Promise.resolve();
-
-        expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Failed to interrupt an overrunning perch slot turn');
     });
 
     test('a failed slot turn is logged and still runs perch-end / the pending resolution', async () => {
@@ -615,21 +502,6 @@ describe('createPerchDriver', () => {
         await Promise.resolve();
 
         expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), type: 'perch-start' }), 'Failed to log perch activity');
-    });
-
-    test('when interruptGraceMinutes is omitted from config, the driver defaults to 2 minutes', () => {
-        deps = { ...deps, config: makeConfig({ interruptGraceMinutes: undefined }) };
-        const driver = createPerchDriver(deps);
-        driver.runSlot('afternoon');
-
-        const DEFAULT_GRACE_MINUTES = 2;
-        const interruptAt = (MAX_SESSION_MINUTES + DEFAULT_GRACE_MINUTES) * MINUTE_MS;
-
-        clock.advance(interruptAt - 1);
-        expect(conductor.interruptCurrent).not.toHaveBeenCalled();
-
-        clock.advance(1);
-        expect(conductor.interruptCurrent).toHaveBeenCalledTimes(1);
     });
 
     describe('perch context (ContextBuilder)', () => {

@@ -7,7 +7,6 @@ import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/
 import { discoverAllChannels } from '@/integrations/discord/channel-registry/discovery';
 import { DMTracker } from '@/integrations/discord/channel-registry/dm-tracker';
 import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
-import { resolveChannelId } from '@/integrations/discord/channel-registry/resolve';
 import type { ChannelMetadata, WellKnownChannel } from '@/integrations/discord/channel-registry/types';
 import { type ChannelId, createChannelId, createGuildId, createUserId, DM_SCOPE } from '@/integrations/discord/types';
 
@@ -88,6 +87,13 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         manager.ensureMuted(channelId);
 
         expect(await manager.getChannel(channelId)).toMatchObject({ isMuted: true });
+    });
+
+    it('keeps the recipient id of an upserted DM channel', async () => {
+        const dm = metadata({ guildId: DM_SCOPE, channelName: '@alice', recipientId: 'user-1' });
+        await manager.upsertChannel(dm);
+
+        expect(await manager.getChannel(channelId)).toEqual(dm);
     });
 
     it('stores a channel without a role when the cached copy carries one, and keeps the role set by markAsWellKnown', async () => {
@@ -368,7 +374,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             const { started } = holdLookup(slowId);
             void manager.warmCache();
             await started;
-            expect(resolveChannelId('#general', manager)).toBe(channelId);
+            expect(manager.resolveChannelId('#general')).toBe(channelId);
             expect(manager.isReady()).toBe(false);
         });
 

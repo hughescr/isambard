@@ -4,13 +4,13 @@
  * `buildSessionQueryOptions` is the one place that assembles the full SDK `Options` object for
  * a long-lived session query, independent of Discord/perch-specific plumbing (no import from
  * '@/app' — the Oxlint boundaries policy forbids it for the agent layer). agent.ts's `buildQueryOptions`
- * delegates here immediately (P5), spreading in the one-shot path's `abortController`, which
+ * delegates here immediately, spreading in the one-shot path's `abortController`, which
  * has no place in the session core (sessions interrupt via `SessionQuery.interrupt()`, not an
  * AbortController).
  *
  * @module agent/session/query-options
  */
-import type { AgentDefinition, HookCallbackMatcher, HookEvent, McpServerConfig, Options, SdkPluginConfig, SettingSource } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentDefinition, HookCallbackMatcher, HookEvent, McpServerConfig, Options, SettingSource } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { SessionRole } from './types';
 import { buildSdkEnvironment, type EnvSource } from '@/config';
@@ -167,12 +167,16 @@ export function buildSubagentAgents(subagentSystemPrompt: () => string, includeC
  * The name each session role registers in the machine-wide Claude Code peer registry — the
  * string a peer passes to `SendMessage({ to })` and sees in `ListAgents`.
  *
- * Set two ways below, because they are two different things (block-0 probe, 2026-09-09, see
- * `docs/plans/session-peers-and-quota.md` "P1"): `Options.title` sets the persisted session
+ * Set two ways below, because they are two different things (probe of
+ * 2026-09-09): `Options.title` sets the persisted session
  * title and the `session_title` field on every hook payload, but it NEVER reaches the peer
  * registry (a peer addressed by title got `No agent named 'Izzy-probe-B' is reachable`). The
  * only knob that sets the messaging identity is the `CLAUDE_CODE_SESSION_NAME` environment
  * variable. Both are set to this same string so the two identities cannot drift.
+ *
+ * Registration needs a writable `/tmp/cc-socks`, where the CLI binds its socket. If it is not
+ * writable (in a sandbox, for example), the bind fails without an error from the SDK: the session
+ * runs, but no peer can see or message it (same probe).
  *
  * The `Izzy-` prefix is load-bearing: `src/agent/prompts/system-prompt.ts` tells both sessions
  * that a listed peer WITHOUT it is most likely one of Craig's own Claude Code sessions, and
@@ -279,8 +283,6 @@ export interface BuildSessionQueryOptionsParams {
     subagentSystemPrompt: () => string
     /** MCP servers configured for this session, by name */
     mcpServers:           SessionMcpServers
-    /** Plugin configurations */
-    plugins?:             SdkPluginConfig[]
     /** Fully composed hook map (task-tracking, lifecycle, compaction, ...) */
     hooks:                Partial<Record<HookEvent, HookCallbackMatcher[]>>
     /** Session ID to resume, when resuming an existing session */
@@ -289,8 +291,6 @@ export interface BuildSessionQueryOptionsParams {
     mainModel:            string
     /** Fallback model to use when the primary model is unavailable */
     fallbackModel?:       string
-    /** Returns true while the session is mid-interrupt, to classify the SDK's expected abort stderr as non-error */
-    isInterrupting:       () => boolean
     /** Whether utraque model-pinned agent definitions should be registered. */
     crossVendorRoutes?:   boolean
     /** Environment after startup has configured SDK routing; defaults to the host environment. */
@@ -304,7 +304,7 @@ export interface BuildSessionQueryOptionsParams {
  * @returns Query options object for Agent SDK, satisfying `Options`
  */
 export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams) {
-    const { role, systemPrompt, subagentSystemPrompt, mcpServers, plugins, hooks, resume, mainModel, fallbackModel, isInterrupting, crossVendorRoutes = true } = params;
+    const { role, systemPrompt, subagentSystemPrompt, mcpServers, hooks, resume, mainModel, fallbackModel, crossVendorRoutes = true } = params;
 
     return {
         model:           mainModel,
@@ -318,7 +318,6 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         tools:           EXPLICIT_TOOLS,
         agents:          buildSubagentAgents(subagentSystemPrompt, crossVendorRoutes),
         mcpServers:      buildMcpServers(mcpServers),
-        plugins:         plugins && plugins.length > 0 ? plugins : undefined,
         permissionMode:  'acceptEdits' as const,
         // Only the MCP servers passed above: ignore .mcp.json, user settings, plugin and claude.ai-connector MCP.
         strictMcpConfig: true,
@@ -343,7 +342,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         env:                    {
             ...buildSdkEnvironment('session', params.envSource),
             // The peer-registry identity: the name `ListAgents` shows and `SendMessage({ to })`
-            // addresses. `Options.title` does NOT set it (block-0 probe P1) — this env var is the
+            // addresses. `Options.title` does NOT set it (see SESSION_PEER_NAMES) — this env var is the
             // only knob that does, so unlike the rest of this block it is behaviour, not config,
             // and is deliberately left outside the Stryker-disabled region below.
             CLAUDE_CODE_SESSION_NAME:        SESSION_PEER_NAMES[role],
@@ -359,10 +358,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         stderr: (data: string) => {
             // Every branch stamps `role` so two concurrent sessions' interleaved SDK stderr can
             // be told apart in logs.
-            // SDK writes "Operation aborted" + stack trace to stderr during expected abort
-            if(isInterrupting() && data.includes('Operation aborted')) {
-                logger.debug({ role, stderr: data }, 'Agent SDK stderr (abort)');
-            } else if(data.includes('Error in hook callback') && data.includes('Stream closed')) {
+            if(data.includes('Error in hook callback') && data.includes('Stream closed')) {
                 // SDK tries to ack the hook over the control channel after the input pipe closes.
                 // The hook itself succeeded; this is a benign timing race on session stop.
                 logger.debug({ role, stderr: data }, 'Agent SDK stderr (hook-close race)');

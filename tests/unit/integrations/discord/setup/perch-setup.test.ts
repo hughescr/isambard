@@ -1,9 +1,8 @@
 /**
  * Behavioural tests for {@link setupPerchDriverAndScheduler} (P12): the conductor-mode branch of
  * perch setup — no `stateManager`/`PerchSessionRunner`, just a {@link createPerchDriver} wired to
- * a {@link createPerchScheduler} that triggers it unconditionally (no `isPerchTurnRunning` passed
- * through, per `scheduler.ts`'s own optional-`isPerchTurnRunning` contract), and a conductor
- * wrapped so a settled `perch`/`wrapup` turn's response is delivered to the well-known
+ * a {@link createPerchScheduler} that triggers it unconditionally, and a conductor
+ * wrapped so a settled slot turn's response is delivered to the well-known
  * `perch-time` channel.
  */
 import { afterEach, beforeEach, describe, expect, it, jest, mock } from 'bun:test';
@@ -23,7 +22,6 @@ const PERCH_CONFIG: PerchConfig = {
     timezone:              'America/Los_Angeles',
     intervalMinutes:       60,
     slotWindowMinutes:     45,
-    wrapUpLeadMinutes:     5,
     interruptGraceMinutes: 2,
 };
 
@@ -42,13 +40,12 @@ function makeInterruptedTurnResult(envelopeId: string): TurnResult {
     };
 }
 
-function deliveryDeps(overrides: Record<string, unknown> = {}): Pick<SetupParams, 'responseRouter' | 'client' | 'rateLimiter'> {
+function deliveryDeps(overrides: Record<string, unknown> = {}): Pick<SetupParams, 'responseRouter' | 'discordCapability'> {
     return {
-        responseRouter: { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget },
-        client:         {},
-        rateLimiter:    {},
+        responseRouter:    { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget },
+        discordCapability: {},
         ...overrides,
-    } as unknown as Pick<SetupParams, 'responseRouter' | 'client' | 'rateLimiter'>;
+    } as unknown as Pick<SetupParams, 'responseRouter' | 'discordCapability'>;
 }
 
 describe('setupPerchDriverAndScheduler', () => {
@@ -61,17 +58,18 @@ describe('setupPerchDriverAndScheduler', () => {
     });
 
     afterEach(() => {
+        jest.useRealTimers();
         jest.restoreAllMocks();
         mockLogger.error.mockClear();
         mockLogger.info.mockClear();
     });
 
-    it('creates a driver with no stateManager/runner dependency and a scheduler with no isPerchTurnRunning', async () => {
+    it('creates a driver on the wrapped conductor and starts a scheduler', async () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+        const fakeScheduler = { start: mock(), stop: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
         const createPerchSchedulerSpy = jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
 
         const result = setupPerchDriverAndScheduler({
@@ -80,19 +78,19 @@ describe('setupPerchDriverAndScheduler', () => {
 
         expect(createPerchDriverSpy).toHaveBeenCalledTimes(1);
         const driverArgs = createPerchDriverSpy.mock.calls[0][0];
-        const envelope = { id: 'env-discord-wired', kind: 'discord' } as unknown as Parameters<typeof driverArgs.conductor.submit>[0];
-        const turnResult = makeTurnResult({ envelopeId: 'env-discord-wired' });
+        const envelope = { id: 'env-perch-wired', kind: 'perch' } as unknown as Parameters<typeof driverArgs.conductor.submit>[0];
+        const turnResult = makeTurnResult({ envelopeId: 'env-perch-wired' });
         conductor.submit.mockResolvedValueOnce(turnResult);
-        await expect(driverArgs.conductor.submit(envelope, { priority: 'normal' })).resolves.toBe(turnResult);
-        expect(conductor.submit).toHaveBeenCalledWith(envelope, { priority: 'normal' });
+        // The driver's limits travel in the options, so the wrapper must pass them on untouched.
+        const options = { priority: 'normal' as const, signal: new AbortController().signal, canStart: () => true };
+        await expect(driverArgs.conductor.submit(envelope, options)).resolves.toBe(turnResult);
+        expect(conductor.submit.mock.calls as unknown[][]).toEqual([[envelope, options]]);
         expect(driverArgs.clock).toBe(clock);
         expect(driverArgs.config).toBe(PERCH_CONFIG);
+        expect(driverArgs.isPerchPaused).toBeUndefined();
 
         expect(createPerchSchedulerSpy).toHaveBeenCalledTimes(1);
-        const schedulerArgs = createPerchSchedulerSpy.mock.calls[0][0];
-        expect(schedulerArgs.isPerchTurnRunning).toBeUndefined();
-        expect(schedulerArgs).not.toHaveProperty('perchSessionRunner');
-        expect(schedulerArgs.isPerchPaused).toBeUndefined();
+        expect(createPerchSchedulerSpy.mock.calls[0][0].config).toBe(PERCH_CONFIG);
 
         expect(result.driver).toBe(fakeDriver);
         expect(result.scheduler).toBe(fakeScheduler);
@@ -102,10 +100,10 @@ describe('setupPerchDriverAndScheduler', () => {
 
     it('forwards the ambient time-header provider to the driver by identity (session-peers block 4)', () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+        const fakeScheduler = { start: mock(), stop: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
         jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
         const timeHeader = (): string => 'AMBIENT-HEADER';
 
@@ -118,10 +116,10 @@ describe('setupPerchDriverAndScheduler', () => {
 
     it('forwards the perch slot hooks to the driver by identity, so the identity-driven reopen lands between slots', () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+        const fakeScheduler = { start: mock(), stop: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
         jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
         const slotHooks = { onSlotStart: mock(), onSlotEnd: mock() };
 
@@ -134,10 +132,10 @@ describe('setupPerchDriverAndScheduler', () => {
 
     it('leaves the driver\'s slot hooks undefined when none are wired', () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+        const fakeScheduler = { start: mock(), stop: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
         jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
 
         setupPerchDriverAndScheduler({
@@ -149,10 +147,10 @@ describe('setupPerchDriverAndScheduler', () => {
 
     it('leaves the driver\'s time-header provider undefined when none is wired', () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+        const fakeScheduler = { start: mock(), stop: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
         jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
 
         setupPerchDriverAndScheduler({
@@ -162,12 +160,28 @@ describe('setupPerchDriverAndScheduler', () => {
         expect(createPerchDriverSpy.mock.calls[0][0].timeHeader).toBeUndefined();
     });
 
-    it('forwards isPerchPaused to the scheduler deps by identity (Q3 / B4)', () => {
+    it('gives the driver the hour in the perch timezone', () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-01T17:30:00.000Z'));
+        const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue({ runSlot: mock(), stop: mock() });
+        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue({ start: mock(), stop: mock() });
+
+        setupPerchDriverAndScheduler({
+            conductor:   { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) },
+            perchConfig: PERCH_CONFIG,
+            clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
+            ...deliveryDeps(),
+        });
+
+        expect(createPerchDriverSpy.mock.calls[0][0].getCurrentLocalHour()).toBe(9);
+    });
+
+    it('forwards isPerchPaused to the driver deps by identity (Q3 / B4)', () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
-        jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
-        const createPerchSchedulerSpy = jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
+        const fakeScheduler = { start: mock(), stop: mock() };
+        const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
+        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
+        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
         const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
         const isPerchPaused = (): boolean => true;
 
@@ -175,8 +189,7 @@ describe('setupPerchDriverAndScheduler', () => {
             conductor, perchConfig: PERCH_CONFIG, clock, isPerchPaused, ...deliveryDeps(),
         });
 
-        const schedulerArgs = createPerchSchedulerSpy.mock.calls[0][0];
-        expect(schedulerArgs.isPerchPaused).toBe(isPerchPaused);
+        expect(createPerchDriverSpy.mock.calls[0][0].isPerchPaused).toBe(isPerchPaused);
     });
 
     it('wires the scheduler\'s onPerchTrigger to call driver.runSlot', () => {
@@ -185,11 +198,11 @@ describe('setupPerchDriverAndScheduler', () => {
         let capturedTrigger: ((slot: string) => void) | undefined;
         jest.spyOn(agentModule, 'createPerchScheduler').mockImplementation((deps) => {
             capturedTrigger = deps.onPerchTrigger as unknown as (slot: string) => void;
-            return { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+            return { start: mock(), stop: mock() };
         });
 
         setupPerchDriverAndScheduler({
-            conductor:   { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) },
+            conductor:   { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) },
             perchConfig: PERCH_CONFIG,
             clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
             ...deliveryDeps(),
@@ -202,12 +215,12 @@ describe('setupPerchDriverAndScheduler', () => {
 
     it('threads contextBuilder and activityLogger through to the driver when provided', () => {
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue({ runSlot: mock(), stop: mock() });
-        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue({ start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() });
+        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue({ start: mock(), stop: mock() });
         const contextBuilder = { buildPerchContext: mock(async () => '') };
         const activityLogger = { log: mock(async () => undefined) };
 
         setupPerchDriverAndScheduler({
-            conductor:   { submit: mock(async () => makeTurnResult()), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) },
+            conductor:   { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) },
             perchConfig: PERCH_CONFIG,
             clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
             contextBuilder,
@@ -227,24 +240,25 @@ describe('setupPerchDriverAndScheduler', () => {
                 captured = deps.conductor as unknown as { submit: (envelope: unknown, options: unknown) => Promise<TurnResult> };
                 return { runSlot: mock(), stop: mock() };
             });
-            jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue({ start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() });
+            jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue({ start: mock(), stop: mock() });
             return { getConductor: () => captured };
         }
 
         it('delivers a settled \'perch\'-kind turn\'s response to the well-known perch-time channel via conductor.deliver', async () => {
             const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
             const innerSubmit = mock(async () => makeTurnResult({ envelopeId: 'env-perch-1', response: 'Perch summary text' }));
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();
                 return { outcome: 'committed' as const, disposition: 'sent' as const };
             });
+            const deps = deliveryDeps();
             setupPerchDriverAndScheduler({
-                conductor:   { submit: innerSubmit, interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: innerSubmit, deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
-                ...deliveryDeps(),
+                ...deps,
             });
 
             const wrapped = getConductor();
@@ -255,18 +269,20 @@ describe('setupPerchDriverAndScheduler', () => {
             expect(sendEnvelopeResponseSpy).toHaveBeenCalledWith(expect.objectContaining({
                 envelopeId: 'env-perch-1', kind: 'perch', text: 'Perch summary text',
             }));
+            expect(sendEnvelopeResponseSpy.mock.calls[0][0].responseRouter).toBe(deps.responseRouter);
+            expect(sendEnvelopeResponseSpy.mock.calls[0][0].discordCapability).toBe(deps.discordCapability);
         });
 
         it('forces a perch reply to perch-time even if its envelope carries an origin channel', async () => {
             const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: createChannelId('perch-time'), messageIds: ['msg-1'] });
+            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: createChannelId('perch-time'), messageIds: ['msg-1'] });
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();
                 return { outcome: 'committed' as const, disposition: 'sent' as const };
             });
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-origin', response: 'Perch reply' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-origin', response: 'Perch reply' })), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),
@@ -283,14 +299,14 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('an unavailable send fails the conductor delivery with a ResponseUnavailableError, which is logged and not rethrown', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'unavailable' });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockRejectedValue(new ResponseUnavailableError());
             // Like the real conductor.deliver, let a failure of the send callback propagate to the caller.
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 await send();
                 return { outcome: 'committed' as const, disposition: 'sent' as const };
             });
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-unavailable', response: 'Perch reply' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-unavailable', response: 'Perch reply' })), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),
@@ -306,57 +322,12 @@ describe('setupPerchDriverAndScheduler', () => {
             });
         });
 
-        it('delivers a settled wrapup via the router mapping without overriding its channel', async () => {
-            const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
-            const innerSubmit = mock(async () => makeTurnResult({ envelopeId: 'env-wrapup-1', response: 'Wrapping up soon' }));
-            let deliveredTarget: SendOutcome | undefined;
-            const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
-                deliveredTarget = await send();
-                return { outcome: 'committed' as const, disposition: 'sent' as const };
-            });
-            setupPerchDriverAndScheduler({
-                conductor:   { submit: innerSubmit, interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
-                perchConfig: PERCH_CONFIG,
-                clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
-                ...deliveryDeps(),
-            });
-
-            const wrapped = getConductor();
-            await wrapped?.submit({ id: 'env-wrapup-1', kind: 'wrapup' }, { priority: 'normal' });
-
-            // `deliver` journals the target reported by the sender's tagged result.
-            expect(deliveredTarget).toEqual({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] });
-            expect(sendEnvelopeResponseSpy).toHaveBeenCalledWith(expect.objectContaining({
-                envelopeId: 'env-wrapup-1', kind: 'wrapup', channelId: undefined, text: 'Wrapping up soon',
-            }));
-        });
-
-        it('never delivers a \'discord\'-kind turn (handlers.ts already delivers that one itself)', async () => {
-            const { getConductor } = captureDriverConductor();
-            const sendEnvelopeResponseSpy = jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
-            const innerDeliver = mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const }));
-
-            setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-discord-1', response: 'hi' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
-                perchConfig: PERCH_CONFIG,
-                clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
-                ...deliveryDeps(),
-            });
-
-            const wrapped = getConductor();
-            await wrapped?.submit({ id: 'env-discord-1', kind: 'discord' }, { priority: 'normal' });
-
-            expect(innerDeliver).not.toHaveBeenCalled();
-            expect(sendEnvelopeResponseSpy).not.toHaveBeenCalled();
-        });
-
         it('does not deliver when the turn produced no response (null)', async () => {
             const { getConductor } = captureDriverConductor();
             const innerDeliver = mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const }));
 
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeInterruptedTurnResult('env-perch-2')), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeInterruptedTurnResult('env-perch-2')), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),
@@ -378,7 +349,7 @@ describe('setupPerchDriverAndScheduler', () => {
             });
 
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-3', response: 'text' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-3', response: 'text' })), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),
@@ -393,7 +364,7 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('the not-sent sentinel (sent:false, queued:false) is suppressed — no error log, no rejection of the wrapped submit() call', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'skipped', reason: 'no-response' });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' });
             let sendCompleted = false;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 await send();
@@ -402,7 +373,7 @@ describe('setupPerchDriverAndScheduler', () => {
             });
 
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-4', response: 'text' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-4', response: 'text' })), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),
@@ -416,14 +387,14 @@ describe('setupPerchDriverAndScheduler', () => {
 
         it('a queued perch response completes delivery and returns the empty-channel receipt', async () => {
             const { getConductor } = captureDriverConductor();
-            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
             let deliveredTarget: SendOutcome | undefined;
             const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
                 deliveredTarget = await send();
                 return { outcome: 'committed' as const, disposition: 'sent' as const };
             });
             setupPerchDriverAndScheduler({
-                conductor:   { submit: mock(async () => makeTurnResult({ response: 'queued' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                conductor:   { submit: mock(async () => makeTurnResult({ response: 'queued' })), deliver: innerDeliver },
                 perchConfig: PERCH_CONFIG,
                 clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
                 ...deliveryDeps(),

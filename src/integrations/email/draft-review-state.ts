@@ -2,12 +2,13 @@ import { EmailFolder } from '@/config';
 
 export type DraftReviewState = 'rejected_by_admin';
 
+/** Custom keyword flags. WildDuck's HTTP API takes them without a backslash; only IMAP system flags have one. */
 export const DRAFT_STATE_FLAG = {
     rejected_by_admin: 'SendRejectedByAdmin',
 } as const satisfies Record<DraftReviewState, string>;
 
 interface DraftReviewStateReader {
-    searchByKeyword: (mailboxPath: string, keyword: string) => Promise<number[]>
+    searchByKeyword: (mailboxPath: string, keyword: string) => Promise<{ uids: number[], hasMore: boolean }>
 }
 
 interface DraftReviewStateWriter {
@@ -17,7 +18,7 @@ interface DraftReviewStateWriter {
 export async function searchDraftsByReviewState(
     client: DraftReviewStateReader,
     state: DraftReviewState
-): Promise<number[]> {
+): ReturnType<DraftReviewStateReader['searchByKeyword']> {
     return client.searchByKeyword(EmailFolder.Drafts, DRAFT_STATE_FLAG[state]);
 }
 

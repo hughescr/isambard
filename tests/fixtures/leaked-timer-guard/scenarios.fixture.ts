@@ -35,6 +35,7 @@ afterAll(() => {
     }
     // eslint-disable-next-line n/no-sync -- remove the real temporary module; node:fs/promises is mocked by tests/setup.ts
     rmSync(preloadDir, { recursive: true, force: true });
+    void fetch('http://file-end.test/').catch(() => undefined);
 });
 
 // Module scope: created before any test of this file starts, and deliberately NOT cleaned up by this
@@ -120,6 +121,11 @@ describe('scenarios', () => {
         const startWatchdog = requireModule(preloadFile) as (intervalMs: number) => () => void;
         const stop = startWatchdog(LEAK_MS + 11);
         stop();
+    });
+
+    // Not a timer, but the same shared afterEach must fail it (tests/helpers/network-guard.ts)
+    test('SCENARIO network request whose refusal is caught', async () => {
+        await fetch('http://caught.test/').catch(() => undefined);
     });
 
     // Concurrent tests cannot be attributed, so BOTH must fail (even B, which leaks nothing)

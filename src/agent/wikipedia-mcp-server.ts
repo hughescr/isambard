@@ -1,7 +1,7 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpErrorResult, mcpJsonResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpErrorResult, mcpJsonResult } from './mcp-helpers';
 
 const WIKIPEDIA_API_URL = 'https://en.wikipedia.org/api/rest_v1/page/random/summary';
 
@@ -21,6 +21,8 @@ const WIKIPEDIA_HEADERS = {
  * giving the agent a serendipitous entry point into unexpected topics.
  */
 export function createWikipediaMCPServer() {
+    const tool = createToolMaker();
+
     return createSdkMcpServer({
         name:    'wikipedia',
         version: '1.0.0',
@@ -29,7 +31,7 @@ export function createWikipediaMCPServer() {
                 'getRandomArticle',
                 'Fetch a random Wikipedia article summary. Returns structured JSON with title, extract, description, thumbnail URL, and full article URL.',
                 {},
-                withToolErrorHandling('getRandomArticle', async (): Promise<CallToolResult> => {
+                async (): Promise<CallToolResult> => {
                     const response = await fetch(WIKIPEDIA_API_URL, {
                         headers:  WIKIPEDIA_HEADERS,
                         redirect: 'follow',
@@ -41,14 +43,14 @@ export function createWikipediaMCPServer() {
 
                     const data: unknown = await response.json();
                     return mcpJsonResult(data);
-                }),
+                },
                 { annotations: { title: 'Get Random Article', readOnlyHint: true, idempotentHint: false } }
             ),
             tool(
                 'getArticle',
                 'Fetch a Wikipedia article\'s full source content by title. Returns JSON with title, source (wikitext), and metadata.',
                 { title: z.string().describe('The Wikipedia article title (e.g. "Albert Einstein", "Quantum_mechanics")') },
-                withToolErrorHandling('getArticle', async ({ title }): Promise<CallToolResult> => {
+                async ({ title }): Promise<CallToolResult> => {
                     const url = `https://en.wikipedia.org/w/rest.php/v1/page/${encodeURIComponent(title)}`;
                     const response = await fetch(url, {
                         headers:  WIKIPEDIA_HEADERS,
@@ -61,7 +63,7 @@ export function createWikipediaMCPServer() {
 
                     const data: unknown = await response.json();
                     return mcpJsonResult(data);
-                }),
+                },
                 { annotations: { title: 'Get Article', readOnlyHint: true, idempotentHint: true } }
             ),
         ],

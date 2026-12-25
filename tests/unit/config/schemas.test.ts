@@ -10,7 +10,6 @@ import {
     emailPreviewConfigSchema,
     discordConfigSchema,
     bskyConfigSchema,
-    browserConfigSchema,
     configSchema,
     quotaConfigSchema,
     perchConfigSchema,
@@ -155,8 +154,7 @@ describe('agentConfigSchema', () => {
         expect(result.success).toBe(false);
     });
 
-    // Session-peers block 5 (docs/plans/session-peers-and-quota.md): quota thresholds and the
-    // perch ceiling.
+    // Quota thresholds and the perch ceiling.
     test('should fill in the whole quota block when it is not provided', () => {
         const result = agentConfigSchema.safeParse({ oauthToken: 'test-token' });
 
@@ -233,22 +231,6 @@ describe('emailConfigSchema', () => {
         wildDuckApiUrl: 'https://wildduck.example.com',
     };
 
-    test('should apply default sseReconnectDelayMs = 5000 when not provided', () => {
-        const result = emailConfigSchema.safeParse(validEmailBase);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.sseReconnectDelayMs).toBe(5000);
-        }
-    });
-
-    test('should apply default pollFallbackMs = 300000 when not provided', () => {
-        const result = emailConfigSchema.safeParse(validEmailBase);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.pollFallbackMs).toBe(300_000);
-        }
-    });
-
     test('should apply default maxBodySizeBytes = 50000 when not provided', () => {
         const result = emailConfigSchema.safeParse(validEmailBase);
         expect(result.success).toBe(true);
@@ -276,8 +258,6 @@ describe('emailConfigSchema', () => {
     test('should accept custom values for all optional fields', () => {
         const fullConfig = {
             ...validEmailBase,
-            sseReconnectDelayMs:            10_000,
-            pollFallbackMs:                 60_000,
             maxBodySizeBytes:               25_000,
             sendReservoirCapacity:          48,
             sendReservoirRefillRatePerHour: 2,
@@ -286,8 +266,6 @@ describe('emailConfigSchema', () => {
         const result = emailConfigSchema.safeParse(fullConfig);
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.sseReconnectDelayMs).toBe(10_000);
-            expect(result.data.pollFallbackMs).toBe(60_000);
             expect(result.data.maxBodySizeBytes).toBe(25_000);
             expect(result.data.sendReservoirCapacity).toBe(48);
             expect(result.data.sendReservoirRefillRatePerHour).toBe(2);
@@ -601,8 +579,6 @@ describe('configSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.email?.wildDuckApiUrl).toBe('https://wildduck.example.com');
-            expect(result.data.email?.sseReconnectDelayMs).toBe(5000);
-            expect(result.data.email?.pollFallbackMs).toBe(300_000);
         }
     });
 
@@ -719,22 +695,15 @@ describe('configSchema', () => {
 
 describe('perchConfigSchema', () => {
     test('keeps provided duration fields', () => {
-        const result = perchConfigSchema.parse({ slotWindowMinutes: 30, wrapUpLeadMinutes: 7 })!;
-
-        expect(result.slotWindowMinutes).toBe(30);
-        expect(result.wrapUpLeadMinutes).toBe(7);
+        expect(perchConfigSchema.parse({ slotWindowMinutes: 30 })!.slotWindowMinutes).toBe(30);
     });
 
     test('rejects non-positive duration fields', () => {
         expect(perchConfigSchema.safeParse({ slotWindowMinutes: 0 }).success).toBe(false);
-        expect(perchConfigSchema.safeParse({ wrapUpLeadMinutes: 0 }).success).toBe(false);
     });
 
     test('supplies canonical duration defaults when no duration fields are provided', () => {
-        const result = perchConfigSchema.parse({})!;
-
-        expect(result.slotWindowMinutes).toBe(45);
-        expect(result.wrapUpLeadMinutes).toBe(5);
+        expect(perchConfigSchema.parse({})!.slotWindowMinutes).toBe(45);
     });
 
     test('applies the operational schedule defaults when only the feature is enabled', () => {
@@ -745,7 +714,6 @@ describe('perchConfigSchema', () => {
             expect(result.data).toMatchObject({
                 intervalMinutes:   60,
                 slotWindowMinutes: 45,
-                wrapUpLeadMinutes: 5,
             });
         }
     });
@@ -843,8 +811,12 @@ describe('perchConfigSchema', () => {
         expect(result.success).toBe(false);
     });
 
+    test('refuses to force the hours outside every slot', () => {
+        expect(perchConfigSchema.safeParse({ testMode: { triggerOnStartup: true, forceSlot: 'unscheduled' } }).success).toBe(false);
+    });
+
     test('should accept all valid forceSlot enum values', () => {
-        const validSlots = ['pre-dawn', 'mid-morning', 'afternoon', 'evening', 'late-night'] as const;
+        const validSlots = ['pre-dawn', 'mid-morning', 'wikipedia', 'afternoon', 'evening', 'late-night'] as const;
 
         for(const slot of validSlots) {
             const config = {
@@ -962,105 +934,6 @@ describe('perchConfigSchema', () => {
 
         const result = perchConfigSchema.safeParse(configWithInvalidInterruptGrace);
         expect(result.success).toBe(false);
-    });
-});
-
-describe('browserConfigSchema', () => {
-    test('should apply all defaults when given empty object', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('auto');
-            expect(result.data.viewportWidth).toBe(1280);
-            expect(result.data.viewportHeight).toBe(800);
-            expect(result.data.navigationTimeoutMs).toBe(30_000);
-            expect(result.data.actionTimeoutMs).toBe(10_000);
-            expect(result.data.maxScreenshotBytes).toBe(2_000_000);
-            expect(result.data.maxTextBytes).toBe(100_000);
-            expect(result.data.dataStorePath).toBeUndefined();
-            expect(result.data.chromePath).toBeUndefined();
-            expect(result.data.allowlist).toBeUndefined();
-        }
-    });
-
-    test('should accept backend = webkit', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'webkit' });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('webkit');
-        }
-    });
-
-    test('should accept backend = chrome', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'chrome' });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.backend).toBe('chrome');
-        }
-    });
-
-    test('should reject invalid backend value', () => {
-        const result = browserConfigSchema.safeParse({ backend: 'firefox' });
-        expect(result.success).toBe(false);
-    });
-
-    test('should accept custom viewport dimensions', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 1920, viewportHeight: 1080 });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.viewportWidth).toBe(1920);
-            expect(result.data.viewportHeight).toBe(1080);
-        }
-    });
-
-    test('should accept optional dataStorePath and chromePath', () => {
-        const result = browserConfigSchema.safeParse({
-            dataStorePath: '/tmp/browser-data',
-            chromePath:    '/usr/bin/google-chrome',
-        });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.dataStorePath).toBe('/tmp/browser-data');
-            expect(result.data.chromePath).toBe('/usr/bin/google-chrome');
-        }
-    });
-
-    test('should accept allowlist array', () => {
-        const result = browserConfigSchema.safeParse({ allowlist: ['example.com', '*.github.com'] });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.allowlist).toEqual(['example.com', '*.github.com']);
-        }
-    });
-
-    // FIX 20: viewport dimensions have upper bound 4096
-    test('should reject viewportWidth below 320', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 100 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportWidth above 4096', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 99_999 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportHeight below 320', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 100 });
-        expect(result.success).toBe(false);
-    });
-
-    test('should reject viewportHeight above 4096', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 99_999 });
-        expect(result.success).toBe(false);
-    });
-
-    test('enforces the viewport bounds immediately inside and outside each edge', () => {
-        for(const dimension of ['viewportWidth', 'viewportHeight'] as const) {
-            expect(browserConfigSchema.safeParse({ [dimension]: 319 }).success).toBe(false);
-            expect(browserConfigSchema.safeParse({ [dimension]: 320 }).success).toBe(true);
-            expect(browserConfigSchema.safeParse({ [dimension]: 4096 }).success).toBe(true);
-            expect(browserConfigSchema.safeParse({ [dimension]: 4097 }).success).toBe(false);
-        }
     });
 });
 
@@ -1216,7 +1089,6 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverEnabled).toBe(false);
-            expect(result.data.bskyForYouEnabled).toBe(false);
             expect(result.data.bskyNotificationsEnabled).toBe(false);
             expect(result.data.activityLogEnabled).toBe(false);
         }
@@ -1227,7 +1099,6 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverCacheMs).toBe(30 * 60_000);
-            expect(result.data.bskyForYouCacheMs).toBe(30 * 60_000);
             expect(result.data.bskyNotificationsCacheMs).toBe(30 * 60_000);
             expect(result.data.activityLogCacheMs).toBe(15 * 60_000);
         }
@@ -1238,7 +1109,7 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverEnabled).toBe(true);
-            expect(result.data.bskyForYouEnabled).toBe(false);
+            expect(result.data.bskyNotificationsEnabled).toBe(false);
         }
     });
 
@@ -1249,7 +1120,7 @@ describe('idleSignalsConfigSchema', () => {
             expect(result.data.bskyDiscoverCacheMs).toBe(5000);
             expect(result.data.activityLogCacheMs).toBe(60_000);
             // Other TTLs still default
-            expect(result.data.bskyForYouCacheMs).toBe(30 * 60_000);
+            expect(result.data.bskyNotificationsCacheMs).toBe(30 * 60_000);
         }
     });
 
@@ -1266,11 +1137,9 @@ describe('idleSignalsConfigSchema', () => {
     test('all flags on with custom TTLs round-trips correctly', () => {
         const input = {
             bskyDiscoverEnabled:      true,
-            bskyForYouEnabled:        true,
             bskyNotificationsEnabled: true,
             activityLogEnabled:       true,
             bskyDiscoverCacheMs:      10_000,
-            bskyForYouCacheMs:        20_000,
             bskyNotificationsCacheMs: 30_000,
             activityLogCacheMs:       40_000,
         };
@@ -1293,7 +1162,7 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.presence?.idleSignals?.bskyDiscoverEnabled).toBe(true);
-            expect(result.data.presence?.idleSignals?.bskyForYouEnabled).toBe(false);
+            expect(result.data.presence?.idleSignals?.bskyNotificationsEnabled).toBe(false);
         }
     });
 
@@ -1363,66 +1232,6 @@ describe('sessionConfigSchema', () => {
 
     test('accepts an explicit timezone override', () => {
         expect(sessionConfigSchema.parse({ timezone: 'America/New_York' }).timezone).toBe('America/New_York');
-    });
-
-    // Q11: compactThresholdMinPercent/compactThresholdMaxPercent/compactTargetIntervalMs are
-    // independently-optional band inputs for the compaction threshold tuner (compaction-tuner.ts)
-    // — no default, no cross-field validation here (band collapse is resolved in the tuner).
-    test('compactThresholdMinPercent, compactThresholdMaxPercent, and compactTargetIntervalMs are undefined by default', () => {
-        const parsed = sessionConfigSchema.parse({});
-        expect(parsed.compactThresholdMinPercent).toBeUndefined();
-        expect(parsed.compactThresholdMaxPercent).toBeUndefined();
-        expect(parsed.compactTargetIntervalMs).toBeUndefined();
-    });
-
-    test('accepts valid values for compactThresholdMinPercent, compactThresholdMaxPercent, and compactTargetIntervalMs', () => {
-        const parsed = sessionConfigSchema.parse({
-            compactThresholdMinPercent: 40,
-            compactThresholdMaxPercent: 80,
-            compactTargetIntervalMs:    900_000,
-        });
-        expect(parsed.compactThresholdMinPercent).toBe(40);
-        expect(parsed.compactThresholdMaxPercent).toBe(80);
-        expect(parsed.compactTargetIntervalMs).toBe(900_000);
-    });
-
-    test('rejects a non-integer compactThresholdMinPercent', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMinPercent: 40.5 }).success).toBe(false);
-    });
-
-    test('rejects a non-positive compactThresholdMinPercent', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMinPercent: 0 }).success).toBe(false);
-        expect(sessionConfigSchema.safeParse({ compactThresholdMinPercent: -5 }).success).toBe(false);
-    });
-
-    test('rejects a compactThresholdMinPercent above 100', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMinPercent: 101 }).success).toBe(false);
-    });
-
-    test('rejects a non-integer compactThresholdMaxPercent', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMaxPercent: 80.1 }).success).toBe(false);
-    });
-
-    test('rejects a non-positive compactThresholdMaxPercent', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMaxPercent: 0 }).success).toBe(false);
-        expect(sessionConfigSchema.safeParse({ compactThresholdMaxPercent: -5 }).success).toBe(false);
-    });
-
-    test('rejects a compactThresholdMaxPercent above 100', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMaxPercent: 101 }).success).toBe(false);
-    });
-
-    test('accepts the maximum percentage for either compaction-threshold band edge', () => {
-        expect(sessionConfigSchema.safeParse({ compactThresholdMinPercent: 100, compactThresholdMaxPercent: 100 }).success).toBe(true);
-    });
-
-    test('rejects a non-integer compactTargetIntervalMs', () => {
-        expect(sessionConfigSchema.safeParse({ compactTargetIntervalMs: 900_000.5 }).success).toBe(false);
-    });
-
-    test('rejects a non-positive compactTargetIntervalMs', () => {
-        expect(sessionConfigSchema.safeParse({ compactTargetIntervalMs: 0 }).success).toBe(false);
-        expect(sessionConfigSchema.safeParse({ compactTargetIntervalMs: -1 }).success).toBe(false);
     });
 
     // #97: how long a requested reopen waits for the old session's background tasks.

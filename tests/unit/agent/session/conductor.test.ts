@@ -108,7 +108,6 @@ interface Harness {
     resumeStore:      FakeResumeStore
     ledgerStore:      LedgerStore
     logger:           { info: ReturnType<typeof jest.fn>, warn: ReturnType<typeof jest.fn>, error: ReturnType<typeof jest.fn>, debug: ReturnType<typeof jest.fn> }
-    readRss:          ReturnType<typeof jest.fn>
     /** The `buildBootBundle` override, when a test passed a `jest.fn` one — so its calls can be read back. */
     buildBootBundle?: ReturnType<typeof jest.fn>
 }
@@ -123,7 +122,6 @@ function build(overrides: Partial<CreateConductorParams> = {}, queryFnOptions: F
     const resumeStore = new FakeResumeStore();
     const ledgerStore = createLedgerStore('conversation', { logger: { error: jest.fn() } });
     const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
-    const readRss = jest.fn(() => 4096);
 
     const conductor = createConductor({
         role:         'conversation',
@@ -132,7 +130,6 @@ function build(overrides: Partial<CreateConductorParams> = {}, queryFnOptions: F
         // a reopen's resume-vs-fresh choice is directly observable.
         buildOptions: (resume?: string) => (resume === undefined ? {} : { resume }),
         clock,
-        readRss,
         ledgerStore,
         config:       DEFAULT_CONFIG,
         retryPolicy:  FAST_RETRY_POLICY,
@@ -143,7 +140,7 @@ function build(overrides: Partial<CreateConductorParams> = {}, queryFnOptions: F
     });
 
     return {
-        conductor, instances, clock, journal, resumeStore, ledgerStore, logger, readRss,
+        conductor, instances, clock, journal, resumeStore, ledgerStore, logger,
         buildBootBundle: overrides.buildBootBundle as ReturnType<typeof jest.fn> | undefined,
     };
 }
@@ -851,7 +848,7 @@ describe('createConductor', () => {
             await flush();
             expect(h.conductor.status().turn?.kind).toBe('catchup');
             expect(h.ledgerStore.get().turn?.kind).toBe('catchup');
-            expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.05, lastTurnUsd: 0.05 });
+            expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.05 });
             expect(h.journal.byKind('turn_completed')).toHaveLength(1);
 
             h.instances[0].emit(frames.resultSuccess({ result: 'second answer', total_cost_usd: 0.08, ...frames.echoOf(secondTurn) }));
@@ -1136,7 +1133,7 @@ describe('createConductor', () => {
         });
 
         describe('the acknowledgement\'s running cost total', () => {
-            it('restores a resumed session\'s cost baseline, so the first turn is charged only its own delta', async () => {
+            it('restores a resumed session\'s cost baseline before its first turn', async () => {
                 const h = build();
                 await h.resumeStore.save('conversation', 'sess-old');
                 await openWith(h, 'sess-old');
@@ -1144,13 +1141,13 @@ describe('createConductor', () => {
 
                 h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 0.030103 });
                 await flush();
-                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.030103, lastTurnUsd: 0 });
+                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.030103 });
 
                 const submitted = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
                 await flush();
                 h.instances[0].emit(frames.resultSuccess({ total_cost_usd: 0.0320696, ...frames.echoOf(h.instances[0].consumedPrompts[1]) }));
                 await submitted;
-                expect(h.ledgerStore.get().cost.lastTurnUsd).toBeCloseTo(0.0019666, 10);
+                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.0320696 });
             });
 
             it('restores the baseline even when the acknowledgement lands after a turn has begun', async () => {
@@ -1164,10 +1161,11 @@ describe('createConductor', () => {
                 h.instances[0].emitAck(handshake, { total_cost_usd: 0.030103 });
                 await flush();
                 expect(h.ledgerStore.get().turn?.kind).toBe('discord');
+                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.030103 });
                 h.instances[0].emit(frames.resultSuccess({ total_cost_usd: 0.0320696, ...frames.echoOf(turn) }));
                 await submitted;
 
-                expect(h.ledgerStore.get().cost.lastTurnUsd).toBeCloseTo(0.0019666, 10);
+                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.0320696 });
             });
 
             it('an acknowledgement that lands before open() has journaled session_opened is applied after it, not wiped by its reset', async () => {
@@ -1241,7 +1239,7 @@ describe('createConductor', () => {
                 // Background subagent spend lands in the running total between turns.
                 h.instances[0].emitAck(h.instances[0].consumedPrompts[2], { total_cost_usd: 1.3 });
                 await flush();
-                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 1.3, lastTurnUsd: 0.4 });
+                expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 1.3 });
 
                 const second = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
                 await flush();
@@ -1393,19 +1391,6 @@ describe('createConductor', () => {
             expect(h.journal.byKind('turn_completed')).toEqual([
                 { type: 'turn_completed', at: expect.any(Date), envelopeId: envelope.id, kind: 'discord' },
             ]);
-        });
-
-        it('process_tick (readRss) is dispatched on every result', async () => {
-            const h = build();
-            await openWith(h);
-            const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.instances[0].emit(frames.resultSuccess());
-            await resultPromise;
-
-            expect(h.readRss).toHaveBeenCalled();
-            expect(h.ledgerStore.get().process.rssBytes).toBe(4096);
         });
 
         it('a human envelope submitted for a different channel while a discord turn runs is queued, not interrupted, and runs after — human still ordered ahead of an already-queued other-priority envelope', async () => {
@@ -1633,16 +1618,6 @@ describe('createConductor', () => {
             const result = await resultPromise;
 
             expect(result.status).toBe('completed');
-        });
-
-        it('never dispatches envelope_queued on the ledger: appendWithoutTurn never opens a turn, so the "other" gauge stays at 0', async () => {
-            const h = build();
-            await openWith(h);
-
-            h.conductor.appendWithoutTurn(notificationEnvelope());
-            await flush();
-
-            expect(h.ledgerStore.get().queued).toEqual({ human: 0, other: 0 });
         });
 
         it('is a no-op before open() has assigned a live queue: does not throw and pushes nothing', () => {
@@ -2097,22 +2072,6 @@ describe('createConductor', () => {
             expect(h.journal.byKind('task_finished')).toHaveLength(21);
         });
 
-        it('an explicit task_lost ledger event journals the named task as lost', async () => {
-            const h = build();
-            await openWith(h);
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            h.instances[0].emit(frames.taskStarted({ task_id: 'task-1', description: 'lost by supervisor' }));
-            await flush();
-
-            h.ledgerStore.dispatch({ type: 'task_lost', taskId: 'task-1', at: new Date(1) });
-
-            expect(h.journal.byKind('task_lost')).toEqual([
-                { type: 'task_lost', at: expect.any(Date), taskId: 'task-1', description: 'lost by supervisor' },
-            ]);
-            expect(h.journal.byKind('task_finished')).toEqual([]);
-        });
-
         it('tasks still in flight when a mid-life reopen wipes the ledger\'s task list are journaled task_lost, not task_finished', async () => {
             const h = build();
             await openWith(h, 'sess-1');
@@ -2485,8 +2444,6 @@ describe('createConductor', () => {
             expect(h.journal.byKind('compaction_failed')).toEqual([
                 { type: 'compaction_failed', at: expect.any(Date), error: 'timeout' },
             ]);
-            // The timeout's interrupt dispatches interrupt_requested re-entrantly from inside the
-            // failure's own ledger notification; that must not journal a completion as well.
             expect(h.journal.byKind('compaction_completed')).toEqual([]);
             // Releasing the guard's own bookkeeping is not enough — the stuck turn itself must be
             // interrupted, or processQueue() stays blocked on currentTurn !== null forever.
@@ -2612,22 +2569,6 @@ describe('createConductor', () => {
             await resultPromise;
         });
 
-        it('records queue-to-first-token latency by envelope kind on the first assistant frame of a turn', async () => {
-            const h = build();
-            await openWith(h);
-            const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.clock.advance(250);
-            h.instances[0].emit(frames.assistantText('first token'));
-            await flush();
-
-            expect(h.ledgerStore.get().latency.bySource.discord).toBe(250);
-
-            h.instances[0].emit(frames.resultSuccess());
-            await resultPromise;
-        });
-
         it('a submit held by a PreCompact-started compaction with no turn running starts once PostCompact completes it, journaling compaction_completed exactly once', async () => {
             const h = build();
             await openWith(h);
@@ -2710,7 +2651,6 @@ describe('createConductor', () => {
                 { type: 'compaction_started', trigger: 'manual', at: new Date(1234) },
                 { type: 'compaction_completed', at: new Date(1234) },
             ]);
-            expect(h.ledgerStore.get().context.lastCompactionAt).toEqual(new Date(1234));
         });
 
         it('a guard failure dispatches compaction_failed with its reason, stamped with the conductor clock', async () => {
@@ -2822,15 +2762,16 @@ describe('createConductor', () => {
             expect(h.journal.byKind('compaction_started')).toHaveLength(2);
         });
 
-        it('a compact_boundary frame while no compaction is in progress journals nothing and stamps no lastCompactionAt', async () => {
+        it('a compact_boundary frame while no compaction is in progress journals nothing and leaves the ledger as it was', async () => {
             const h = build();
             await openWith(h);
+            const before = h.ledgerStore.get();
 
             h.instances[0].emit(frames.compactBoundary());
             await flush();
 
             expect(h.journal.byKind('compaction_completed')).toEqual([]);
-            expect(h.ledgerStore.get().context.lastCompactionAt).toBeUndefined();
+            expect(h.ledgerStore.get()).toBe(before);
         });
 
         it('a system frame other than compact_boundary does not complete an in-progress compaction', async () => {
@@ -2937,20 +2878,21 @@ describe('createConductor', () => {
         });
     });
 
-    describe('getCompactionThresholdPercent()/setCompactionThresholdPercent()', () => {
-        it('getCompactionThresholdPercent returns config.compactThresholdPercent immediately after construction', () => {
-            const h = build();
+    it.each([
+        { percentage: 41, compactions: 0 },
+        { percentage: 42, compactions: 1 },
+    ])('with config.compactThresholdPercent 42, a turn that ends at $percentage percent starts $compactions compaction(s)', async ({ percentage, compactions }) => {
+        const h = build({ config: sessionConfigSchema.parse({ compactThresholdPercent: 42 }) });
+        await openWith(h);
+        h.instances[0].scriptContextUsage(frames.contextUsage({ percentage }));
 
-            expect(h.conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-        });
+        const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+        await flush();
+        h.instances[0].emit(frames.resultSuccess());
+        await result;
+        await flush();
 
-        it('setCompactionThresholdPercent followed by getCompactionThresholdPercent round-trips through to the private guard', () => {
-            const h = build();
-
-            h.conductor.setCompactionThresholdPercent(42);
-
-            expect(h.conductor.getCompactionThresholdPercent()).toBe(42);
-        });
+        expect(h.journal.byKind('compaction_started')).toHaveLength(compactions);
     });
 
     describe('is_error retry via retryPolicy', () => {
@@ -3745,6 +3687,169 @@ describe('createConductor', () => {
             h.instances[2].fail(new Error('newer current handle crashed'));
             await flush();
             expect(h.instances).toHaveLength(5);
+        });
+    });
+
+    describe('a session that cannot be replaced (#282)', () => {
+        const crash = (h: Harness): void => {
+            h.instances[0].fail(new Error('worker crashed'));
+        };
+        const requestReopen = (h: Harness): void => {
+            h.conductor.requestReopen('an identity change');
+        };
+
+        /** Opens a session, lets `start` take it away, and fails both attempts to replace it. */
+        async function loseSession(h: Harness, start: (h: Harness) => void): Promise<void> {
+            await openWith(h, 'sess-1');
+            start(h);
+            await flush();
+            h.instances[1].fail(new Error('resume failed'));
+            await flush();
+            h.instances[2].fail(new Error('fresh open failed'));
+            await flush();
+        }
+
+        it.each([
+            ['a crash', crash],
+            ['a requested reopen', requestReopen],
+        ])('reports the loss once after %s, when submits are already refused', async (_name, start) => {
+            const lifecycles: string[] = [];
+            const h = build({ onSessionLost: () => {
+                lifecycles.push(h.conductor.status().lifecycle);
+            } });
+            await loseSession(h, start);
+
+            expect(lifecycles).toEqual(['failed']);
+        });
+
+        it('lets the report shut the conductor down without waiting for a deadline', async () => {
+            let shutDown = false;
+            const h = build({ onSessionLost: () => {
+                void h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 }).then(() => {
+                    shutDown = true;
+                    return undefined;
+                });
+            } });
+            await loseSession(h, crash);
+
+            expect(shutDown).toBe(true);
+            expect(h.conductor.status().lifecycle).toBe('closed');
+        });
+
+        it('gives up quietly when nobody listens', async () => {
+            const h = build();
+            await loseSession(h, crash);
+
+            expect(h.conductor.status().lifecycle).toBe('failed');
+        });
+
+        it('reports nothing when the session is replaced', async () => {
+            const onSessionLost = jest.fn();
+            const h = build({ onSessionLost });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].fail(new Error('resume failed'));
+            await flush();
+            h.instances[2].emit(frames.init('sess-2'));
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('open');
+            expect(onSessionLost).not.toHaveBeenCalled();
+        });
+
+        it('reports nothing when a shutdown has begun', async () => {
+            const onSessionLost = jest.fn();
+            const h = build({ onSessionLost });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            h.instances[1].fail(new Error('resume failed'));
+            await stopping;
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('closed');
+            expect(onSessionLost).not.toHaveBeenCalled();
+        });
+
+        it('reports once when a replacement dies before it is saved, and both reopens then fail', async () => {
+            const onSessionLost = jest.fn();
+            const save = deferred<void>();
+            let saves = 0;
+            const resumeStore = {
+                load: () => Promise.resolve(undefined),
+                save: () => {
+                    saves += 1;
+                    return saves === 2 ? save.promise : Promise.resolve();
+                },
+            };
+            const h = build({ onSessionLost, resumeStore });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[1].fail(new Error('the replacement crashed too'));
+            await flush();
+            save.reject(new Error('database busy'));
+            await flush();
+            expect(h.instances).toHaveLength(4);
+
+            h.instances[3].fail(new Error('the fresh open of the first reopen failed'));
+            await flush();
+            h.instances[2].fail(new Error('the resume of the second reopen failed'));
+            await flush();
+            h.instances[4].fail(new Error('the fresh open of the second reopen failed'));
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('failed');
+            expect(onSessionLost).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('submit() with canStart (#318)', () => {
+        it('is asked when the envelope leaves the queue, not while it waits; a refusal withdraws it and the next one runs', async () => {
+            const h = build();
+            await openWith(h);
+            void h.conductor.submit(discordEnvelope({ channelId: createChannelId('chan-A') }), { priority: 'normal' });
+            const controller = new AbortController();
+            const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+            const canStart = jest.fn(() => false);
+            const refusedEnvelope = discordEnvelope({ channelId: createChannelId('chan-B') });
+            const refused = h.conductor.submit(refusedEnvelope, { priority: 'normal', signal: controller.signal, canStart });
+            void h.conductor.submit(discordEnvelope({ channelId: createChannelId('chan-C') }), { priority: 'normal' });
+            await flush();
+            expect(canStart).not.toHaveBeenCalled();
+
+            h.instances[0].emit(frames.resultSuccess());
+            expect(await refused).toEqual({
+                status: 'withdrawn', envelopeId: refusedEnvelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
+            });
+            await flush();
+
+            expect(canStart).toHaveBeenCalledTimes(1);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+            expect(h.ledgerStore.get().turn).toMatchObject({ channelId: createChannelId('chan-C') });
+        });
+
+        it('is asked again before a retry', async () => {
+            const h = build();
+            await openWith(h);
+            const canStart = jest.fn(() => true);
+            const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'normal', canStart });
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(1);
+
+            canStart.mockReturnValue(false);
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await flush();
+            h.clock.advance(FAST_RETRY_POLICY.baseDelayMs);
+
+            await expect(resultPromise).resolves.toMatchObject({ status: 'withdrawn' });
+            expect(canStart).toHaveBeenCalledTimes(2);
+            expect(turnPrompts(h.instances[0])).toHaveLength(1);
         });
     });
 
@@ -6807,13 +6912,6 @@ describe('createConductor', () => {
                 { type: 'task_finished', at: expect.any(Date), taskId: '', description: 'empty id task', outcome: 'completed' },
             ]);
 
-            h.instances[0].emit(frames.taskStarted({ task_id: '', description: 'lost empty id task' }));
-            await flush();
-            h.ledgerStore.dispatch({ type: 'task_lost', taskId: '', at: new Date(h.clock.now()) });
-            expect(h.journal.byKind('task_lost')).toEqual([
-                { type: 'task_lost', at: expect.any(Date), taskId: '', description: 'lost empty id task' },
-            ]);
-
             h.instances[0].emit(frames.taskStarted({ task_id: '', description: 'crash-lost empty id task' }));
             await flush();
             h.instances[0].fail(new Error('worker crashed'));
@@ -6821,7 +6919,6 @@ describe('createConductor', () => {
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
             expect(h.journal.byKind('task_lost')).toEqual([
-                { type: 'task_lost', at: expect.any(Date), taskId: '', description: 'lost empty id task' },
                 { type: 'task_lost', at: expect.any(Date), taskId: 'other-task', description: 'another task' },
                 { type: 'task_lost', at: expect.any(Date), taskId: '', description: 'crash-lost empty id task' },
             ]);
@@ -7663,26 +7760,6 @@ describe('createConductor', () => {
 
                 expect(h.instances).toHaveLength(2);
                 expect(handshakeTextOf(h.instances[1])).toContain('[BOOT] Session reopened at 1970-01-01T00:00:19.000Z ');
-            });
-
-            it('an explicitly lost task releases the hold at once, with no settle window', async () => {
-                const h = build();
-                await openWithBackgroundTask(h);
-                h.conductor.requestReopen('an identity change');
-                await advance(h, 10_000);
-
-                h.ledgerStore.dispatch({ type: 'task_lost', taskId: 'task-bg-1', at: new Date(h.clock.now()) });
-                await flush();
-                expect(h.instances).toHaveLength(1);
-                expect(h.clock.pending()).toBe(1);
-                await advance(h, 0);
-
-                expect(h.instances).toHaveLength(2);
-                expect(handshakeTextOf(h.instances[1])).toBe([
-                    `[BOOT] Session reopened at 1970-01-01T00:00:10.000Z ${REQUESTED_OPENING}`,
-                    RESUMED_CONTINUITY,
-                    HANDSHAKE_SUFFIX,
-                ].join('\n\n'));
             });
 
             it('a second request during the wait keeps the ORIGINAL deadline and applies the later reason', async () => {

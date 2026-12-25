@@ -15,7 +15,6 @@ import { ResponseRouter } from '@/integrations/discord/channel-registry/response
 import * as handlersModule from '@/integrations/discord/handlers';
 import type { IngressGate } from '@/integrations/discord/ingress-gate';
 import type { MessageCoordinator } from '@/integrations/discord/message-coordinator';
-import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { initializeChannelRegistry, setupChannelCleanupHandlers, setupMessageProcessing } from '@/integrations/discord/setup/event-handler-setup';
 import { createChannelId, createGuildId } from '@/integrations/discord/types';
 import type { ServiceHealthRegistry } from '@/services';
@@ -54,10 +53,10 @@ describe('initializeChannelRegistry', () => {
         } as unknown as ChannelRegistryManager;
     }
 
-    function makeClient(): Client {
+    function makeClient(send: () => Promise<unknown> = mock(async () => ({}))): Client {
         return {
             channels: {
-                fetch: mock(async () => ({ send: mock(async () => ({})) })),
+                fetch: mock(async () => ({ send })),
             },
         } as unknown as Client;
     }
@@ -152,7 +151,7 @@ describe('initializeChannelRegistry', () => {
         const infoSpy = spyOn(loggerModule.logger, 'info');
         spies.push(infoSpy, spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 2, updated: 3, errors: [{ guildId: 'guild-1', error: 'partial' }] }), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), undefined, healthRegistry);
+        initializeChannelRegistry(client, registry, makeResponseRouter(), healthRegistry);
         await Promise.resolve();
         await Promise.resolve();
         await Promise.resolve();
@@ -192,11 +191,11 @@ describe('initializeChannelRegistry', () => {
 
         initializeChannelRegistry(client, registry, makeResponseRouter());
 
-        // Flush through catch block and then the finally-style setup call
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        // Flush through the catch block's notice and then the finally-style setup call
+        for(let i = 0; i < 12; i++) {
+            // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
+            await Promise.resolve();
+        }
 
         expect(setupSpy).toHaveBeenCalledWith(client, registry);
     });
@@ -219,7 +218,7 @@ describe('initializeChannelRegistry', () => {
         expect(discoverSpy).not.toHaveBeenCalled();
     });
 
-    test('when discovery fails and rateLimiter provided, notificationContent includes the error message', async () => {
+    test('when discovery fails, notificationContent includes the error message', async () => {
         const registry       = makeRegistry(Promise.resolve());
         const client         = makeClient();
         const responseRouter = makeResponseRouter();
@@ -230,10 +229,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const mockSendToChannel = mock(async () => ({} as Message));
-        const rateLimiter = { sendToChannel: mockSendToChannel } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
 
         // Flush: ready → discovery catch → sendRegistryErrorNotification
         for(let i = 0; i < 8; i++) {
@@ -260,9 +256,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
 
         // Flush: ready → discovery catch → sendRegistryErrorNotification
         for(let i = 0; i < 8; i++) {
@@ -280,17 +274,16 @@ describe('initializeChannelRegistry', () => {
         const client = makeClient();
         const responseRouter = makeResponseRouter();
         (responseRouter.routeToFallback as ReturnType<typeof mock>).mockResolvedValue({ shouldSend: false, targetChannelId: 'fallback-ch', content: 'error', isFallback: true });
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
+
         spies.push(spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
         for(let i = 0; i < 8; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
         }
 
         expect((client.channels as unknown as { fetch: ReturnType<typeof mock> }).fetch).not.toHaveBeenCalled();
-        expect(rateLimiter.sendToChannel).not.toHaveBeenCalled();
     });
 
     test('does not attempt a send when Discord returns no channel for the fallback id', async () => {
@@ -298,46 +291,42 @@ describe('initializeChannelRegistry', () => {
         const client = makeClient();
         const errorSpy = spyOn(loggerModule.logger, 'error');
         (client.channels as unknown as { fetch: ReturnType<typeof mock> }).fetch.mockResolvedValue(null);
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
+
         spies.push(errorSpy, spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
+        initializeChannelRegistry(client, registry, makeResponseRouter());
         for(let i = 0; i < 12; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
         }
 
-        expect(rateLimiter.sendToChannel).not.toHaveBeenCalled();
         // A null fetch result is not itself a notification failure, so only the discovery error is logged.
         expect(errorSpy).not.toHaveBeenCalledWith(expect.objectContaining({ msg: 'Failed to send channel registry error notification to owner' }));
     });
 
     test('sends the router-provided content, not the notification text, to the fallback channel', async () => {
         const registry = makeRegistry(Promise.resolve());
-        const client = makeClient();
-        const fetchedChannel = { send: mock(async () => ({} as Message)) };
-        (client.channels as unknown as { fetch: ReturnType<typeof mock> }).fetch.mockResolvedValue(fetchedChannel);
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
+        const send = mock(async () => ({}));
+        const client = makeClient(send);
+
         spies.push(spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
+        initializeChannelRegistry(client, registry, makeResponseRouter());
         for(let i = 0; i < 12; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
         }
 
-        expect(rateLimiter.sendToChannel).toHaveBeenCalledWith(fetchedChannel, 'error message');
+        expect(send.mock.calls as unknown[]).toEqual([['error message']]);
     });
 
     test('logs a non-Error send rejection by its plain text', async () => {
         const registry = makeRegistry(Promise.resolve());
-        const client = makeClient();
+        const client = makeClient(jest.fn().mockRejectedValue('send exploded'));
         const errorSpy = spyOn(loggerModule.logger, 'error');
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
-        (rateLimiter.sendToChannel as ReturnType<typeof mock>).mockRejectedValue('send exploded');
         spies.push(errorSpy, spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
+        initializeChannelRegistry(client, registry, makeResponseRouter());
         for(let i = 0; i < 12; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
@@ -353,27 +342,32 @@ describe('initializeChannelRegistry', () => {
     test('does not send when the fetched fallback channel has no send method', async () => {
         const registry = makeRegistry(Promise.resolve());
         const client = makeClient();
+        const infoSpy = spyOn(loggerModule.logger, 'info');
+        const errorSpy = spyOn(loggerModule.logger, 'error');
+        infoSpy.mockClear();
+        errorSpy.mockClear();
         (client.channels as unknown as { fetch: ReturnType<typeof mock> }).fetch.mockResolvedValue({});
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
-        spies.push(spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
+        spies.push(infoSpy, errorSpy, spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
+        initializeChannelRegistry(client, registry, makeResponseRouter());
         for(let i = 0; i < 8; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
         }
 
-        expect(rateLimiter.sendToChannel).not.toHaveBeenCalled();
+        // Neither a notice that claims to be sent, nor a failure of a call to a missing method.
+        expect(infoSpy).not.toHaveBeenCalledWith({ targetChannelId: 'fallback-ch', msg: 'Channel registry error notification sent to fallback channel' });
+        expect(errorSpy).not.toHaveBeenCalledWith(expect.objectContaining({ msg: 'Failed to send channel registry error notification to owner' }));
     });
 
     test('logs the fallback notification payload after a successful send', async () => {
         const registry = makeRegistry(Promise.resolve());
         const client = makeClient();
         const infoSpy = spyOn(loggerModule.logger, 'info');
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
+
         spies.push(infoSpy, spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')), spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
+        initializeChannelRegistry(client, registry, makeResponseRouter());
         for(let i = 0; i < 8; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
@@ -382,11 +376,11 @@ describe('initializeChannelRegistry', () => {
         expect(infoSpy).toHaveBeenCalledWith({ targetChannelId: 'fallback-ch', msg: 'Channel registry error notification sent to fallback channel' });
     });
 
-    test('a failing rateLimiter.sendToChannel is awaited, so its rejection is caught and logged', async () => {
+    test('a failing send is awaited, so its rejection is caught and logged', async () => {
         // The awaited send must reject into sendRegistryErrorNotification()'s own catch block.
         // Dropping the await leaves that rejection unhandled and the send failure is never logged.
         const registry       = makeRegistry(Promise.resolve());
-        const client         = makeClient();
+        const client         = makeClient(() => Promise.reject(new Error('send exploded')));
         const responseRouter = makeResponseRouter();
         const errorSpy       = spyOn(loggerModule.logger, 'error');
 
@@ -396,11 +390,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const rateLimiter = {
-            sendToChannel: mock(() => Promise.reject(new Error('send exploded'))),
-        } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
         for(let i = 0; i < 8; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
@@ -418,9 +408,9 @@ describe('initializeChannelRegistry', () => {
         // notification in the reconnection loop uses `void` for the deliberate fire-and-forget
         // form, so this `await` is intentional sequencing, not an accident of style.
         const registry       = makeRegistry(Promise.resolve());
-        const client         = makeClient();
-        const responseRouter = makeResponseRouter();
         const callOrder: string[] = [];
+        const client         = makeClient(async () => callOrder.push('send'));
+        const responseRouter = makeResponseRouter();
 
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('dns failure')),
@@ -429,20 +419,13 @@ describe('initializeChannelRegistry', () => {
             })
         );
 
-        const rateLimiter = {
-            sendToChannel: mock(() => {
-                callOrder.push('sendToChannel');
-                return Promise.resolve({} as Message);
-            }),
-        } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
         for(let i = 0; i < 8; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining; each await is independent and order matters
             await Promise.resolve();
         }
 
-        expect(callOrder).toEqual(['sendToChannel', 'setupChannelEventHandlers']);
+        expect(callOrder).toEqual(['send', 'setupChannelEventHandlers']);
     });
 
     // ---------------------------------------------------------------------------
@@ -474,7 +457,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), undefined, healthRegistry);
+        initializeChannelRegistry(client, registry, makeResponseRouter(), healthRegistry);
 
         // The loop was passed to startHydration — extract it and start it manually
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
@@ -515,7 +498,7 @@ describe('initializeChannelRegistry', () => {
         // Make warmCache throw (simulating a storage failure)
         (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database offline'));
 
-        initializeChannelRegistry(client, registry, makeResponseRouter(), undefined, healthRegistry);
+        initializeChannelRegistry(client, registry, makeResponseRouter(), healthRegistry);
 
         // Start the loop manually (since startHydration is mocked to no-op)
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
@@ -552,10 +535,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const mockSendToChannel = mock(async () => ({} as Message));
-        const rateLimiter = { sendToChannel: mockSendToChannel } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter, healthRegistry);
+        initializeChannelRegistry(client, registry, responseRouter, healthRegistry);
 
         // Start the loop manually (startHydration is mocked to no-op)
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
@@ -621,10 +601,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const mockSendToChannel = mock(async () => ({} as Message));
-        const rateLimiter = { sendToChannel: mockSendToChannel } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter, healthRegistry);
+        initializeChannelRegistry(client, registry, responseRouter, healthRegistry);
 
         // Start the loop manually
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
@@ -670,9 +647,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const rateLimiter = { sendToChannel: mock(() => Promise.resolve({} as Message)) } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter, healthRegistry);
+        initializeChannelRegistry(client, registry, responseRouter, healthRegistry);
 
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
         (receivedLoop.start as () => void)();
@@ -725,10 +700,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const mockSendToChannel = mock(async () => ({} as Message));
-        const rateLimiter = { sendToChannel: mockSendToChannel } as unknown as DiscordRateLimiter;
-
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter, healthRegistry);
+        initializeChannelRegistry(client, registry, responseRouter, healthRegistry);
 
         const receivedLoop = (registry.startHydration as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;
 
@@ -789,57 +761,6 @@ describe('initializeChannelRegistry', () => {
     });
 
     // ---------------------------------------------------------------------------
-    // Fix 3: logger.warn when rateLimiter is undefined
-    // ---------------------------------------------------------------------------
-
-    test('Fix 3: emits logger.warn at startup when rateLimiter is omitted', () => {
-        const registry = makeRegistry(neverResolves());
-        const client   = makeClient();
-
-        const warnSpy = spyOn(loggerModule.logger, 'warn');
-        spies.push(
-            warnSpy,
-            spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
-            spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
-        );
-
-        // No rateLimiter passed
-        initializeChannelRegistry(client, registry, makeResponseRouter());
-
-        // At least one warn call must include the "no rate limiter" message
-        const rateLimiterWarns = (warnSpy.mock.calls as [{ msg?: string }][]).filter(
-            ([arg]) => arg.msg?.includes('no rate limiter configured')
-        );
-        expect(rateLimiterWarns.length).toBeGreaterThanOrEqual(1);
-    });
-
-    test('Fix 3: does NOT emit logger.warn about missing rateLimiter when rateLimiter is provided', () => {
-        const registry    = makeRegistry(neverResolves());
-        const client      = makeClient();
-        const rateLimiter = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
-
-        const warnSpy = spyOn(loggerModule.logger, 'warn');
-        spies.push(
-            warnSpy,
-            spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
-            spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
-        );
-
-        // Capture pre-call count to isolate from cross-test async leaks (other tests call
-        // initializeChannelRegistry without rateLimiter, whose warn may settle asynchronously).
-        const callsBefore = warnSpy.mock.calls.length;
-
-        initializeChannelRegistry(client, registry, makeResponseRouter(), rateLimiter);
-
-        // initializeChannelRegistry checks rateLimiter synchronously — any warn for
-        // "no rate limiter" must have appeared immediately after the call returns.
-        // Slice from callsBefore to exclude any calls that leaked from prior tests.
-        const newCalls = warnSpy.mock.calls.slice(callsBefore) as [{ msg?: string }][];
-        const rateLimiterWarns = newCalls.filter(([arg]) => arg.msg?.includes('no rate limiter configured'));
-        expect(rateLimiterWarns).toHaveLength(0);
-    });
-
-    // ---------------------------------------------------------------------------
     // Fix 4: routeToFallback is called for error routing (no sentinel hack)
     // ---------------------------------------------------------------------------
 
@@ -847,14 +768,13 @@ describe('initializeChannelRegistry', () => {
         const registry       = makeRegistry(Promise.resolve());
         const client         = makeClient();
         const responseRouter = makeResponseRouter();
-        const rateLimiter    = { sendToChannel: mock(async () => ({} as Message)) } as unknown as DiscordRateLimiter;
 
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('boom')),
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        initializeChannelRegistry(client, registry, responseRouter, rateLimiter);
+        initializeChannelRegistry(client, registry, responseRouter);
 
         // Flush through the error path
         for(let i = 0; i < 8; i++) {
@@ -890,19 +810,17 @@ describe('initializeChannelRegistry', () => {
 
         const realRouter = new ResponseRouter({ manager: mockManager as never });
         const registry   = makeRegistry(Promise.resolve());
-        const client     = makeClient();
+        const send       = mock(async () => ({}));
+        const client     = makeClient(send);
 
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('real routing test')),
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        const mockSendToChannel = mock(async () => ({} as Message));
-        const rateLimiter = { sendToChannel: mockSendToChannel } as unknown as DiscordRateLimiter;
+        initializeChannelRegistry(client, registry, realRouter);
 
-        initializeChannelRegistry(client, registry, realRouter, rateLimiter);
-
-        // Flush through the error path: ready → discovery catch → sendRegistryErrorNotification → routeToFallback → channels.fetch → sendToChannel
+        // Flush through the error path: ready → discovery catch → sendRegistryErrorNotification → routeToFallback → channels.fetch → send
         for(let i = 0; i < 12; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask draining
             await Promise.resolve();
@@ -913,10 +831,7 @@ describe('initializeChannelRegistry', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls[0]?.[0]).toBe(fallbackChannelId);
 
-        // The notification must have been sent via the rate limiter
-        expect(mockSendToChannel).toHaveBeenCalledTimes(1);
-        const sentContent: unknown = (mockSendToChannel.mock.calls as unknown as [unknown, string][])[0]?.[1];
-        expect(typeof sentContent === 'string' && sentContent.includes('Channel Registry Error')).toBe(true);
+        expect(send.mock.calls as unknown[]).toEqual([[expect.stringContaining('Channel Registry Error')]]);
     });
 });
 
@@ -1147,7 +1062,7 @@ describe('setupMessageProcessing', () => {
         const coordinator = {} as unknown as MessageCoordinator;
         const channelRegistry = {} as unknown as ChannelRegistryManager;
         const ingressGate = { admit: mock(), open: mock(), stop: mock(), state: mock() } as unknown as IngressGate<Message>;
-        const perch = { conductor: {}, responseRouter: {}, client: readyClient, rateLimiter: {} } as unknown as Parameters<typeof handlersModule.createMessageHandler>[0]['perch'];
+        const perch = { conductor: {}, responseRouter: {}, discordCapability: {} } as unknown as Parameters<typeof handlersModule.createMessageHandler>[0]['perch'];
 
         setupMessageProcessing({
             client,

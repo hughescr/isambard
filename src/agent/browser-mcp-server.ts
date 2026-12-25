@@ -4,11 +4,11 @@
  * Exposes browser automation tools to the Claude agent via MCP.
  * URL safety is enforced by validateUrl() from host-guard before any navigation.
  */
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { validateUrl, type BrowserAdapter, type BrowserHostPolicy } from './browser';
-import { mcpErrorResult, mcpJsonResult, mcpTextResult } from './mcp-helpers';
+import { mcpErrorResult, mcpJsonResult, mcpTextResult, toolFailingWith } from './mcp-helpers';
 
 // ============================================================================
 // Deps
@@ -64,19 +64,16 @@ export function truncateToBytes(text: string, maxBytes: number): string {
  */
 export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
     const { adapter, policy, maxScreenshotBytes, maxTextBytes } = deps;
+    const tool = toolFailingWith('Error');
 
     /**
      * Wraps an adapter call that returns void into a tool handler that
-     * returns the current browser state snapshot on success or an MCP error on failure.
+     * returns the current browser state snapshot.
      */
     function stateSnapshotHandler<T>(fn: (args: T) => Promise<void>): (args: T) => Promise<CallToolResult> {
         return async (args: T): Promise<CallToolResult> => {
-            try {
-                await fn(args);
-                return mcpJsonResult({ url: adapter.url, title: adapter.title, loading: adapter.loading });
-            } catch (error) {
-                return mcpErrorResult(error);
-            }
+            await fn(args);
+            return mcpJsonResult({ url: adapter.url, title: adapter.title, loading: adapter.loading });
         };
     }
 
@@ -93,12 +90,8 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     if(!validated.ok) {
                         return mcpErrorResult(new Error(validated.reason));
                     }
-                    try {
-                        await adapter.navigate(url);
-                        return mcpJsonResult({ url: adapter.url, title: adapter.title, loading: adapter.loading });
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    await adapter.navigate(url);
+                    return mcpJsonResult({ url: adapter.url, title: adapter.title, loading: adapter.loading });
                 },
                 { annotations: { title: 'Navigate', readOnlyHint: false, idempotentHint: false } }
             ),
@@ -147,14 +140,10 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                 'Get the text content of the page body. Truncated to maxTextBytes if too large.',
                 {},
                 async (): Promise<CallToolResult> => {
-                    try {
-                        const text = await adapter.evaluate<string>(
-                            'document.getElementsByTagName("body")[0].textContent'
-                        );
-                        return mcpTextResult(truncateToBytes(String(text), maxTextBytes));
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    const text = await adapter.evaluate<string>(
+                        'document.getElementsByTagName("body")[0].textContent'
+                    );
+                    return mcpTextResult(truncateToBytes(String(text), maxTextBytes));
                 },
                 { annotations: { title: 'Get Body Text', readOnlyHint: true, idempotentHint: true } }
             ),
@@ -164,14 +153,10 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                 'Get the full outer HTML of the page. Truncated to maxTextBytes if too large.',
                 {},
                 async (): Promise<CallToolResult> => {
-                    try {
-                        const html = await adapter.evaluate<string>(
-                            'document.documentElement.outerHTML'
-                        );
-                        return mcpTextResult(truncateToBytes(String(html), maxTextBytes));
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    const html = await adapter.evaluate<string>(
+                        'document.documentElement.outerHTML'
+                    );
+                    return mcpTextResult(truncateToBytes(String(html), maxTextBytes));
                 },
                 { annotations: { title: 'Get Full HTML', readOnlyHint: true, idempotentHint: true } }
             ),
@@ -183,13 +168,9 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     containerSelector: z.string().default('body').describe('CSS selector of container element to scope link search (default: body)'),
                 },
                 async ({ containerSelector }): Promise<CallToolResult> => {
-                    try {
-                        const expr = `Array.from(document.querySelectorAll(${JSON.stringify(containerSelector)} + ' a[href]')).map(a => ({ href: a.href, text: (a.textContent || '').trim() })).slice(0, 500)`;
-                        const links = await adapter.evaluate<{ href: string, text: string }[]>(expr);
-                        return mcpJsonResult(links);
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    const expr = `Array.from(document.querySelectorAll(${JSON.stringify(containerSelector)} + ' a[href]')).map(a => ({ href: a.href, text: (a.textContent || '').trim() })).slice(0, 500)`;
+                    const links = await adapter.evaluate<{ href: string, text: string }[]>(expr);
+                    return mcpJsonResult(links);
                 },
                 { annotations: { title: 'Get Links', readOnlyHint: true, idempotentHint: true } }
             ),
@@ -264,29 +245,25 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     quality: z.number().min(0).max(100).optional().describe('JPEG quality 0-100'),
                 },
                 async ({ format, quality }): Promise<CallToolResult> => {
-                    try {
-                        const opts: { format?: 'png' | 'jpeg', quality?: number } = {};
-                        if(format !== undefined) {
-                            // Stryker disable next-line llm: the !== undefined guard plus z.enum(['png','jpeg']) narrow format to two truthy strings, so `|| 'png'` can never change it.
-                            opts.format = format;
-                        }
-                        if(quality !== undefined) {
-                            opts.quality = quality;
-                        }
-                        // Adapter returns Buffer (zero-copy from WebKit). Check byteLength BEFORE
-                        // base64 conversion — avoids materialising a large string only to discard it.
-                        const buf = await adapter.screenshot(opts);
-                        if(buf.byteLength > maxScreenshotBytes) {
-                            return mcpErrorResult(new Error(`Screenshot too large (${buf.byteLength} bytes, limit ${maxScreenshotBytes})`));
-                        }
-                        const data = buf.toString('base64');
-                        return {
-                            isError: false,
-                            content: [{ type: 'image', data, mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' }],
-                        };
-                    } catch (error) {
-                        return mcpErrorResult(error);
+                    const opts: { format?: 'png' | 'jpeg', quality?: number } = {};
+                    if(format !== undefined) {
+                        // Stryker disable next-line llm: the !== undefined guard plus z.enum(['png','jpeg']) narrow format to two truthy strings, so `|| 'png'` can never change it.
+                        opts.format = format;
                     }
+                    if(quality !== undefined) {
+                        opts.quality = quality;
+                    }
+                    // Adapter returns Buffer (zero-copy from WebKit). Check byteLength BEFORE
+                    // base64 conversion — avoids materialising a large string only to discard it.
+                    const buf = await adapter.screenshot(opts);
+                    if(buf.byteLength > maxScreenshotBytes) {
+                        return mcpErrorResult(new Error(`Screenshot too large (${buf.byteLength} bytes, limit ${maxScreenshotBytes})`));
+                    }
+                    const data = buf.toString('base64');
+                    return {
+                        isError: false,
+                        content: [{ type: 'image', data, mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' }],
+                    };
                 },
                 { annotations: { title: 'Screenshot', readOnlyHint: true, idempotentHint: false } }
             ),
@@ -296,12 +273,8 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                 'Evaluate a JavaScript expression in the browser context and return the JSON-serialised result. Must be an expression, not a statement sequence — for multi-statement code, wrap in an IIFE. Example: `(() => { const t = document.title; return t.toUpperCase(); })()`. Prefer the structured tools (getBodyText, getLinks, click, etc.) first when they fit the task.',
                 { expression: z.string().describe('JavaScript expression to evaluate') },
                 async ({ expression }): Promise<CallToolResult> => {
-                    try {
-                        const result = await adapter.evaluate(expression);
-                        return mcpJsonResult(result);
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    const result = await adapter.evaluate(expression);
+                    return mcpJsonResult(result);
                 },
                 { annotations: { title: 'Evaluate JavaScript', readOnlyHint: false, idempotentHint: false } }
             ),
@@ -314,12 +287,8 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     height: z.number().int().positive().describe('New viewport height in pixels'),
                 },
                 async ({ width, height }): Promise<CallToolResult> => {
-                    try {
-                        adapter.resize(width, height);
-                        return mcpJsonResult({ width, height });
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    await adapter.resize(width, height);
+                    return mcpJsonResult({ width, height });
                 },
                 { annotations: { title: 'Resize', readOnlyHint: false, idempotentHint: false } }
             ),
@@ -332,12 +301,8 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     timeout:  z.number().optional().describe('Timeout in milliseconds'),
                 },
                 async ({ selector, timeout }): Promise<CallToolResult> => {
-                    try {
-                        await adapter.waitForSelector(selector, timeout);
-                        return mcpJsonResult({ selector, found: true });
-                    } catch (error) {
-                        return mcpErrorResult(error);
-                    }
+                    await adapter.waitForSelector(selector, timeout);
+                    return mcpJsonResult({ selector, found: true });
                 },
                 { annotations: { title: 'Wait For Selector', readOnlyHint: true, idempotentHint: false } }
             ),
@@ -355,7 +320,7 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
 
             tool(
                 'closeBrowser',
-                'Reset the browser session — closes the current WebView. Persistent cookies and login state on disk survive; the next tool call will lazy-reinit a fresh view. Use this when a page is in a stuck state (stuck modal, corrupted session, bot challenge loop) and you want a clean slate without losing disk-persisted credentials.',
+                'Reset the browser session by closing the current WebView. The next navigation opens a fresh view. Cookies and login state may be lost. Use this to recover from a stuck page or session.',
                 {},
                 async (): Promise<CallToolResult> => {
                     adapter.close();

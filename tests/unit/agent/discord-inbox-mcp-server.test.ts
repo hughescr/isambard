@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { createDiscordInboxMCPServer } from '@/agent/discord-inbox-mcp-server';
 import type { DiscordMcpChannelRegistry, MCPInboxManager } from '@/agent/discord-ports';
@@ -42,12 +43,6 @@ describe('createDiscordInboxMCPServer', () => {
         spies.length = 0;
     });
 
-    // Helper function to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createDiscordInboxMCPServer>, toolName: string): ((args: Record<string, unknown>) => Promise<CallToolResult>) => {
-        const instance = server.instance as unknown as { _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<CallToolResult> }> };
-        return instance._registeredTools[toolName].handler;
-    };
-
     // Helper function to extract text content from CallToolResult
 
     const getTextContent = (result: CallToolResult): string | undefined => {
@@ -69,7 +64,7 @@ describe('createDiscordInboxMCPServer', () => {
 
             expect(server.name).toBe('inbox');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as { server: { _serverInfo: { version: string } } }).server._serverInfo.version).toBe('1.0.0');
+            expect(serverVersion(server)).toBe('1.0.0');
         });
 
         test.each([
@@ -80,7 +75,7 @@ describe('createDiscordInboxMCPServer', () => {
             ['markChannelRead', 'Mark all messages in a channel as read. Updates the checkpoint to the latest message. Accepts channel ID or #channel-name format.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createDiscordInboxMCPServer(mockInboxManager, mockChannelRegistry);
-            const tool = (server.instance as unknown as { _registeredTools: Record<string, { description: string }> })._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             expect(tool.description).toBe(expectedDescription);
         });
@@ -232,13 +227,14 @@ describe('createDiscordInboxMCPServer', () => {
             const result: CallToolResult = await handler({ channelId: '123456789' });
 
             expect(spy).toHaveBeenCalledWith(
-                `You are summarizing Discord messages for an AI assistant who missed them while offline.
-Create a concise summary (2-4 sentences) that captures:
+                `You are summarizing Discord messages for Izzy (Isambard), an AI assistant who missed them while offline. Izzy is the reader: write to them as "you". Anything said to or asked of Izzy or Isambard, with or without "@", is addressed to the reader.
+
+Write 2-4 plain sentences, without a heading, label or list, that cover:
 - Key topics or questions discussed
 - Who participated and what they said
-- Any action items or requests directed at the assistant
+- Any action items or requests directed at Izzy; if there are none, do not invent one
 
-Keep it factual and actionable. The assistant will decide whether to read full messages based on this summary.`,
+Keep it factual and actionable. Izzy will decide whether to read full messages based on this summary.`,
                 'Summarize these 2 messages:\n\n[Alice at 2025-01-24T10:00:00.000Z]: Hello everyone!\n[Bob at 2025-01-24T10:05:00.000Z]: Hi Alice!'
             );
 

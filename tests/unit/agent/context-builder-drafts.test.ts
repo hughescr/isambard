@@ -3,12 +3,7 @@ import { buildAdminRejectedSubsection, formatMemoryPreview } from '@/agent/conte
 import { createMemoryPath } from '@/storage/memory-tool/types';
 
 function makeWildDuck(getMessage: (mailbox: string, uid: number) => Promise<{ id: number, subject?: string, to?: { address: string }[], metaData?: Record<string, unknown> } | null>) {
-    return {
-        getMessage,
-        getMailboxCounts: async () => ({ total: 0, unseen: 0 }),
-        listMessages:     async () => [],
-        searchByKeyword:  async () => [],
-    };
+    return { getMessage };
 }
 
 describe('draft context subsections', () => {
@@ -17,15 +12,15 @@ describe('draft context subsections', () => {
         const now = new Date('2026-09-12T01:00:00Z');
         const updatedAt = '2026-09-12T00:00:00Z';
         const exactly100 = 'a'.repeat(100);
-        expect(formatMemoryPreview(path, exactly100, undefined, updatedAt, now).endsWith(`: ${exactly100}`)).toBe(true);
-        expect(formatMemoryPreview(path, `${exactly100}b`, undefined, updatedAt, now).endsWith(`: ${exactly100}...`)).toBe(true);
+        expect(formatMemoryPreview(path, exactly100, updatedAt, now).endsWith(`: ${exactly100}`)).toBe(true);
+        expect(formatMemoryPreview(path, `${exactly100}b`, updatedAt, now).endsWith(`: ${exactly100}...`)).toBe(true);
     });
 
     test('uses the Drafts mailbox and omits empty subsections', async () => {
         const getMessage = mock(async (_mailbox: string, _uid: number) => null);
         const wildDuck = makeWildDuck(getMessage);
-        expect(await buildAdminRejectedSubsection([], wildDuck)).toBeUndefined();
-        expect(await buildAdminRejectedSubsection([17], wildDuck)).toBeUndefined();
+        expect(await buildAdminRejectedSubsection({ uids: [], hasMore: false }, wildDuck)).toBeUndefined();
+        expect(await buildAdminRejectedSubsection({ uids: [17], hasMore: false }, wildDuck)).toBeUndefined();
         expect(getMessage.mock.calls).toEqual([['Drafts', 17]]);
     });
 
@@ -44,7 +39,7 @@ describe('draft context subsections', () => {
             };
         });
 
-        const text = await buildAdminRejectedSubsection(uids, wdc);
+        const text = await buildAdminRejectedSubsection({ uids, hasMore: false }, wdc);
         expect(peak).toBeGreaterThan(1);
         expect(peak).toBeLessThanOrEqual(8);
         expect(text?.split('\n').slice(1)).toEqual(uids.map(uid => `- To: user${uid}@example.com, Subject: "subject-${uid}" — Reason: reason-${uid}`));
@@ -58,7 +53,7 @@ describe('draft context subsections', () => {
             [4, { id: 4, subject: 'numeric reason', to: [{ address: 'four@example.com' }], metaData: { rejectedAt: 'now', reason: 42 } }],
             [5, { id: 5, subject: 'never rejected', to: [{ address: 'five@example.com' }], metaData: { reason: 'stray reason without rejectedAt' } }],
         ]);
-        const text = await buildAdminRejectedSubsection([1, 2, 3, 4, 5], makeWildDuck(async (_mailbox, uid) => messages.get(uid) ?? null));
+        const text = await buildAdminRejectedSubsection({ uids: [1, 2, 3, 4, 5], hasMore: false }, makeWildDuck(async (_mailbox, uid) => messages.get(uid) ?? null));
         expect(text).toContain('one@example.com');
         expect(text).not.toContain('two@example.com');
         expect(text).not.toContain('no recipient');
@@ -67,7 +62,7 @@ describe('draft context subsections', () => {
     });
 
     test('keeps a missing subject empty without losing the rejection reason', async () => {
-        const text = await buildAdminRejectedSubsection([7], makeWildDuck(async () => ({
+        const text = await buildAdminRejectedSubsection({ uids: [7], hasMore: false }, makeWildDuck(async () => ({
             id: 7, to: [{ address: 'recipient@example.com' }], metaData: { rejectedAt: 'now', reason: 'admin declined' },
         })));
 
@@ -93,7 +88,7 @@ describe('draft fetch concurrency and escalation count', () => {
             }));
         }));
 
-        const resultPromise = buildAdminRejectedSubsection(uids, makeWildDuck(getMessage));
+        const resultPromise = buildAdminRejectedSubsection({ uids, hasMore: false }, makeWildDuck(getMessage));
         await Promise.resolve();
         await Promise.resolve();
 

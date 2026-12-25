@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { PersonHistoryCoordinator, type PersonHistoryCoverage, type PersonHistoryResult } from '../../../src/agent/history-providers';
 import { createPersonContextMCPServer } from '../../../src/agent/person-context-mcp-server';
 import type { HealthState, ServiceName } from '../../../src/services/types';
 import type { Contact, ContactBackend, PersonId } from '../../../src/storage/contacts';
+import { getTool, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
 
 const COVERAGE: PersonHistoryCoverage = {
@@ -20,14 +20,6 @@ const COVERAGE: PersonHistoryCoverage = {
 function healthRegistry(states: Partial<Record<ServiceName, HealthState>>) {
     return { getState: mock((service: ServiceName): HealthState => states[service] ?? 'online') };
 }
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, unknown> }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 const makeContact = (overrides: Partial<Omit<Contact, '_internal'>> = {}): Omit<Contact, '_internal'> => ({
     personId:    'alice-wonderland' as PersonId,
@@ -60,16 +52,11 @@ describe('createPersonContextMCPServer', () => {
         return c as unknown as PersonHistoryCoordinator;
     }
 
-    function getTool(server: ReturnType<typeof createPersonContextMCPServer>, name: string): RegisteredTool {
-        const instance = server.instance as unknown as RegisteredToolInstance;
-        return instance._registeredTools[name];
-    }
-
     test('keeps the model-visible wire name user-context and 1.0.0 version', () => {
         const server = createPersonContextMCPServer({ coordinator: asCoordinator(mockCoordinator) });
         expect(server.name).toBe('user-context');
         expect(server.type).toBe('sdk');
-        expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+        expect(serverVersion(server)).toBe('1.0.0');
     });
 
     test('registers getPersonContext tool', () => {
@@ -140,7 +127,6 @@ describe('createPersonContextMCPServer', () => {
                 platform:  'email' as const,
                 timestamp: new Date(Date.UTC(2025, 0, 1, i)).toISOString(),
                 summary:   `${String(i)}${'z'.repeat(1000)}`,
-                direction: 'inbound' as const,
             }));
             const coordinator = new PersonHistoryCoordinator({
                 contactBackend: { fuzzyLookup: async () => [contact] } as unknown as ContactBackend,

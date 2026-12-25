@@ -1,10 +1,10 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpJsonResult, withHealthGuard, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpJsonResult } from './mcp-helpers';
 import type { UserId, UserResolveResult } from './types';
 import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent, FailedCalendarEvent, UnavailableCalendar } from '@/integrations/caldav';
-import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
+import type { ServiceHealthRegistry } from '@/services';
 
 /**
  * The fields that mark an event read as incomplete: which registered calendars could not be read
@@ -48,11 +48,10 @@ function describeFailure({ uid, calendarLabel }: FailedCalendarEvent): string {
 }
 
 interface CaldavMCPServerOptions {
-    client:            CalDAVClient
-    registry:          CalendarRegistryBackend
-    resolveUser:       (name: string) => Promise<UserResolveResult>
-    healthRegistry?:   ServiceHealthRegistry
-    reconnectionLoop?: ReconnectionLoop
+    client:          CalDAVClient
+    registry:        CalendarRegistryBackend
+    resolveUser:     (name: string) => Promise<UserResolveResult>
+    healthRegistry?: ServiceHealthRegistry
 }
 
 /**
@@ -68,7 +67,8 @@ interface CaldavMCPServerOptions {
  * so the agent never sees raw CalDAV URLs, credentials, or Discord user IDs.
  */
 export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
-    const { client, registry, resolveUser } = options;
+    const { client, registry, resolveUser, healthRegistry } = options;
+    const tool = createToolMaker({ needs: { service: 'caldav', healthRegistry } });
 
     /**
      * Resolves a user name to a Discord user ID for registry lookup.
@@ -108,26 +108,25 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                     startDate: z.string().describe('Start date in ISO 8601 format (e.g., 2026-03-18)'),
                     endDate:   z.string().describe('End date in ISO 8601 format (e.g., 2026-03-25)'),
                 },
-                withHealthGuard(options.healthRegistry, 'caldav', options.reconnectionLoop,
-                    withToolErrorHandling('getCalendarEvents', async (args): Promise<CallToolResult> => {
-                        const resolved = await resolveDiscordUserId(args.user);
-                        if(typeof resolved !== 'string') {
-                            return resolved; // MCP result (ambiguous or not_found)
-                        }
-                        const servers = await registry.getAllCalendars(resolved);
-                        if(servers.length === 0) {
-                            return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
-                        }
+                async (args): Promise<CallToolResult> => {
+                    const resolved = await resolveDiscordUserId(args.user);
+                    if(typeof resolved !== 'string') {
+                        return resolved; // MCP result (ambiguous or not_found)
+                    }
+                    const servers = await registry.getAllCalendars(resolved);
+                    if(servers.length === 0) {
+                        return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
+                    }
 
-                        const { events, failed, unavailable } = await client.getEvents(servers, new Date(args.startDate), new Date(args.endDate));
-                        return mcpJsonResult({
-                            events:       events.map(event => serializeEvent(event)),
-                            count:        events.length,
-                            failedCount:  failed.length > 0 ? failed.length : undefined,
-                            failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
-                            ...incompleteReadFields(unavailable),
-                        });
-                    })),
+                    const { events, failed, unavailable } = await client.getEvents(servers, new Date(args.startDate), new Date(args.endDate));
+                    return mcpJsonResult({
+                        events:       events.map(event => serializeEvent(event)),
+                        count:        events.length,
+                        failedCount:  failed.length > 0 ? failed.length : undefined,
+                        failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
+                        ...incompleteReadFields(unavailable),
+                    });
+                },
                 { annotations: { title: 'Get Calendar Events', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -138,31 +137,30 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                     user: z.string().min(1).describe("Person's name to look up calendars for (e.g., 'Craig')"),
                     days: z.number().int().positive().optional().describe('Number of days to look ahead (default: 7)'),
                 },
-                withHealthGuard(options.healthRegistry, 'caldav', options.reconnectionLoop,
-                    withToolErrorHandling('getUpcomingEvents', async (args): Promise<CallToolResult> => {
-                        const resolved = await resolveDiscordUserId(args.user);
-                        if(typeof resolved !== 'string') {
-                            return resolved; // MCP result (ambiguous or not_found)
-                        }
-                        const servers = await registry.getAllCalendars(resolved);
-                        if(servers.length === 0) {
-                            return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
-                        }
+                async (args): Promise<CallToolResult> => {
+                    const resolved = await resolveDiscordUserId(args.user);
+                    if(typeof resolved !== 'string') {
+                        return resolved; // MCP result (ambiguous or not_found)
+                    }
+                    const servers = await registry.getAllCalendars(resolved);
+                    if(servers.length === 0) {
+                        return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
+                    }
 
-                        // Stryker disable next-line llm: the input schema is z.number().int().positive().optional(), so args.days is undefined or at least 1 and `|| 7` selects the same value as `?? 7` (0 is the only falsy number it could differ on, and the schema rejects it).
-                        const days             = args.days ?? 7;
-                        const now              = new Date();
-                        const end              = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-                        const { events, failed, unavailable } = await client.getEvents(servers, now, end);
-                        return mcpJsonResult({
-                            events:       events.map(event => serializeEvent(event)),
-                            count:        events.length,
-                            daysAhead:    days,
-                            failedCount:  failed.length > 0 ? failed.length : undefined,
-                            failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
-                            ...incompleteReadFields(unavailable),
-                        });
-                    })),
+                    // Stryker disable next-line llm: the input schema is z.number().int().positive().optional(), so args.days is undefined or at least 1 and `|| 7` selects the same value as `?? 7` (0 is the only falsy number it could differ on, and the schema rejects it).
+                    const days             = args.days ?? 7;
+                    const now              = new Date();
+                    const end              = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+                    const { events, failed, unavailable } = await client.getEvents(servers, now, end);
+                    return mcpJsonResult({
+                        events:       events.map(event => serializeEvent(event)),
+                        count:        events.length,
+                        daysAhead:    days,
+                        failedCount:  failed.length > 0 ? failed.length : undefined,
+                        failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
+                        ...incompleteReadFields(unavailable),
+                    });
+                },
                 { annotations: { title: 'Get Upcoming Events', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -172,27 +170,26 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                 {
                     user: z.string().min(1).describe("Person's name to list calendars for (e.g., 'Craig')"),
                 },
-                withHealthGuard(options.healthRegistry, 'caldav', options.reconnectionLoop,
-                    withToolErrorHandling('listUserCalendars', async (args): Promise<CallToolResult> => {
-                        const resolved = await resolveDiscordUserId(args.user);
-                        if(typeof resolved !== 'string') {
-                            return resolved; // MCP result (ambiguous or not_found)
-                        }
-                        const servers = await registry.getAllCalendars(resolved);
-                        if(servers.length === 0) {
-                            return mcpJsonResult({ calendars: [], message: 'No calendars configured for this user' });
-                        }
+                async (args): Promise<CallToolResult> => {
+                    const resolved = await resolveDiscordUserId(args.user);
+                    if(typeof resolved !== 'string') {
+                        return resolved; // MCP result (ambiguous or not_found)
+                    }
+                    const servers = await registry.getAllCalendars(resolved);
+                    if(servers.length === 0) {
+                        return mcpJsonResult({ calendars: [], message: 'No calendars configured for this user' });
+                    }
 
-                        // Strip credentials — only expose labels
-                        const calendars = servers.map(s => ({
-                            serverDescription: s.description,
-                            calendars:         s.calendars.map(c => ({
-                                label: c.label,
-                                path:  c.calendarPath,
-                            })),
-                        }));
-                        return mcpJsonResult({ calendars });
-                    })),
+                    // Strip credentials — only expose labels
+                    const calendars = servers.map(s => ({
+                        serverDescription: s.description,
+                        calendars:         s.calendars.map(c => ({
+                            label: c.label,
+                            path:  c.calendarPath,
+                        })),
+                    }));
+                    return mcpJsonResult({ calendars });
+                },
                 { annotations: { title: 'List User Calendars', readOnlyHint: true, idempotentHint: true } }
             ),
         ],

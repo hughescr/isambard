@@ -69,14 +69,18 @@ export async function processLocalVideo(
 /**
  * Full video processing pipeline.
  *
- * 1. Downloads video (HLS or direct HTTP)
- * 2–7. Delegates to {@link processLocalVideo} (which creates outputDir and runs steps 3–8)
+ * 1. Creates outputDir, because ffmpeg does not create the folder it writes a playlist's video to
+ * 2. Downloads video (HLS or direct HTTP)
+ * 3–8. Delegates to {@link processLocalVideo}
  */
 export async function processVideo(
     url:       string,
     outputDir: string,
     options:   ProcessVideoOptions
 ): Promise<VideoProcessingResult> {
+    // 1. Create the output directory
+    await mkdir(outputDir, { recursive: true });
+
     // 2. Download video
     const videoPath = await downloadVideo(url, outputDir, options.run);
 

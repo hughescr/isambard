@@ -1,5 +1,4 @@
 import { afterEach, describe, test, expect, beforeEach, jest, mock } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
 import { createBskyMCPServer } from '../../../src/agent/bsky-mcp-server';
 import { createAtUri, createCid, type BskyCheckpointManager } from '../../../src/integrations/bsky';
@@ -10,17 +9,9 @@ import type { BskyRejectionItem } from '../../../src/integrations/bsky/rejection
 import type { BskyAuthor, BskyConversation, BskyDirectMessage, BskyFeedItem, BskyNotification, BskyPost } from '../../../src/integrations/bsky/types';
 import type { TokenBucketRateLimiter } from '../../../src/services/rate-limiters/token-bucket';
 import type { PersonAllowlist } from '../../../src/storage';
-import { callSdkTool } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
 import { BskyValidationError } from '@/errors';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, z.ZodType> }
-    annotations: Record<string, string | boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 // Helpers to build test data
 
@@ -108,11 +99,6 @@ describe('createBskyMCPServer', () => {
         } as unknown as BlueskyClient;
     });
 
-    // Helper to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createBskyMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        return (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName].handler;
-    };
-
     test.each([
         ['getNotifications', 'getNotifications', {}],
         ['searchPosts', 'searchPosts', { query: 'hello' }],
@@ -145,7 +131,7 @@ describe('createBskyMCPServer', () => {
 
     test.each([
         ['listRejectedPosts', {}],
-        ['clearRejection', { uuid: '00000000-0000-0000-0000-000000000001' }],
+        ['clearRejection', { uuid: '00000000-0000-4000-8000-000000000001' }],
         ['clearAllRejections', {}],
     ] as const)('logs the invoked tool name when %s rejection storage fails', async (toolName, args) => {
         const failure = new Error('synthetic rejection storage failure');
@@ -174,7 +160,7 @@ describe('createBskyMCPServer', () => {
 
             expect(server.name).toBe('bsky');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+            expect(serverVersion(server)).toBe('1.0.0');
         });
 
         test.each([
@@ -197,7 +183,7 @@ describe('createBskyMCPServer', () => {
             ['clearAllRejections',   'Clear all rejected posts/DMs after reviewing them.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createBskyMCPServer({ client: mockClient });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             expect(registeredTool.description).toBe(expectedDescription);
         });
@@ -220,7 +206,7 @@ describe('createBskyMCPServer', () => {
             ['clearRejection',     ['uuid']],
         ])('should have %s tool with correct input schema fields', (toolName, expectedFields) => {
             const server = createBskyMCPServer({ client: mockClient });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             for(const field of expectedFields) {
                 expect(registeredTool.inputSchema.shape[field]).toBeDefined();
@@ -229,7 +215,7 @@ describe('createBskyMCPServer', () => {
 
         test('exposes field guidance and safety hints for every Bluesky operation', () => {
             const server = createBskyMCPServer({ client: mockClient });
-            const tools = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+            const tools = registeredTools(server);
             const expected: Record<string, [string, boolean, boolean, boolean?]> = {
                 getFeed:            ['Get Feed', false, false],
                 getNotifications:   ['Get Notifications', false, false],
@@ -263,7 +249,7 @@ describe('createBskyMCPServer', () => {
 
         test('rejects empty recipients and preserves checkpoint pagination defaults in exposed schemas', () => {
             const server = createBskyMCPServer({ client: mockClient });
-            const tools = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+            const tools = registeredTools(server);
             expect(tools.getDirectMessages.inputSchema.shape.recipients.safeParse([]).success).toBe(false);
             expect(tools.getDirectMessages.inputSchema.shape.recipients.safeParse(['alice.bsky.social']).success).toBe(true);
             expect(tools.sendDirectMessage.inputSchema.shape.recipients.safeParse([]).success).toBe(false);
@@ -687,23 +673,15 @@ describe('createBskyMCPServer', () => {
     // ---------------------------------------------------------------------------
 
     interface MockCheckpointManager {
-        loadFeedCheckpoint:         ReturnType<typeof mock>
-        saveFeedCheckpoint:         ReturnType<typeof mock>
-        loadNotificationCheckpoint: ReturnType<typeof mock>
-        saveNotificationCheckpoint: ReturnType<typeof mock>
-        processFeedItems:           ReturnType<typeof mock>
-        processNotifications:       ReturnType<typeof mock>
+        processFeedItems:     ReturnType<typeof mock>
+        processNotifications: ReturnType<typeof mock>
     }
 
     function createMockCheckpointManager(): MockCheckpointManager {
         return {
-            loadFeedCheckpoint:         mock(async () => undefined),
-            saveFeedCheckpoint:         mock(async () => undefined),
-            loadNotificationCheckpoint: mock(async () => undefined),
-            saveNotificationCheckpoint: mock(async () => undefined),
-            processFeedItems:           mock(async (_feedName: string, items: BskyFeedItem[]) => ({ newItems: items, totalFetched: items.length })),
+            processFeedItems:     mock(async (_feedName: string, items: BskyFeedItem[]) => ({ newItems: items, totalFetched: items.length })),
             // Default: no prior checkpoint (first poll) — hadExistingCheckpoint=false triggers updateNotificationsSeen
-            processNotifications:       mock(async (notifications: BskyNotification[]) => ({ newNotifications: notifications, totalFetched: notifications.length, lastSeenAt: notifications[0]?.indexedAt, hadExistingCheckpoint: false })),
+            processNotifications: mock(async (notifications: BskyNotification[]) => ({ newNotifications: notifications, totalFetched: notifications.length, lastSeenAt: notifications[0]?.indexedAt, hadExistingCheckpoint: false })),
         };
     }
 
@@ -1726,7 +1704,7 @@ describe('createBskyMCPServer', () => {
 
         test('reply schemas require URI and CID refs with precise field guidance', () => {
             const server = createBskyMCPServer({ client: mockClient });
-            const tool   = (server.instance as unknown as RegisteredToolInstance)._registeredTools.replyToPost;
+            const tool   = registeredTools(server).replyToPost;
             const parent = tool.inputSchema.shape.parent as z.ZodObject<{ uri: z.ZodString, cid: z.ZodString }>;
             const root   = tool.inputSchema.shape.root as z.ZodOptional<z.ZodObject<{ uri: z.ZodString, cid: z.ZodString }>>;
 
@@ -2378,7 +2356,7 @@ describe('createBskyMCPServer', () => {
 
         test('should require ALL recipients to be allowlisted (not just any one)', async () => {
             // Mutant 5: every → some — if "some" were used, one allowlisted recipient would bypass approval
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;
@@ -2393,6 +2371,8 @@ describe('createBskyMCPServer', () => {
 
             const result = await handler({ recipients: ['alice.bsky.social', 'bob.bsky.social'], text: 'Hello both!' });
 
+            // One question for the whole message, not one per recipient
+            expect(isAllowedMock.mock.calls).toEqual([['bsky', 'alice.bsky.social', 'bob.bsky.social']]);
             // Bob is NOT allowlisted, so approval should be triggered even though Alice is
             expect(mockClient.sendDirectMessage).not.toHaveBeenCalled();
             expect(sendDMApprovalRequest).toHaveBeenCalledTimes(1);
@@ -2400,7 +2380,7 @@ describe('createBskyMCPServer', () => {
         });
 
         test('should allow DM when recipient handle is allowlisted', async () => {
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;
@@ -2420,7 +2400,7 @@ describe('createBskyMCPServer', () => {
         test('should include all recipients in approval request (not just non-allowlisted)', async () => {
             // Approval request receives ALL resolved handles, regardless of allowlist status.
             // The embed shows all participants so the admin knows who the DM is for.
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;
@@ -2474,7 +2454,7 @@ describe('createBskyMCPServer', () => {
         test('should return items as JSON when rejections exist', async () => {
             const rejectedItem: BskyRejectionItem = {
                 type:         'reply',
-                uuid:         'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                uuid:         'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
                 text:         'My revised reply',
                 targetHandle: 'alice.bsky.social',
                 reply:        { parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz'), cid: createCid('bafyreiabc') } },
@@ -2553,18 +2533,18 @@ describe('createBskyMCPServer', () => {
             const server  = createBskyMCPServer({ client: mockClient, rejectionBackend: mockRejectionBackend });
             const handler = getToolHandler(server, 'clearRejection');
 
-            const result = await handler({ uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+            const result = await handler({ uuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
 
             expect(result.isError).toBeUndefined();
-            expect(mockRejectionBackend.deleteRejection).toHaveBeenCalledWith('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
-            expect(textContent(result.content[0])).toContain('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+            expect(mockRejectionBackend.deleteRejection).toHaveBeenCalledWith('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+            expect(textContent(result.content[0])).toContain('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
         });
 
         test('should return error when rejectionBackend is not configured', async () => {
             const server  = createBskyMCPServer({ client: mockClient });
             const handler = getToolHandler(server, 'clearRejection');
 
-            const result = await handler({ uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+            const result = await handler({ uuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
 
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toContain('Rejection tracking is not configured');
@@ -2580,7 +2560,7 @@ describe('createBskyMCPServer', () => {
             const server  = createBskyMCPServer({ client: mockClient, rejectionBackend: throwingBackend });
             const handler = getToolHandler(server, 'clearRejection');
 
-            const result = await handler({ uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+            const result = await handler({ uuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
 
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toBe('Error: database unavailable');

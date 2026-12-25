@@ -1,38 +1,34 @@
 import { logger } from '@hughescr/logger';
-import type { Client, Message } from 'discord.js';
+import type { Message } from 'discord.js';
 import pLimit from 'p-limit';
 import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
 import type { InboxManager } from '../inbox';
 import { MessageCoordinator } from '../message-coordinator';
-import type { DiscordRateLimiter } from '../rate-limiter';
 import { sendEnvelopeResponse } from '../response-sender';
 import { createChannelId, type ChannelId, type ExchangeSpeaker } from '../types';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from './conductor-processor';
 import {
     type ActivityLogger, type Conductor, type ContextPolicy, type ContextBuilder, type TimeHeaderProvider, generateText
 } from '@/agent';
-import { ResponseUnavailableError } from '@/errors';
 import { resolveTimezone } from '@/utils';
 
 /**
  * Parameters for setting up coordinator integration.
  */
 interface SetupCoordinatorParams {
-    responseRouter:     ResponseRouter
-    rateLimiter:        DiscordRateLimiter
-    readyClient:        Client
-    setLastSessionId?:  (sessionId: string | undefined) => void
-    addRecentMessage?:  (content: string, author: ExchangeSpeaker) => void
+    responseRouter:    ResponseRouter
+    setLastSessionId?: (sessionId: string | undefined) => void
+    addRecentMessage?: (content: string, author: ExchangeSpeaker) => void
     /** Push a channel into the recent-channels ring buffer on successful response send. */
-    addRecentChannel?:  (channelId: ChannelId) => void
-    activityLogger?:    ActivityLogger
-    discordCapability?: DiscordCapability
+    addRecentChannel?: (channelId: ChannelId) => void
+    activityLogger?:   ActivityLogger
+    discordCapability: DiscordCapability
     /**
      * Advances each channel's HANDLED watermark (`recordHandled`) once a batch's envelope has
      * finished being handled (sent, `@@NO_RESPONSE@@` skip, or outbox-queued).
      */
-    inboxManager?:      InboxManager
+    inboxManager?:     InboxManager
 
     /**
      * The long-lived conversation conductor: the coordinator's processor is always
@@ -77,19 +73,18 @@ function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
 
 /**
  * Sets up the message coordinator integration with the long-lived conversation conductor: the
- * processor is always `createConductorProcessor(...)`, `onProcessingEnd` is a no-op (presence/
- * activity-phase transitions are driven entirely by the conductor's own ledger, composed in
- * `presence-setup.ts`), and `onResponse` delivers exactly once through `conversationConductor.deliver` — keyed on
+ * processor is always `createConductorProcessor(...)`, and `onResponse` delivers exactly once
+ * through `conversationConductor.deliver` — keyed on
  * `result.envelopeId`, the CONDUCTOR's own envelope id (`conductor-processor.ts` passes it
  * through on every `ProcessResult`), not the triggering Discord message id: a merged
  * multi-message batch has one envelope id and potentially several Discord message ids.
  *
- * The actual send goes through {@link sendEnvelopeResponse} (client-based, no triggering
- * `Message` to reply to/thread through), and an outbox-queued send (`sent: false, queued: true`)
+ * The actual send goes through {@link sendEnvelopeResponse} (no triggering
+ * `Message` to reply to/thread through), and an outbox-queued send
  * counts as delivered too — the outbox now owns retrying it, so `deliver`'s journal write must
  * still happen or a later boot's crash recovery would treat it as undelivered and resend a
- * second copy. Only the `@@NO_RESPONSE@@` sentinel or a missing well-known channel (`sent: false`
- * with no `queued`) skips the journal write. On every one of those three outcomes — sent,
+ * second copy. Only the `@@NO_RESPONSE@@` sentinel or a missing well-known channel
+ * skips the journal write. On every one of those three outcomes — sent,
  * no-response skip, or outbox-queued — `inboxManager`'s per-channel HANDLED watermark advances
  * (`recordHandled`, once per channel via {@link newestMessagePerChannel}): the outbox owns
  * retrying a queued send, so the message is not "still unhandled" from the replay watermark's
@@ -99,7 +94,7 @@ function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
  */
 export function setupCoordinatorIntegration(params: SetupCoordinatorParams): MessageCoordinator {
     const {
-        responseRouter, rateLimiter, readyClient,
+        responseRouter, discordCapability,
         conversationConductor, contextPolicy, envelopeProvider, contextBuilder, inboxManager,
     } = params;
     const limitWatermarkWrites = pLimit(3);
@@ -135,32 +130,14 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         }
 
         try {
-            const deliverResult = await conversationConductor.deliver(envelopeId, async () => {
-                const sendResult = await sendEnvelopeResponse({
-                    envelopeId,
-                    kind:              'discord',
-                    channelId:         createChannelId(discordMessage.channelId),
-                    text:              response,
-                    responseRouter,
-                    client:            readyClient,
-                    rateLimiter,
-                    discordCapability: params.discordCapability,
-                });
-                switch(sendResult.status) {
-                    case 'sent': {
-                        return { kind: 'committed', disposition: 'sent', channelId: sendResult.channelId, messageIds: sendResult.messageIds };
-                    }
-                    case 'queued': {
-                        return { kind: 'committed', disposition: 'queued', channelId: sendResult.channelId, outboxIds: sendResult.outboxIds };
-                    }
-                    case 'skipped': {
-                        return { kind: 'skipped', reason: sendResult.reason };
-                    }
-                    case 'unavailable': {
-                        throw new ResponseUnavailableError();
-                    }
-                }
-            });
+            const deliverResult = await conversationConductor.deliver(envelopeId, () => sendEnvelopeResponse({
+                envelopeId,
+                kind:      'discord',
+                channelId: createChannelId(discordMessage.channelId),
+                text:      response,
+                responseRouter,
+                discordCapability,
+            }));
             if(deliverResult.outcome === 'committed') {
                 params.addRecentChannel?.(createChannelId(discordMessage.channelId));
             }
@@ -203,13 +180,17 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         })();
     }
 
-    const coordinator = new MessageCoordinator({
-        debounceMs:      250,
-        onProcessingEnd: () => {
-            // No-op: presence/activity-phase transitions are driven entirely by the conductor's
-            // own ledger (composed in presence-setup.ts), never by the coordinator's
-            // processing-end signal.
-        },
+    return new MessageCoordinator({
+        processor: createConductorProcessor({
+            conductor:      conversationConductor,
+            contextPolicy,
+            envelopeProvider,
+            contextBuilder: contextBuilder!,
+            resolveTimezone,
+            logger,
+            timeHeader:     params.timeHeader,
+        }),
+        debounceMs: 250,
         onResponse: async (result, discordMessage, batch) => {
             if(result.response && discordMessage) {
                 params.addRecentMessage?.(result.response, 'izzy');
@@ -219,16 +200,4 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
             params.setLastSessionId?.(result.sessionId);
         },
     });
-
-    coordinator.setProcessor(createConductorProcessor({
-        conductor:      conversationConductor,
-        contextPolicy,
-        envelopeProvider,
-        contextBuilder: contextBuilder!,
-        resolveTimezone,
-        logger,
-        timeHeader:     params.timeHeader,
-    }));
-
-    return coordinator;
 }

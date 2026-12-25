@@ -16,11 +16,9 @@ const TTL_MS = 60_000;
 
 const NO_FEATURES = {
     bskyDiscoverEnabled:      false,
-    bskyForYouEnabled:        false,
     bskyNotificationsEnabled: false,
     activityLogEnabled:       false,
     bskyDiscoverCacheMs:      TTL_MS,
-    bskyForYouCacheMs:        TTL_MS,
     bskyNotificationsCacheMs: TTL_MS,
     activityLogCacheMs:       TTL_MS,
 } as const;

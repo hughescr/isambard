@@ -5,17 +5,9 @@ import type { MemoryRevisionPorts } from '../../../src/agent/memory-revision-too
 import type { MemoryToolBackend, RestoredRevision } from '../../../src/storage/memory-tool/backend';
 import type { MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
-import { callSdkTool } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, getTool, registeredTools } from '../../helpers/sdk-mcp-client';
 import { ItemNotFoundError } from '@/errors';
 import { createMemoryPath, type MemoryRevision, type RevisionSummary } from '@/storage';
-
-interface RegisteredTool {
-    handler:     (args: Record<string, unknown>) => Promise<CallToolResult>
-    description: string
-    annotations: Record<string, boolean>
-    inputSchema: { shape: Record<string, { safeParse: (value: unknown) => { success: boolean } }> }
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool | undefined> }
 
 const now = new Date('2026-03-18T12:00:00.999Z');
 const nowSeconds = 1_773_835_200;
@@ -87,18 +79,12 @@ describe('revision history MCP tools', () => {
         return createMemoryMCPServer(backend, { keywordSearch: noKeywordSearch, revisions: withPorts ? ports : undefined });
     }
 
-    function tool(name: string): RegisteredTool {
-        const found = (server().instance as unknown as RegisteredToolInstance)._registeredTools[name];
-        if(!found) {
-            throw new Error(`${name} is not registered`);
-        }
-        return found;
-    }
+    const tool = (name: string) => getTool(server(), name);
 
     describe('registration', () => {
         test('registers the three tools with the ports and none without them', () => {
-            const withPorts = (server().instance as unknown as RegisteredToolInstance)._registeredTools;
-            const without = (server(false).instance as unknown as RegisteredToolInstance)._registeredTools;
+            const withPorts = registeredTools(server());
+            const without = registeredTools(server(false));
 
             for(const name of ['listRevisions', 'viewRevision', 'restoreRevision']) {
                 expect(withPorts[name]).toBeDefined();

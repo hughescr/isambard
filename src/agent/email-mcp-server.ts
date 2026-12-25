@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto';
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { buildAdminRejectedSubsection } from './context-builder';
 import { AMEND_DEADLINE_MS, createDraftAmender } from './email-amend';
 import { buildAttachments, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, saveEmailAttachments, saveFullEmailBody, type AttachmentProblem, type ContainedFileReader, type LocalAttachmentSource } from './email-attachments';
-import { failureDetail, recordEmailToolFailure, withEmailToolErrorHandling, type EmailToolErrorCode } from './email-tool-errors';
+import { answerEmailToolFailure, failureDetail, recordEmailToolFailure, type EmailToolErrorCode } from './email-tool-errors';
 import { amendError, counted, displayName } from './email-tool-text';
-import { mcpTextResult, withHealthGuard, withWriteHealthGuard } from './mcp-helpers';
+import { createToolMaker, mcpRefusal, mcpTextResult } from './mcp-helpers';
 import { EmailFolder, READABLE_EMAIL_FOLDERS } from '@/config';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
-import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, hasDecisionMarker, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type DraftApprovalMeta, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
+import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
 import type { DeliveryCheck, ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 import { createDeadline, openContainedForRead } from '@/utils';
@@ -122,17 +122,19 @@ export type RestrictedMailboxNotification = MailboxMessageRef;
 
 /**
  * How a draft was shown to the admin: a new card (`posted`, or `queued` in the outbox while
- * Discord is offline), the amended draft's existing card edited in place (`updated`), the draft
- * not found (`missing`), or no card at all (`failed`).
+ * Discord is offline), the draft not found (`missing`), or no card at all (`failed`).
  */
-export type ApprovalCardPresentation = 'posted' | 'updated' | 'queued' | 'missing' | 'failed';
+export type ApprovalCardPresentation = 'posted' | 'queued' | 'missing' | 'failed';
 
 /** The admin approval cards the email tools drive (#158); implemented by the Discord presenter. */
 export interface EmailApprovalCardPort {
-    /** Show draft `uid` to the admin; `previousUid` is the draft it replaces (amend only). */
+    /**
+     * Show draft `uid` to the admin on a new card. `previousUid` is the draft it replaces (amend
+     * only), which can no longer be approved; its card is marked replaced when it can be found.
+     */
     present(uid: number, previousUid?: number): Promise<ApprovalCardPresentation>
-    /** Mark a just-deleted draft's card deleted (read before the delete); never throws. */
-    markDeleted(draft: WildDuckMessage, uid: number): Promise<void>
+    /** Mark a just-deleted draft's card deleted (`draft` was read before the delete); true when a card was marked. Never throws. */
+    markDeleted(draft: WildDuckMessage, uid: number): Promise<boolean>
     /**
      * Mark `oldUid` replaced by `newUid` when an amend could not delete it; false when that failed
      * too. Called holding `email-draft:<oldUid>`, so it must not take that key (the gate is not re-entrant).
@@ -176,7 +178,7 @@ const AMEND_THREADING_DESCRIPTION = 'An amended reply stays in its conversation:
 
 /** The tool text for local attachments or a markdown body refused before anything was uploaded. */
 function uploadRefusal(problem: AttachmentProblem | MarkdownBodyProblem): CallToolResult {
-    return { content: [{ type: 'text' as const, text: `Nothing was saved or sent: ${problem.problem}.` }], isError: true };
+    return mcpRefusal(`Nothing was saved or sent: ${problem.problem}.`);
 }
 
 /** What every body-taking tool says of markdown. */
@@ -239,7 +241,11 @@ function uploadAddresses(addresses: z.infer<typeof emailAddressSchema>[] | undef
 }
 
 export function createEmailMCPServer(options: EmailMCPServerOptions) {
-    const { sendAdminNotification, wildDuckClient, rateLimiter, allowlist, approvalCards } = options;
+    const { sendAdminNotification, wildDuckClient, rateLimiter, allowlist, approvalCards, healthRegistry, reconnectionLoop } = options;
+    const needs = { service: 'email', healthRegistry, reconnectionLoop } as const;
+    const tool = createToolMaker({ needs, onFailure: answerEmailToolFailure });
+    /** For the sends that can end in an approval card in Discord. */
+    const approvalTool = createToolMaker({ needs: { ...needs, approvalService: 'discord' }, onFailure: answerEmailToolFailure });
     const attachmentSource: LocalAttachmentSource = { root: options.attachmentRoot ?? process.cwd(), read: options.readAttachmentFile ?? openContainedForRead };
 
     // Cache for formal/informal addresses loaded lazily from WildDuck.
@@ -289,10 +295,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
         if(!from) {
             return {
                 ok:    false,
-                error: {
-                    content: [{ type: 'text' as const, text: 'Cannot send email: no sender address configured on this account. Please configure an email address in WildDuck.' }],
-                    isError: true,
-                },
+                error: mcpRefusal('Cannot send email: no sender address configured on this account. Please configure an email address in WildDuck.'),
             };
         }
         return { ok: true, from };
@@ -301,6 +304,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     /**
      * Build a rate limit warning string when the limiter is at its limit.
      * Returns an empty string when not at limit or when no limiter is configured.
+     * The limiter only warns: it never blocks a send.
      */
     function buildRateLimitWarning(): string {
         if(!rateLimiter?.isAtLimit()) {
@@ -372,10 +376,10 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 return mcpTextResult(`${successMessage} The mail server reported an error, but the message was found in Sent Mail.${notes}`);
             }
             if(outcome === 'not-delivered' && DEFINITIVE_SUBMIT_REFUSALS.has(failure.code)) {
-                return { content: [{ type: 'text' as const, text: `Not sent: the mail server refused to send this message (${failure.code}), and it is still an unsent draft, ${draftRef}. To try again, delete it with deleteDraft, then send or reply again; if it is refused again, tell the admin. Reference: ${failure.reference}.${notes}` }], isError: true };
+                return mcpRefusal(`Not sent: the mail server refused to send this message (${failure.code}), and it is still an unsent draft, ${draftRef}. To try again, delete it with deleteDraft, then send or reply again; if it is refused again, tell the admin. Reference: ${failure.reference}.${notes}`);
             }
             rateLimiter?.increment();
-            return { content: [{ type: 'text' as const, text: `Outcome unknown: the mail server did not confirm sending this message (${failure.code}), so it may or may not have gone out (draft ${draftRef}). Do not send this again; check Sent Mail later. Reference: ${failure.reference}.${notes}` }], isError: true };
+            return mcpRefusal(`Outcome unknown: the mail server did not confirm sending this message (${failure.code}), so it may or may not have gone out (draft ${draftRef}). Do not send this again; check Sent Mail later. Reference: ${failure.reference}.${notes}`);
         }
         rateLimiter?.increment();
         return mcpTextResult(`${successMessage}${notes}`);
@@ -391,17 +395,17 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     }
 
     /**
-     * Show the draft to the admin for approval. An amend passes the draft it replaced and the new
-     * edit count, so the admin's existing card can be edited in place. `notes` (a rate limit
-     * warning, or an amend's carry notes and warnings) ends every result text.
+     * Show the draft to the admin for approval. An amend passes the UID of the draft it replaced,
+     * so that draft's card can be marked replaced. `notes` (a rate limit warning, or an amend's
+     * carry notes and warnings) ends every result text.
      */
-    async function requestApproval(draftUid: number, notes: string, previous?: { uid: number, edits: number }): Promise<CallToolResult> {
+    async function requestApproval(draftUid: number, notes: string, previousUid?: number): Promise<CallToolResult> {
         // Not on allowlist (or replyAll, or an amend) — request admin approval. The card is posted
         // through the Discord outbox when Discord is offline, so a failure here is exceptional.
         let presentation: ApprovalCardPresentation = 'posted';
         if(approvalCards) {
             try {
-                presentation = await approvalCards.present(draftUid, previous?.uid);
+                presentation = await approvalCards.present(draftUid, previousUid);
             } catch (error) {
                 logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send outbound approval request' });
                 presentation = 'failed';
@@ -410,11 +414,8 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
 
         const draftRef = `${EmailFolder.Drafts}:${draftUid}`;
         switch(presentation) {
-            case 'updated': {
-                return mcpTextResult(`Draft saved as ${draftRef}; the admin's approval card was updated in place (edit ${previous?.edits}).${notes}`);
-            }
             case 'missing': {
-                return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found after upload.${notes}` }], isError: true };
+                return mcpRefusal(`Draft ${draftRef} not found after upload.${notes}`);
             }
             case 'failed': {
                 return mcpTextResult(`Draft saved as ${draftRef} but failed to notify admin. Please check pending drafts manually.${notes}`);
@@ -481,10 +482,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send restricted mailbox notification' });
             }
         }
-        return {
-            content: [{ type: 'text' as const, text: `Access to ${message.folder} requires admin review. A notification has been sent to #admin.` }],
-            isError: true,
-        };
+        return mcpRefusal(`Access to ${message.folder} requires admin review. A notification has been sent to #admin.`);
     }
 
     /**
@@ -525,27 +523,26 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 'checkInbox',
                 'Check CleanInbox for emails. Returns counter state and message summaries. By default only unread; set showSeen to include read messages.',
                 { showSeen: z.boolean().optional().describe('When true, include read messages alongside unread. Defaults to false (unread only).') },
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('checkInbox', async ({ showSeen }): Promise<CallToolResult> => {
-                        const [countsData, messages] = await Promise.all([
-                            wildDuckClient.getMailboxCounts(EmailFolder.CleanInbox),
-                            wildDuckClient.listMessages(EmailFolder.CleanInbox, { unseen: !showSeen }),
-                        ]);
-                        const result = {
-                            counters: { total: countsData.total, unread: countsData.unseen },
-                            messages: messages.map(m => ({
-                                uid:         `${EmailFolder.CleanInbox}:${m.id}`,
-                                from:        formatAddressForDisplay(m.from),
-                                subject:     m.subject,
-                                date:        m.date,
-                                intro:       m.intro,
-                                attachments: m.attachments,
-                            })),
-                        };
-                        return {
-                            content: [{ type: 'text' as const, text: JSON.stringify(result) }],
-                        };
-                    })),
+                async ({ showSeen }): Promise<CallToolResult> => {
+                    const [countsData, messages] = await Promise.all([
+                        wildDuckClient.getMailboxCounts(EmailFolder.CleanInbox),
+                        wildDuckClient.listMessages(EmailFolder.CleanInbox, { unseen: !showSeen }),
+                    ]);
+                    const result = {
+                        counters: { total: countsData.total, unread: countsData.unseen },
+                        messages: messages.map(m => ({
+                            uid:         `${EmailFolder.CleanInbox}:${m.id}`,
+                            from:        formatAddressForDisplay(m.from),
+                            subject:     m.subject,
+                            date:        m.date,
+                            intro:       m.intro,
+                            attachments: m.attachments,
+                        })),
+                    };
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+                    };
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
@@ -555,36 +552,29 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 {
                     message: mailboxMessageRefSchema.describe('The email reference in Mailbox:UID format (e.g., CleanInbox:42)'),
                 },
+                async (args): Promise<CallToolResult> => {
+                    const { folder, uid } = args.message;
 
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('getEmailContent',
+                    // Access control: CleanInbox, Archive, Drafts, and Sent Mail are directly readable
+                    if(!hasReadableMailbox(folder)) {
+                        return restrictedMailboxRefusal(args.message);
+                    }
 
-                        async (args): Promise<CallToolResult> => {
-                            const { folder, uid } = args.message;
+                    const email = await wildDuckClient.getFullMessage(folder, uid);
+                    if(!email) {
+                        return mcpRefusal(`Email ${formatMailboxMessageRef(args.message)} not found.`);
+                    }
+                    await wildDuckClient.updateMessageFlags(folder, uid, { addFlags: [String.raw`\Seen`] });
 
-                            // Access control: CleanInbox, Archive, Drafts, and Sent Mail are directly readable
-                            if(!hasReadableMailbox(folder)) {
-                                return restrictedMailboxRefusal(args.message);
-                            }
+                    // Lazy-fetch and save attachments using WildDuck's mailbox and UID identity.
+                    // Stryker disable next-line llm: getFullMessage normalizes attachmentMeta to an array, which is always truthy.
+                    const attachmentLines = await saveEmailAttachments(wildDuckClient, folder, uid, email.attachmentMeta);
+                    // A body that was cut has its whole text saved beside the attachments, for Izzy to read the rest.
+                    const fullBodyLine = email.fullBodyText === undefined ? undefined : await saveFullEmailBody(folder, uid, email.fullBodyText);
 
-                            const email = await wildDuckClient.getFullMessage(folder, uid);
-                            if(!email) {
-                                return {
-                                    content: [{ type: 'text' as const, text: `Email ${formatMailboxMessageRef(args.message)} not found.` }],
-                                    isError: true,
-                                };
-                            }
-                            await wildDuckClient.updateMessageFlags(folder, uid, { addFlags: [String.raw`\Seen`] });
-
-                            // Lazy-fetch and save attachments using WildDuck's mailbox and UID identity.
-                            // Stryker disable next-line llm: getFullMessage normalizes attachmentMeta to an array, which is always truthy.
-                            const attachmentLines = await saveEmailAttachments(wildDuckClient, folder, uid, email.attachmentMeta);
-                            // A body that was cut has its whole text saved beside the attachments, for Izzy to read the rest.
-                            const fullBodyLine = email.fullBodyText === undefined ? undefined : await saveFullEmailBody(folder, uid, email.fullBodyText);
-
-                            const text = formatEmailContentLines(email, { fullBodyLine, attachmentLines }).join('\n');
-                            return mcpTextResult(text.trim());
-                        })),
+                    const text = formatEmailContentLines(email, { fullBodyLine, attachmentLines }).join('\n');
+                    return mcpTextResult(text.trim());
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } }
             ),
 
@@ -594,37 +584,36 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 {
                     message: mailboxMessageRefSchema.describe('The email reference in Mailbox:UID format (e.g., CleanInbox:42)'),
                 },
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('getEmailThread', async (args): Promise<CallToolResult> => {
-                        const { folder, uid } = args.message;
-                        if(!hasReadableMailbox(folder)) {
-                            return restrictedMailboxRefusal(args.message);
-                        }
-                        const ref = formatMailboxMessageRef(args.message);
-                        const message = await wildDuckClient.getMessage(folder, uid);
-                        if(!message) {
-                            return { content: [{ type: 'text' as const, text: `Email ${ref} not found.` }], isError: true };
-                        }
-                        if(typeof message.thread !== 'string') {
-                            return { content: [{ type: 'text' as const, text: `Email ${ref} has no thread information; read it with getEmailContent.` }], isError: true };
-                        }
-                        const page = await wildDuckClient.searchPage({ thread: message.thread, order: 'asc', limit: THREAD_MAX_MESSAGES });
-                        // A thread spans mailboxes: only rows in a mailbox Izzy can read are shown, named as getEmailContent takes them.
-                        const readable = new Map(SEARCH_SCOPE.map(readableFolder => [wildDuckClient.getMailboxId(readableFolder), readableFolder]));
-                        const shown = page.results.flatMap((row) => {
-                            const rowFolder = readable.get(row.mailboxId);
-                            // Stryker disable next-line LlmComparison: Map.get returns an EmailFolder or undefined (the map's values are folders, never null), so == null and === undefined agree.
-                            return rowFolder === undefined ? [] : [{ folder: rowFolder, row }];
-                        });
-                        const leftOut = page.results.length - shown.length;
-                        const lines = [
-                            `Thread of ${ref}, oldest first (${counted(shown.length, 'message', 'messages')}):`,
-                            ...shown.map(({ folder: rowFolder, row }) => `- ${formatMailboxMessageRef({ folder: rowFolder, uid: row.uid })} | From: ${formatAddressForDisplay(row.from)} | To: ${recipientList(row.to)} | Date: ${row.date} | Subject: ${row.subject} | Snippet: ${snippet(row.intro)}`),
-                            ...(leftOut === 0 ? [] : [leftOut === 1 ? '1 message in a mailbox you cannot read was left out.' : `${leftOut} messages in mailboxes you cannot read were left out.`]),
-                            ...(page.nextCursor === undefined ? [] : [`This thread has more than ${THREAD_MAX_MESSAGES} messages; only its oldest ${THREAD_MAX_MESSAGES} were looked at.`]),
-                        ];
-                        return mcpTextResult(lines.join('\n'));
-                    })),
+                async (args): Promise<CallToolResult> => {
+                    const { folder, uid } = args.message;
+                    if(!hasReadableMailbox(folder)) {
+                        return restrictedMailboxRefusal(args.message);
+                    }
+                    const ref = formatMailboxMessageRef(args.message);
+                    const message = await wildDuckClient.getMessage(folder, uid);
+                    if(!message) {
+                        return mcpRefusal(`Email ${ref} not found.`);
+                    }
+                    if(typeof message.thread !== 'string') {
+                        return mcpRefusal(`Email ${ref} has no thread information; read it with getEmailContent.`);
+                    }
+                    const page = await wildDuckClient.searchPage({ thread: message.thread, order: 'asc', limit: THREAD_MAX_MESSAGES });
+                    // A thread spans mailboxes: only rows in a mailbox Izzy can read are shown, named as getEmailContent takes them.
+                    const readable = new Map(SEARCH_SCOPE.map(readableFolder => [wildDuckClient.getMailboxId(readableFolder), readableFolder]));
+                    const shown = page.results.flatMap((row) => {
+                        const rowFolder = readable.get(row.mailboxId);
+                        // Stryker disable next-line LlmComparison: Map.get returns an EmailFolder or undefined (the map's values are folders, never null), so == null and === undefined agree.
+                        return rowFolder === undefined ? [] : [{ folder: rowFolder, row }];
+                    });
+                    const leftOut = page.results.length - shown.length;
+                    const lines = [
+                        `Thread of ${ref}, oldest first (${counted(shown.length, 'message', 'messages')}):`,
+                        ...shown.map(({ folder: rowFolder, row }) => `- ${formatMailboxMessageRef({ folder: rowFolder, uid: row.uid })} | From: ${formatAddressForDisplay(row.from)} | To: ${recipientList(row.to)} | Date: ${row.date} | Subject: ${row.subject} | Snippet: ${snippet(row.intro)}`),
+                        ...(leftOut === 0 ? [] : [leftOut === 1 ? '1 message in a mailbox you cannot read was left out.' : `${leftOut} messages in mailboxes you cannot read were left out.`]),
+                        ...(page.nextCursor === undefined ? [] : [`This thread has more than ${THREAD_MAX_MESSAGES} messages; only its oldest ${THREAD_MAX_MESSAGES} were looked at.`]),
+                    ];
+                    return mcpTextResult(lines.join('\n'));
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
@@ -634,23 +623,19 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 {
                     message: mailboxMessageRefSchema.describe('The email reference in Mailbox:UID format (e.g., CleanInbox:42)'),
                 },
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('archiveEmail', async (args): Promise<CallToolResult> => {
-                        const { folder, uid } = args.message;
+                async (args): Promise<CallToolResult> => {
+                    const { folder, uid } = args.message;
 
-                        // Access control: only CleanInbox and Archive are directly accessible
-                        if(!hasAccessibleMailbox(folder)) {
-                            return {
-                                content: [{ type: 'text' as const, text: `Access denied: cannot archive messages in ${folder}. Restricted mailboxes require admin review.` }],
-                                isError: true,
-                            };
-                        }
+                    // Access control: only CleanInbox and Archive are directly accessible
+                    if(!hasAccessibleMailbox(folder)) {
+                        return mcpRefusal(`Access denied: cannot archive messages in ${folder}. Restricted mailboxes require admin review.`);
+                    }
 
-                        // WildDuck assigns a new UID in Archive — report that one, not the caller's
-                        // source uid, so a later Archive:<uid> lookup targets the right message.
-                        const archivedUid = await wildDuckClient.moveMessage(folder, uid, EmailFolder.Archive);
-                        return mcpTextResult(`Email UID ${archivedUid} archived successfully.`);
-                    })),
+                    // WildDuck assigns a new UID in Archive — report that one, not the caller's
+                    // source uid, so a later Archive:<uid> lookup targets the right message.
+                    const archivedUid = await wildDuckClient.moveMessage(folder, uid, EmailFolder.Archive);
+                    return mcpTextResult(`Email UID ${archivedUid} archived successfully.`);
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } }
             ),
 
@@ -665,31 +650,30 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     mailbox:       z.enum(SEARCH_SCOPE).optional().describe(`Search only this mailbox. Omit to search every mailbox you can read: ${SEARCH_SCOPE.join(', ')}, in that order.`),
                     next:          z.string().optional().describe('The next value from the end of an earlier searchEmail result, for the page after it. Give exactly the same filters as that search; a next from a different search is refused.'),
                 },
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('searchEmail', async (args): Promise<CallToolResult> => {
-                        const scope = args.mailbox === undefined ? SEARCH_SCOPE : [args.mailbox];
-                        const fingerprint = searchFingerprint(args);
-                        const start = args.next === undefined ? { mailbox: 0 } : decodeSearchNext(args.next, fingerprint, scope.length);
-                        if(start === undefined) {
-                            return { content: [{ type: 'text' as const, text: SEARCH_NEXT_REFUSAL }], isError: true };
-                        }
-                        const page = await searchReadablePage({
-                            correspondent: args.correspondent,
-                            content:       args.content,
-                            before:        args.before,
-                            since:         args.since,
-                        }, scope, start);
-                        const lines = [
-                            page.rows.length === 0 ? 'No emails found matching your search criteria.' : `Found ${counted(page.rows.length, 'email', 'emails')}:`,
-                            ...page.rows.map(({ folder, row }) => `- ${formatMailboxMessageRef({ folder, uid: row.uid })} | From: ${formatAddressForDisplay(row.from)} | To: ${recipientList(row.to)} | Subject: ${row.subject} | Date: ${row.date}`),
-                            page.next === undefined ? 'No more results.' : `More results: call searchEmail again with the same filters and next: ${encodeSearchNext(fingerprint, page.next)}`,
-                        ];
-                        return mcpTextResult(lines.join('\n'));
-                    })),
+                async (args): Promise<CallToolResult> => {
+                    const scope = args.mailbox === undefined ? SEARCH_SCOPE : [args.mailbox];
+                    const fingerprint = searchFingerprint(args);
+                    const start = args.next === undefined ? { mailbox: 0 } : decodeSearchNext(args.next, fingerprint, scope.length);
+                    if(start === undefined) {
+                        return mcpRefusal(SEARCH_NEXT_REFUSAL);
+                    }
+                    const page = await searchReadablePage({
+                        correspondent: args.correspondent,
+                        content:       args.content,
+                        before:        args.before,
+                        since:         args.since,
+                    }, scope, start);
+                    const lines = [
+                        page.rows.length === 0 ? 'No emails found matching your search criteria.' : `Found ${counted(page.rows.length, 'email', 'emails')}:`,
+                        ...page.rows.map(({ folder, row }) => `- ${formatMailboxMessageRef({ folder, uid: row.uid })} | From: ${formatAddressForDisplay(row.from)} | To: ${recipientList(row.to)} | Subject: ${row.subject} | Date: ${row.date}`),
+                        page.next === undefined ? 'No more results.' : `More results: call searchEmail again with the same filters and next: ${encodeSearchNext(fingerprint, page.next)}`,
+                    ];
+                    return mcpTextResult(lines.join('\n'));
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
-            tool(
+            approvalTool(
                 'sendEmail',
                 'Send an outbound email. If all recipients are on the allowlist, sends immediately. Otherwise, saves to Drafts and requests admin approval via Discord.',
                 {
@@ -701,54 +685,53 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     senderProfile: emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                     attachments:   z.array(z.string()).optional().describe(ATTACHMENTS_DESCRIPTION),
                 },
-                withWriteHealthGuard(options.healthRegistry, 'email', 'discord', options.reconnectionLoop,
-                    withEmailToolErrorHandling('sendEmail', async (args): Promise<CallToolResult> => {
-                        // Resolve from address based on sender profile (loads addresses lazily)
-                        const fromResult = await resolveFromAddress(args.senderProfile);
-                        if(!fromResult.ok) {
-                            return fromResult.error;
+                async (args): Promise<CallToolResult> => {
+                    // Resolve from address based on sender profile (loads addresses lazily)
+                    const fromResult = await resolveFromAddress(args.senderProfile);
+                    if(!fromResult.ok) {
+                        return fromResult.error;
+                    }
+                    const from = fromResult.from;
+
+                    // Normalize to to an array of address objects
+                    const toArr = Array.isArray(args.to) ? args.to : [args.to];
+                    const toAddresses = toArr.map((addr): { name?: string, address: string } => {
+                        if(typeof addr === 'string') {
+                            // Stryker disable next-line LlmMethod: the string form is validated by z.email(), which rejects leading and trailing whitespace, so trim() would be the identity.
+                            return { address: addr };
                         }
-                        const from = fromResult.from;
+                        return { name: addr.name, address: addr.email_address };
+                    });
 
-                        // Normalize to to an array of address objects
-                        const toArr = Array.isArray(args.to) ? args.to : [args.to];
-                        const toAddresses = toArr.map((addr): { name?: string, address: string } => {
-                            if(typeof addr === 'string') {
-                                // Stryker disable next-line LlmMethod: the string form is validated by z.email(), which rejects leading and trailing whitespace, so trim() would be the identity.
-                                return { address: addr };
-                            }
-                            return { name: addr.name, address: addr.email_address };
-                        });
+                    // Check rate limit — warn but don't block
+                    const rateLimitWarning = buildRateLimitWarning();
 
-                        // Check rate limit — warn but don't block
-                        const rateLimitWarning = buildRateLimitWarning();
+                    // Stryker disable next-line llm: the schema yields string[] or undefined; arrays are truthy, so ?? and || agree.
+                    const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
+                    if('content' in prepared) {
+                        return prepared;
+                    }
+                    const { body, attachments } = prepared;
 
-                        // Stryker disable next-line llm: the schema yields string[] or undefined; arrays are truthy, so ?? and || agree.
-                        const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
-                        if('content' in prepared) {
-                            return prepared;
-                        }
-                        const { body, attachments } = prepared;
+                    // Upload to Drafts, recording the digest of any HTML part with the new UID.
+                    const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
+                        from,
+                        to:       toAddresses,
+                        subject:  args.subject,
+                        ...bodyFields(body),
+                        ...(attachments.length > 0 ? { attachments } : {}),
+                        draft:    true,
+                        metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
+                    });
 
-                        // Upload to Drafts, recording the digest of any HTML part with the new UID.
-                        const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
-                            from,
-                            to:       toAddresses,
-                            subject:  args.subject,
-                            ...bodyFields(body),
-                            ...(attachments.length > 0 ? { attachments } : {}),
-                            draft:    true,
-                            metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
-                        });
-
-                        // Fast-path only when ALL recipients are allowlisted (cc is undefined for sendEmail)
-                        const isAllAllowed = toAddresses.every(addr => allowlist?.isAllowed('email', addr.address) ?? false);
-                        return submitOrRequestApproval('sendEmail', uid, isAllAllowed, rateLimitWarning, 'Sent successfully.');
-                    })),
+                    // Fast-path only when ALL recipients are allowlisted (cc is undefined for sendEmail)
+                    const isAllAllowed = allowlist?.isAllowed('email', ...toAddresses.map(addr => addr.address)) ?? false;
+                    return submitOrRequestApproval('sendEmail', uid, isAllAllowed, rateLimitWarning, 'Sent successfully.');
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
-            tool(
+            approvalTool(
                 'replyToEmail',
                 'Reply to an existing email. If recipient is on the allowlist, sends immediately. Otherwise, saves to Drafts for admin approval.',
                 {
@@ -759,77 +742,65 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     senderProfile: emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                     attachments:   z.array(z.string()).optional().describe(ATTACHMENTS_DESCRIPTION),
                 },
+                async (args): Promise<CallToolResult> => {
+                // Resolve from address based on sender profile (loads addresses lazily)
+                    const fromResult = await resolveFromAddress(args.senderProfile);
+                    if(!fromResult.ok) {
+                        return fromResult.error;
+                    }
+                    const from = fromResult.from;
 
-                withWriteHealthGuard(options.healthRegistry, 'email', 'discord', options.reconnectionLoop,
-                    withEmailToolErrorHandling('replyToEmail',
-                        async (args): Promise<CallToolResult> => {
-                        // Resolve from address based on sender profile (loads addresses lazily)
-                            const fromResult = await resolveFromAddress(args.senderProfile);
-                            if(!fromResult.ok) {
-                                return fromResult.error;
-                            }
-                            const from = fromResult.from;
+                    const { folder, uid: originalUid } = args.message;
 
-                            const { folder, uid: originalUid } = args.message;
+                    // Access control: only CleanInbox and Archive are directly accessible
+                    if(!hasAccessibleMailbox(folder)) {
+                        return mcpRefusal(`Access denied: cannot reply to messages in ${folder}. Restricted mailboxes require admin review.`);
+                    }
 
-                            // Access control: only CleanInbox and Archive are directly accessible
-                            if(!hasAccessibleMailbox(folder)) {
-                                return {
-                                    content: [{ type: 'text' as const, text: `Access denied: cannot reply to messages in ${folder}. Restricted mailboxes require admin review.` }],
-                                    isError: true,
-                                };
-                            }
+                    // Fetch original message from WildDuck to get pre-parsed sender address fields
+                    const original = await wildDuckClient.getMessage(folder, originalUid);
+                    if(!original) {
+                        return mcpRefusal(`Cannot reply: message '${formatMailboxMessageRef(args.message)}' not found.`);
+                    }
 
-                            // Fetch original message from WildDuck to get pre-parsed sender address fields
-                            const original = await wildDuckClient.getMessage(folder, originalUid);
-                            if(!original) {
-                                return {
-                                    content: [{ type: 'text' as const, text: `Cannot reply: message '${formatMailboxMessageRef(args.message)}' not found.` }],
-                                    isError: true,
-                                };
-                            }
+                    // Determine recipient address for allowlist check using WildDuck pre-parsed fields.
+                    // Prefer replyTo address; fall back to from address.
+                    const primaryTo = original.replyTo?.address ?? original.from?.address ?? '';
 
-                            // Determine recipient address for allowlist check using WildDuck pre-parsed fields.
-                            // Prefer replyTo address; fall back to from address.
-                            const primaryTo = original.replyTo?.address ?? original.from?.address ?? '';
+                    // Check rate limit — warn but don't block
+                    const rateLimitWarning = buildRateLimitWarning();
 
-                            // Check rate limit — warn but don't block
-                            const rateLimitWarning = buildRateLimitWarning();
+                    // Resolve WildDuck mailbox ID for the reference object
+                    const mailboxWildDuckId = wildDuckClient.getMailboxId(folder);
+                    if(!mailboxWildDuckId) {
+                        return mcpRefusal(`Cannot reply: mailbox '${folder}' not found in WildDuck. Reconnect or try again.`);
+                    }
 
-                            // Resolve WildDuck mailbox ID for the reference object
-                            const mailboxWildDuckId = wildDuckClient.getMailboxId(folder);
-                            if(!mailboxWildDuckId) {
-                                return {
-                                    content: [{ type: 'text' as const, text: `Cannot reply: mailbox '${folder}' not found in WildDuck. Reconnect or try again.` }],
-                                    isError: true,
-                                };
-                            }
+                    const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
+                    if('content' in prepared) {
+                        return prepared;
+                    }
+                    const { body, attachments } = prepared;
 
-                            const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
-                            if('content' in prepared) {
-                                return prepared;
-                            }
-                            const { body, attachments } = prepared;
+                    // Upload to Drafts with WildDuck reference for threading, recording the
+                    // digest of any HTML part with the new UID.
+                    // WildDuck derives all recipients (To, Cc) from the reference object automatically.
+                    const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
+                        from,
+                        subject:   `Re: ${original.subject ?? ''}`,
+                        ...bodyFields(body),
+                        reference: {
+                            action:  args.mode === 'replyAll' ? 'replyAll' : 'reply',
+                            mailbox: mailboxWildDuckId,
+                            id:      originalUid,
+                        },
+                        ...(attachments.length > 0 ? { attachments } : {}),
+                        draft:    true,
+                        metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
+                    });
 
-                            // Upload to Drafts with WildDuck reference for threading, recording the
-                            // digest of any HTML part with the new UID.
-                            // WildDuck derives all recipients (To, Cc) from the reference object automatically.
-                            const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
-                                from,
-                                subject:   `Re: ${original.subject ?? ''}`,
-                                ...bodyFields(body),
-                                reference: {
-                                    action:  args.mode === 'replyAll' ? 'replyAll' : 'reply',
-                                    mailbox: mailboxWildDuckId,
-                                    id:      originalUid,
-                                },
-                                ...(attachments.length > 0 ? { attachments } : {}),
-                                draft:    true,
-                                metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
-                            });
-
-                            return submitOrRequestApproval('replyToEmail', uid, isReplyAllowed(args.mode, primaryTo), rateLimitWarning, `Reply sent to ${primaryTo}.`);
-                        })),
+                    return submitOrRequestApproval('replyToEmail', uid, isReplyAllowed(args.mode, primaryTo), rateLimitWarning, `Reply sent to ${primaryTo}.`);
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
@@ -839,41 +810,37 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 {
                     message: draftsMailboxMessageRefSchema.describe('The draft to delete, in Drafts:UID format'),
                 },
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('deleteDraft', async (args): Promise<CallToolResult> => {
-                        const { uid } = args.message;
-                        const draftRef = formatMailboxMessageRef(args.message);
-                        // Read, check and delete holding the draft's key, so an approval recorded
-                        // meanwhile is seen and its draft kept; the card is marked from this read
-                        // after the key is released (lock order is card key, then draft key). Both
-                        // WildDuck calls share one DELETE_DRAFT_DEADLINE_MS budget.
-                        const deletion = await withDraftLock(uid, DELETE_DRAFT_DEADLINE_MS, async (signal): Promise<{ draft: WildDuckMessage, meta: DraftApprovalMeta } | CallToolResult> => {
-                            const draft = await wildDuckClient.getMessage(EmailFolder.Drafts, uid, signal);
-                            if(!draft) {
-                                return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found.` }], isError: true };
-                            }
-                            const meta = readDraftApprovalMeta(draft.metaData);
-                            // Stryker disable next-line LlmComparison: readDraftApprovalMeta drops undefined keys and parsed() never yields null, so approval is a marker object or absent and != null agrees with !== undefined.
-                            if(meta.approval !== undefined) {
-                                return { content: [{ type: 'text' as const, text: `Draft ${draftRef} has an admin approval recorded; it can't be deleted.` }], isError: true };
-                            }
-                            await wildDuckClient.deleteMessage(EmailFolder.Drafts, uid, signal);
-                            return { draft, meta };
-                        });
-                        if('content' in deletion) {
-                            return deletion;
+                async (args): Promise<CallToolResult> => {
+                    const { uid } = args.message;
+                    const draftRef = formatMailboxMessageRef(args.message);
+                    // Read, check and delete holding the draft's key, so an approval recorded
+                    // meanwhile is seen and its draft kept; the card is marked from this read
+                    // after the key is released (lock order is card key, then draft key). Both
+                    // WildDuck calls share one DELETE_DRAFT_DEADLINE_MS budget.
+                    const deletion = await withDraftLock(uid, DELETE_DRAFT_DEADLINE_MS, async (signal): Promise<{ draft: WildDuckMessage } | CallToolResult> => {
+                        const draft = await wildDuckClient.getMessage(EmailFolder.Drafts, uid, signal);
+                        if(!draft) {
+                            return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found.` }], isError: true };
                         }
-                        const { draft, meta } = deletion;
-                        await approvalCards?.markDeleted(draft, uid);
-                        const cardNote = approvalCards && meta.card && !hasDecisionMarker(meta) ? ' The admin\'s approval card was marked deleted.' : '';
-                        return mcpTextResult(`Draft ${draftRef} deleted.${cardNote}`);
-                    })),
+                        // Stryker disable next-line LlmComparison: readDraftApprovalMeta drops undefined keys and parsed() never yields null, so approval is a marker object or absent and != null agrees with !== undefined.
+                        if(readDraftApprovalMeta(draft.metaData).approval !== undefined) {
+                            return { content: [{ type: 'text' as const, text: `Draft ${draftRef} has an admin approval recorded; it can't be deleted.` }], isError: true };
+                        }
+                        await wildDuckClient.deleteMessage(EmailFolder.Drafts, uid, signal);
+                        return { draft };
+                    });
+                    if('content' in deletion) {
+                        return deletion;
+                    }
+                    const cardNote = await approvalCards?.markDeleted(deletion.draft, uid) === true ? ' The admin\'s approval card was marked deleted.' : '';
+                    return mcpTextResult(`Draft ${draftRef} deleted.${cardNote}`);
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }
             ),
 
-            tool(
+            approvalTool(
                 'amendAndResubmitDraft',
-                `Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft's Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most ${MAX_ATTACHMENTS} attachments, ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft's text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. ${AMEND_THREADING_DESCRIPTION} A pending draft's approval card is updated in place; a rejected draft gets a new card. A draft the admin has approved cannot be amended.`,
+                `Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft's Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most ${MAX_ATTACHMENTS} attachments, ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft's text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. ${AMEND_THREADING_DESCRIPTION} The new version gets its own approval card, and the old version can no longer be approved. If the old version could not be removed, no card is posted and the result says what to do. A draft the admin has approved cannot be amended.`,
                 {
                     message:           draftsMailboxMessageRefSchema.describe('The pending or rejected draft to amend, in Drafts:UID format'),
                     subject:           z.string().optional().describe('New subject line (omit to keep the original)'),
@@ -885,49 +852,54 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     addAttachments:    z.array(z.string()).optional().describe(`Files to attach to the new version, read as sendEmail reads its attachments: ${ATTACHMENT_PATH_RULES} An added file whose name is the same as a kept attachment's or another added file's refuses the amend and changes nothing.`),
                     senderProfile:     emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                 },
-                withWriteHealthGuard(options.healthRegistry, 'email', 'discord', options.reconnectionLoop,
-                    withEmailToolErrorHandling('amendAndResubmitDraft', async (args): Promise<CallToolResult> => {
-                        // Resolve from address based on sender profile (loads addresses lazily)
-                        const fromResult = await resolveFromAddress(args.senderProfile);
-                        if(!fromResult.ok) {
-                            return fromResult.error;
-                        }
-                        const from = fromResult.from;
+                async (args): Promise<CallToolResult> => {
+                    // Resolve from address based on sender profile (loads addresses lazily)
+                    const fromResult = await resolveFromAddress(args.senderProfile);
+                    if(!fromResult.ok) {
+                        return fromResult.error;
+                    }
+                    const from = fromResult.from;
 
-                        // Drafts-only schema has already decoded the message UID.
-                        const { uid } = args.message;
-                        const draftRef = formatMailboxMessageRef(args.message);
+                    // Drafts-only schema has already decoded the message UID.
+                    const { uid } = args.message;
+                    const draftRef = formatMailboxMessageRef(args.message);
 
-                        // Compose the new body before anything is read: a bodyFormat without a body,
-                        // or a markdown body the renderer refuses, changes nothing.
-                        if(args.body === undefined && args.bodyFormat !== undefined) {
-                            return amendError(`Could not amend draft ${draftRef}: bodyFormat was given without body; give the new body with it, or leave both out to keep the draft's body. Nothing was changed.`);
-                        }
-                        const body = args.body === undefined ? undefined : composeEmailBody(args.body, args.bodyFormat);
-                        if(body !== undefined && 'problem' in body) {
-                            return amendError(`Could not amend draft ${draftRef}: ${body.problem}. Nothing was changed.`);
-                        }
+                    // Compose the new body before anything is read: a bodyFormat without a body,
+                    // or a markdown body the renderer refuses, changes nothing.
+                    if(args.body === undefined && args.bodyFormat !== undefined) {
+                        return amendError(`Could not amend draft ${draftRef}: bodyFormat was given without body; give the new body with it, or leave both out to keep the draft's body. Nothing was changed.`);
+                    }
+                    const body = args.body === undefined ? undefined : composeEmailBody(args.body, args.bodyFormat);
+                    if(body !== undefined && 'problem' in body) {
+                        return amendError(`Could not amend draft ${draftRef}: ${body.problem}. Nothing was changed.`);
+                    }
 
-                        // Normalize args.to and args.cc: undefined → keep the draft's addresses; structured/plain string → array
-                        const to = uploadAddresses(normalizeToAddresses(args.to));
-                        const cc = uploadAddresses(normalizeToAddresses(args.cc));
+                    // Normalize args.to and args.cc: undefined → keep the draft's addresses; structured/plain string → array
+                    const to = uploadAddresses(normalizeToAddresses(args.to));
+                    const cc = uploadAddresses(normalizeToAddresses(args.cc));
 
-                        // Read, refuse, fetch the kept attachments, read the added files, work out the
-                        // reply threading, upload, remove the old UID and read the new one back holding
-                        // the draft's key, so an approval recorded meanwhile is
-                        // seen (and the draft kept) and none can land on the old UID before it is gone or
-                        // superseded (#161), all within one AMEND_DEADLINE_MS budget. The card is
-                        // presented after the key is released (lock order is card key, then draft key).
-                        const amended = await withDraftLock(uid, AMEND_DEADLINE_MS, async signal => amender.replaceAmendedDraft(uid, draftRef, {
-                            from, subject: args.subject, body, to, cc, removeAttachments: args.removeAttachments, addAttachments: args.addAttachments,
-                        }, signal));
-                        if('content' in amended) {
-                            return amended;
-                        }
+                    // Read, refuse, fetch the kept attachments, read the added files, work out the
+                    // reply threading, upload, remove the old UID and read the new one back holding
+                    // the draft's key, so an approval recorded meanwhile is
+                    // seen (and the draft kept) and none can land on the old UID before it is gone or
+                    // superseded (#161), all within one AMEND_DEADLINE_MS budget. The card is
+                    // presented after the key is released (lock order is card key, then draft key).
+                    const amended = await withDraftLock(uid, AMEND_DEADLINE_MS, async signal => amender.replaceAmendedDraft(uid, draftRef, {
+                        from, subject: args.subject, body, to, cc, removeAttachments: args.removeAttachments, addAttachments: args.addAttachments,
+                    }, signal));
+                    if('content' in amended) {
+                        return amended;
+                    }
 
-                        // Always route through approval — amended drafts require human review.
-                        return requestApproval(amended.newUid, amended.notes, { uid, edits: amended.edits });
-                    })),
+                    if(!amended.replaced) {
+                        // The old version can still be approved from its own card, so the new one gets none.
+                        const newRef = `${EmailFolder.Drafts}:${amended.newUid}`;
+                        return amendError(`The new version is saved as ${newRef}, but the previous version ${draftRef} could be neither deleted nor marked as replaced. No approval card was posted for ${newRef}, so that only one version can be approved. Delete ${draftRef} with deleteDraft, then call amendAndResubmitDraft on ${newRef} with the same senderProfile and no other change to post its card. If ${draftRef} has been approved meanwhile, delete ${newRef} instead.${amended.notes}`);
+                    }
+
+                    // Always route through approval — amended drafts require human review.
+                    return requestApproval(amended.newUid, amended.notes, uid);
+                },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
 
@@ -935,13 +907,12 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 'getRejectedDrafts',
                 'List drafts rejected by admin review.',
                 {},
-                withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
-                    withEmailToolErrorHandling('getRejectedDrafts', async (): Promise<CallToolResult> => {
-                        const rejectedUids = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
-                        const adminRejectedSection = await buildAdminRejectedSubsection(rejectedUids, wildDuckClient);
+                async (): Promise<CallToolResult> => {
+                    const rejectedPage = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
+                    const adminRejectedSection = await buildAdminRejectedSubsection(rejectedPage, wildDuckClient);
 
-                        return mcpTextResult(adminRejectedSection ?? 'No drafts rejected by admin review.');
-                    })),
+                    return mcpTextResult(adminRejectedSection ?? 'No drafts rejected by admin review.');
+                },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
         ],

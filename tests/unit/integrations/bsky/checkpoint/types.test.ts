@@ -11,7 +11,6 @@ describe('bskyFeedCheckpointSchema', () => {
         service:       'bsky',
         type:          'feed',
         feedName:      'following',
-        lastIndexedAt: '2026-03-07T12:00:00.000Z',
         processedUris: ['at://did:plc:abc/app.bsky.feed.post/123'],
         updatedAt:     '2026-03-07T12:00:01.000Z',
     };
@@ -21,10 +20,9 @@ describe('bskyFeedCheckpointSchema', () => {
         expect(result.success).toBe(true);
     });
 
-    test('accepts feed checkpoint without lastIndexedAt', () => {
-        const { lastIndexedAt: _, ...checkpoint } = VALID_FEED_CHECKPOINT;
-        const result = bskyFeedCheckpointSchema.safeParse(checkpoint);
-        expect(result.success).toBe(true);
+    test('drops the lastIndexedAt of a row stored before #315', () => {
+        const result = bskyFeedCheckpointSchema.safeParse({ ...VALID_FEED_CHECKPOINT, lastIndexedAt: '2026-03-07T12:00:00.000Z' });
+        expect(result.data as unknown).toEqual(VALID_FEED_CHECKPOINT);
     });
 
     test('accepts feed checkpoint with empty processedUris', () => {
@@ -127,7 +125,6 @@ describe('bskyDmCheckpointSchema', () => {
     const VALID_DM_CHECKPOINT = {
         service:             'bsky',
         type:                'dm',
-        lastSeenSentAt:      '2026-03-07T12:00:00.000Z',
         processedMessageIds: ['3juj3x2qmuf2z'],
         updatedAt:           '2026-03-07T12:00:01.000Z',
     };
@@ -137,10 +134,9 @@ describe('bskyDmCheckpointSchema', () => {
         expect(result.success).toBe(true);
     });
 
-    test('accepts dm checkpoint without lastSeenSentAt', () => {
-        const { lastSeenSentAt: _, ...checkpoint } = VALID_DM_CHECKPOINT;
-        const result = bskyDmCheckpointSchema.safeParse(checkpoint);
-        expect(result.success).toBe(true);
+    test('drops the lastSeenSentAt of a row stored before #315', () => {
+        const result = bskyDmCheckpointSchema.safeParse({ ...VALID_DM_CHECKPOINT, lastSeenSentAt: '2026-03-07T12:00:00.000Z' });
+        expect(result.data as unknown).toEqual(VALID_DM_CHECKPOINT);
     });
 
     test('accepts dm checkpoint with empty processedMessageIds', () => {

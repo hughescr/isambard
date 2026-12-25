@@ -1,13 +1,8 @@
 import { type RetryDeps, type RetryPolicy, retryPolicySchema } from './types';
 
 const defaultDeps: RetryDeps = {
-    sleep:  (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }),
-    now:    () => Date.now(),
-    logger: {
-        warn:  () => undefined,
-        error: () => undefined,
-        debug: () => undefined,
-    },
+    sleep: (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    now:   () => Date.now(),
 };
 
 /**

@@ -1,0 +1,46 @@
+id: no-mutation-tooling-in-test-title
+language: typescript
+severity: error
+message: |
+  A test title says what the code does, not which mutant the test kills. Put the case into the
+  neighbouring test file, under a name that describes the behaviour (see .claude/CLAUDE.md).
+
+files:
+  - 'tests/**/*.ts'
+
+# The first group tests the mutation tooling itself and stays. Remove a line from the second when its titles are renamed.
+ignores:
+  - 'tests/unit/stryker-checker-batch-patch.test.ts'
+  - 'tests/unit/stryker-llm-patch.test.ts'
+  - 'tests/unit/tools/mutation-baseline-core.test.ts'
+  - 'tests/unit/tools/mutation-baseline.test.ts'
+  - 'tests/unit/tools/prune-static-survivors.test.ts'
+  - 'tests/unit/tools/run-stryker-script.test.ts'
+  - 'tests/unit/tools/stryker-directive-check.test.ts'
+  # Present exceptions:
+  - 'tests/unit/agent/context-builder-llm-gaps.test.ts'
+  - 'tests/unit/agent/discord-mcp-server.test.ts'
+  - 'tests/unit/agent/live-signals-llm-gaps.test.ts'
+  - 'tests/unit/agent/session/envelope.test.ts'
+  - 'tests/unit/agent/zotero/add-papers.kill.test.ts'
+  - 'tests/unit/agent/zotero/url-fetch.kill.test.ts'
+  - 'tests/unit/integrations/discord/channel-registry/manager-extra.test.ts'
+  - 'tests/unit/integrations/discord/message-coordinator.test.ts'
+  - 'tests/unit/integrations/discord/presence/status-generator-idle.test.ts'
+  - 'tests/unit/integrations/zotero/client.llm.test.ts'
+  - 'tests/unit/integrations/zotero/metadata.llm.test.ts'
+  - 'tests/unit/integrations/zotero/request.llm.test.ts'
+  - 'tests/unit/utils/retry/classifier.test.ts'
+
+rule:
+  any:
+    - kind: string
+    - kind: template_string
+  regex: '(?i)\b(mutants?|stryker)\b'
+  inside:
+    kind: arguments
+    inside:
+      kind: call_expression
+      has:
+        field: function
+        regex: '^(describe|it|test)\b'

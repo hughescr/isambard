@@ -13,7 +13,7 @@ import { failureDetail, isNotFound } from './email-tool-errors';
 import { amendError, counted } from './email-tool-text';
 import { EmailFolder } from '@/config';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
-import { amendedDraftMeta, htmlMarker, newPreviewToken, readDraftApprovalMeta, readDraftHtmlPart, type ComposedEmailBody, type DraftApprovalMeta, type DraftHtmlPart, type DraftHtmlState, type WildDuckAttachment, type WildDuckClient, type WildDuckMessage, type WildDuckThreadingHeader, type WildDuckUploadPayload } from '@/integrations/email';
+import { htmlMarker, newPreviewToken, readDraftApprovalMeta, readDraftHtmlPart, type ComposedEmailBody, type DraftApprovalMeta, type DraftHtmlPart, type DraftHtmlState, type WildDuckAttachment, type WildDuckClient, type WildDuckMessage, type WildDuckThreadingHeader, type WildDuckUploadPayload } from '@/integrations/email';
 import { createDeadline } from '@/utils';
 
 /** How long an amend waits to read its new version back from WildDuck while it holds the draft's key. */
@@ -35,18 +35,6 @@ function amendRefusal(draftRef: string, meta: DraftApprovalMeta): string | undef
         return `Draft ${draftRef} was already replaced by ${EmailFolder.Drafts}:${meta.supersededBy}.`;
     }
     return undefined;
-}
-
-/**
- * What an amended draft's upload carries — the card link with one more edit (when it has one), a
- * fresh preview token and the digest of the HTML part it uploads (if any), never anything else of
- * the old metaData — and the edit number its card will show.
- */
-function amendCarry(metaData: unknown, meta: DraftApprovalMeta, html: string | undefined): { metaData: Record<string, unknown>, edits: number } {
-    return {
-        metaData: { ...amendedDraftMeta(metaData), previewToken: newPreviewToken(), ...htmlMarker(html) },
-        edits:    (meta.card?.edits ?? 0) + 1,
-    };
 }
 
 /**
@@ -124,14 +112,15 @@ export interface DraftAmendment {
     addAttachments?:    string[]
 }
 
-/**
- * An amend's new UID, the notes for its tool text (what it carried, a threading note or warning,
- * and any warning about its old UID), and the edit number its card will show.
- */
+/** An amend's new UID, and the notes for its tool text (what it carried, and a threading note or warning). */
 export interface AmendedDraft {
-    newUid: number
-    notes:  string
-    edits:  number
+    newUid:   number
+    notes:    string
+    /**
+     * Whether the old UID can no longer be approved: it is gone, or marked superseded. When false,
+     * both versions exist, so the new one must not be offered to the admin.
+     */
+    replaced: boolean
 }
 
 /**
@@ -317,29 +306,28 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
 
     /**
      * Remove an amended draft's old UID that WildDuck's replace left behind: delete it (already
-     * gone counts), or failing that mark it superseded. Returns a warning for the tool text when
-     * both failed, else ''. Runs holding `email-draft:<oldUid>`, so the supersede write is the
-     * held-lock one and never takes that key again. `signal` (the amend's budget) bounds the
-     * delete; once it has run out the delete fails at once and the old UID is marked instead, under
-     * the supersede write's own deadlines.
+     * gone counts), or failing that mark it superseded. False when both failed: the old UID can
+     * then still be approved. Runs holding
+     * `email-draft:<oldUid>`, so the supersede write is the held-lock one and never takes that key
+     * again. `signal` (the amend's budget) bounds the delete; once it has run out the delete fails
+     * at once and the old UID is marked instead, under the supersede write's own deadlines.
      *
      * Accepted limit (#211, closed as WONTFIX): the supersede write is not counted against
      * {@link AMEND_DEADLINE_MS}, so an amend can outlast it by that write's request deadlines while
      * still holding the key. It fails closed, and the acquire wait is covered at `withDraftLock` in
      * email-mcp-server.ts.
      */
-    async function removeReplacedDraft(oldUid: number, newUid: number, signal: AbortSignal): Promise<string> {
+    async function removeReplacedDraft(oldUid: number, newUid: number, signal: AbortSignal): Promise<boolean> {
         try {
             await wildDuckClient.deleteMessage(EmailFolder.Drafts, oldUid, signal);
-            return '';
+            return true;
         } catch (err) {
             if(isNotFound(err)) {
-                return '';
+                return true;
             }
             logger.warn({ err, oldUid, newUid, msg: 'Could not delete the amended draft’s previous version — marking it superseded' });
         }
-        const marked = await deps.markSuperseded(oldUid, newUid) ?? false;
-        return marked ? '' : ` Warning: the previous version ${EmailFolder.Drafts}:${oldUid} could not be removed; delete it with deleteDraft.`;
+        return await deps.markSuperseded(oldUid, newUid) ?? false;
     }
 
     /** The mailbox `replyToEmail` may reply from whose WildDuck id is `mailboxId`, if any. */
@@ -436,13 +424,12 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
      * attachments it keeps and reads the files it adds, works out the reply threading
      * ({@link resolveThreading}), uploads the new version built from THAT read (subject, body, To
      * and Cc fall back to it; its attachments, its reply threading and, for a kept body, its
-     * verified HTML version ({@link htmlPlan}) are carried; the card link and edit number come
-     * from it), removes the old UID — WildDuck's replace, else a
-     * delete, else `supersededBy` — so no decision can land on the old UID between the read and its
-     * removal, and reads the new version back once to check what it stores (Cc, attachments, the
+     * verified HTML version ({@link htmlPlan}) are carried), removes the old UID — WildDuck's
+     * replace, else a delete, else `supersededBy` — so no decision can land on the old UID between
+     * the read and its removal, and reads the new version back once to check what it stores (Cc, attachments, the
      * HTML version by its digest) and its reply threading.
-     * Returns the refusal as a tool result, or the new UID, the notes for the tool text and the
-     * edit number the card will show. Every WildDuck call is bounded by `signal`, the amend's
+     * Returns the refusal as a tool result, or the new UID, the notes for the tool text and
+     * whether the old UID was removed. Every WildDuck call is bounded by `signal`, the amend's
      * {@link AMEND_DEADLINE_MS} budget: one that runs out before or during the upload throws (the
      * upload is never retried); after a successful upload nothing throws, so the new UID is
      * reported with whatever could not be completed (the old UID's removal, the read-back).
@@ -465,19 +452,19 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
             return attachments;
         }
 
-        // Re-upload as a new UID replacing the old one, carrying the card link (one more edit), a
-        // fresh preview token and the digest of the HTML part it uploads, and nothing else of the
-        // old metaData — never a decision, a reason, the old token or the old digest. The explicit To and Cc (empty lists included) win over the
+        // Re-upload as a new UID replacing the old one, with a fresh preview token and the digest
+        // of the HTML part it uploads, and nothing of the old metaData — never a decision, a
+        // reason, the old token or the old digest. The explicit To and Cc (empty lists included) win over the
         // recipients WildDuck would derive from the reply reference; the subject wins only when it
         // is not empty, so a reference is passed only with a non-empty one. A reply is threaded by
-        // its reference or by its own headers, never both.
+        // its reference or by its own headers, never both. Bcc is not carried (a known gap): the new
+        // version of a draft that had one has none, and no note says so.
         const cc = amendment.cc ?? original.cc ?? [];
         const subject = amendment.subject ?? original.subject ?? '';
         const threading = await resolveThreading(uid, original, subject, signal);
         // A new body uploads its own HTML version, if any; a kept body carries the original's
         // text and, only when its digest verifies, its HTML version unchanged.
         const body = amendedBody(amendment.body, original);
-        const carry = amendCarry(original.metaData, meta, body.fields.html);
         const { id: newUid, previousDeleted } = await wildDuckClient.uploadReplacingDraft({
             from:        amendment.from,
             to:          amendment.to ?? original.to ?? [],
@@ -487,15 +474,15 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
             ...threadingFields(threading),
             attachments: attachments.attachments,
             draft:       true,
-            metaData:    carry.metaData,
+            metaData:    { previewToken: newPreviewToken(), ...htmlMarker(body.fields.html) },
         }, uid, signal);
 
         // WildDuck's replace is not atomic: if it did not delete the old UID, delete it now, or
         // failing that mark it superseded so no click, amend or preview uses it.
-        const removal = previousDeleted ? '' : await removeReplacedDraft(uid, newUid, signal);
+        const replaced = previousDeleted || await removeReplacedDraft(uid, newUid, signal);
         const stored = await readBackAmended(newUid, signal);
         const carried = carryNote({ cc: cc.length, ccGiven: amendment.cc !== undefined, kept: attachments.kept, removed: attachments.removed, added: attachments.added }, stored);
-        return { newUid, notes: `${carried}${htmlNote(body.intent, stored)}${threadingNote(threading, stored)}${removal}`, edits: carry.edits };
+        return { newUid, notes: `${carried}${htmlNote(body.intent, stored)}${threadingNote(threading, stored)}`, replaced };
     }
 
     return { replaceAmendedDraft };

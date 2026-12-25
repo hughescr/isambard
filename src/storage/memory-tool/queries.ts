@@ -41,10 +41,9 @@ export interface MemoryQuerySource {
 
 /**
  * A cursor is `[...scope, ...position]`: the scope names the listing it belongs to (so a cursor
- * from another directory, layer, filter or date window starts over instead of skipping rows), the
- * position is the sort key of the last row returned. Timestamp keys are stored as text; a cursor
- * must be able to advance past even a row whose timestamp failed domain validation and was
- * skipped when building the result items.
+ * from another directory, tag set, filter or date window starts over instead of skipping rows), the
+ * position is the sort key of the last row returned. Timestamp keys are stored as text, and a cursor
+ * must be able to advance past even a row whose text is not a valid timestamp.
  */
 type CursorPart = string | number | null;
 const cursorParts = z.array(z.union([z.string(), z.number(), z.null()]));
@@ -78,6 +77,11 @@ function decodeCursor<T extends readonly CursorPart[]>(cursor: string | undefine
 /** A LIMIT no table reaches, for an unlimited query. */
 const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 
+/** The LIMIT of a query without pages: an absent limit and a limit of 0 both mean no limit. */
+function rowLimit(limit: number | undefined): number {
+    return limit === undefined || limit === 0 ? NO_LIMIT : limit;
+}
+
 /** Fetch one extra row to distinguish exactly one full page from a page with a successor. */
 function pageLimit(limit: number | undefined): number {
     if(!limit) {
@@ -110,35 +114,25 @@ function dateBindings(options: ListOptions | undefined): { unbounded: boolean, s
     };
 }
 
-/** Direct children only; creation order is global, not local to each page. @internal */
-export function listDirectory(db: Database, now: Date, source: MemoryQuerySource, dir: string, options?: ListOptions): ListResult<MemoryToolItemData> {
-    const scope = ['dir', dir];
-    const cursor = decodeCursor(options?.cursor, scope, timestampPosition);
-    const rows = db.query<MemoryRow, Record<string, string | number | boolean | null>>(`
+/** Every direct child of `dir`, oldest created first. @internal */
+export function listDirectory(db: Database, now: Date, source: MemoryQuerySource, dir: string): MemoryToolItemData[] {
+    const rows = db.query<MemoryRow, { dir: string, nowSeconds: number }>(`
         SELECT ${source.columns} FROM memories
         WHERE dir = $dir AND ${source.notExpired}
-          AND ($timestamp IS NULL OR (created_at, id) > ($timestamp, $id))
         ORDER BY created_at, id
-        LIMIT $limit
-    `).all({ dir, nowSeconds: source.epochSeconds(now), limit: pageLimit(options?.limit), timestamp: cursor?.[0] ?? null, id: cursor?.[1] ?? null });
-    return page(rows, options?.limit, row => [...scope, row.created_at, row.id], selected => source.hydrate(db, selected));
+    `).all({ dir, nowSeconds: source.epochSeconds(now) });
+    return source.hydrate(db, rows);
 }
 
-/** All paths in the namespace, including nested paths, newest first. @internal */
-export function listByLayer(db: Database, now: Date, source: MemoryQuerySource, layer: LayerName, options?: ListOptions): ListResult<MemoryToolItemData> {
-    const scope = ['layer', layer, options?.startDate ?? null, options?.endDate ?? null];
-    const cursor = decodeCursor(options?.cursor, scope, timestampPosition);
-    const rows = db.query<MemoryRow, Record<string, string | number | boolean | null>>(`
+/** The newest `limit` memories of the namespace (all of them without a limit), nested paths included, newest first. @internal */
+export function listByLayer(db: Database, now: Date, source: MemoryQuerySource, layer: LayerName, limit: number | undefined): MemoryToolItemData[] {
+    const rows = db.query<MemoryRow, { layer: string, nowSeconds: number, limit: number }>(`
         SELECT ${source.columns} FROM memories
         WHERE namespace = $layer AND ${source.notExpired}
-          AND ${DATE_WINDOW_SQL}
-          AND ($timestamp IS NULL OR (updated_at, id) < ($timestamp, $id))
         ORDER BY updated_at DESC, id DESC
         LIMIT $limit
-    `).all({
-        layer, nowSeconds: source.epochSeconds(now), limit: pageLimit(options?.limit), ...dateBindings(options), timestamp: cursor?.[0] ?? null, id: cursor?.[1] ?? null,
-    });
-    return page(rows, options?.limit, row => [...scope, row.updated_at, row.id], selected => source.hydrate(db, selected));
+    `).all({ layer, nowSeconds: source.epochSeconds(now), limit: rowLimit(limit) });
+    return source.hydrate(db, rows);
 }
 
 /**
@@ -249,7 +243,6 @@ export function searchByTimeRange(
     limit: number | undefined
 ): MemoryToolItemData[] {
     const namespaces = JSON.stringify(layer === undefined ? LAYER_NAMES : [layer]);
-    const rowLimit = limit === undefined || limit === 0 ? NO_LIMIT : limit;
     const rows = db.query<MemoryRow, Record<string, string | number | boolean | null>>(`
         SELECT ${source.columns} FROM memories
         WHERE namespace IN (SELECT value FROM json_each($namespaces)) AND ${source.notExpired}
@@ -257,7 +250,7 @@ export function searchByTimeRange(
           AND ($end IS NULL OR updated_at <= $end)
         ORDER BY updated_at DESC, id DESC
         LIMIT $limit
-    `).all({ namespaces, nowSeconds: source.epochSeconds(now), start, end: end ?? null, limit: rowLimit });
+    `).all({ namespaces, nowSeconds: source.epochSeconds(now), start, end: end ?? null, limit: rowLimit(limit) });
     return source.hydrate(db, rows).toReversed();
 }
 

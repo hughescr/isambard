@@ -1,8 +1,4 @@
 export {
-    isSupportedImageType
-} from './types';
-
-export {
     fetchImages,
     saveNonImageAttachment
 } from './fetcher';

@@ -1,8 +1,8 @@
 import path from 'node:path';
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpErrorResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpErrorResult } from './mcp-helpers';
 import { buildChildEnvironment, type EnvSource } from '@/config';
 import { createBinarySpawnRunner, createSpawnRunner, extractFramesInRange, generateSpectrogram, processLocalVideo, processVideo, validateFilePath } from '@/utils';
 
@@ -19,19 +19,21 @@ function isOutsideWorkingDirectory(relative: string): boolean {
  * environment of `envSource` (the process environment by default) without the secrets.
  */
 export function createMediaMCPServer(envSource?: EnvSource) {
+    const tool = createToolMaker();
+
     return createSdkMcpServer({
         name:    'media',
         version: '1.0.0',
         tools:   [
             tool(
                 'analyzeVideoFromUrl',
-                'Download and analyze a video from a URL. Extracts scene-based frames, metadata, and subtitles/transcription.',
+                'Download and analyze a video from a URL. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.',
                 {
                     url:       z.string().describe('Video URL or HLS playlist URL'),
-                    outputDir: z.string().describe('Directory to save video files and frames'),
+                    outputDir: z.string().describe('Directory to save the video and its metadata file (created if missing)'),
                     alt:       z.string().optional().describe('Alt text for the video'),
                 },
-                withToolErrorHandling('analyzeVideoFromUrl', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const resolved = path.resolve(process.cwd(), args.outputDir);
                     const relative = path.relative(process.cwd(), resolved);
                     if(isOutsideWorkingDirectory(relative)) {
@@ -52,19 +54,19 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                             })),
                         ],
                     };
-                }),
+                },
                 { annotations: { title: 'Analyze Video From URL', readOnlyHint: false, idempotentHint: false } }
             ),
 
             tool(
                 'analyzeLocalVideo',
-                'Analyze a video file already saved to disk. Extracts scene-based frames, metadata, and subtitles/transcription.',
+                'Analyze a video file already saved to disk. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.',
                 {
                     videoPath: z.string().describe('Path to the local video file'),
-                    outputDir: z.string().describe('Directory to save analysis output (frames, metadata)'),
+                    outputDir: z.string().describe('Directory to save the metadata file (created if missing)'),
                     alt:       z.string().optional().describe('Alt text description of the video'),
                 },
-                withToolErrorHandling('analyzeLocalVideo', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const resolved = path.resolve(process.cwd(), args.outputDir);
                     const relative = path.relative(process.cwd(), resolved);
                     if(isOutsideWorkingDirectory(relative)) {
@@ -91,7 +93,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                             })),
                         ],
                     };
-                }),
+                },
                 { annotations: { title: 'Analyze Local Video', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -104,7 +106,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                     endTime:   z.number().describe('End time in seconds'),
                     count:     z.number().int().positive().max(20).describe('Number of frames to extract (max 20)'),
                 },
-                withToolErrorHandling('getVideoFrames', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     let safeVideoPath: string;
                     try {
                         safeVideoPath = await validateFilePath(args.videoPath);
@@ -131,7 +133,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                             mimeType: f.mediaType,
                         })),
                     };
-                }),
+                },
                 { annotations: { title: 'Get Video Frames', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -141,7 +143,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                 {
                     filePath: z.string().describe('Path to the local video or audio file'),
                 },
-                withToolErrorHandling('generateSpectrogramFromAudio', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     let safeFilePath: string;
                     try {
                         safeFilePath = await validateFilePath(args.filePath);
@@ -156,7 +158,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                             mimeType: image.mediaType,
                         }],
                     };
-                }),
+                },
                 { annotations: { title: 'Generate Spectrogram From Audio', readOnlyHint: true, idempotentHint: true } }
             ),
         ],

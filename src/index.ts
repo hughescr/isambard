@@ -4,16 +4,16 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
-import { InvariantViolationError } from '@/errors';
+import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
-import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
+import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
-import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
-import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
+import { createZoteroDeps } from '@/integrations/zotero';
+import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
 import { PersonAllowlist, loadEmbedder, searchMemoryKeywords, listRevisions, getRevision, type ContactChangeRequest, type Embedder } from '@/storage';
 import { resolveTimezone } from '@/utils';
 
@@ -131,6 +131,14 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
     );
 }
 
+/** The stop of the whole application, for a session that is lost for good (#282). */
+interface AppStop {
+    /** Stops the whole application. */
+    begin:    () => Promise<void>
+    /** True from the moment a stop is accepted, also while it waits for the start to finish. */
+    hasBegun: () => boolean
+}
+
 /**
  * Creates the Isambard application with all components wired together.
  *
@@ -145,16 +153,25 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
  * - Missing required config (Discord, OAuth token) throws immediately
  * - Factory functions throw with descriptive errors if initialization fails
  *
+ * The application starts once and stops once: a repeated start or stop returns the promise of the
+ * first, a stop during a start waits until that start has settled, and a start after a stop is an
+ * error.
+ *
  * @returns Application instance with start/stop methods
  * @throws {Error} If required configuration is missing or invalid
  */
-async function createAppLifecycle(): Promise<App> {
+export async function createApp(): Promise<App> {
     const cleanupSteps: ShutdownStep[] = [];
     const registerCleanup = (step: Omit<ShutdownStep, 'onFailure'>): void => {
         cleanupSteps.unshift({ ...step, onFailure: 'propagate' });
     };
+    // Only a session that has opened can be lost, so nothing uses the chain before it exists.
+    let chain: StartupChain;
+    const appStop: AppStop = { begin: () => chain.stop(), hasBegun: () => chain.isStopping() };
     try {
-        return await buildAppLifecycle(registerCleanup);
+        const { start, stop, config } = await buildAppLifecycle(registerCleanup, appStop);
+        chain = createStartupChain(start, stop);
+        return { start: chain, stop: chain.stop, config };
     } catch (error) {
         try {
             await runShutdownSteps(cleanupSteps);
@@ -169,20 +186,18 @@ async function createAppLifecycle(): Promise<App> {
     }
 }
 
-/**
- * Zotero (#157): built once so both sessions share one client (its Backoff deadline and template
- * memo) and one addPapers lock. No network call; undefined when ZOTERO_API_KEY is unset.
- */
-function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
-    return config.zotero ? createZoteroDeps(config.zotero) : undefined;
-}
-
 const noop = (): void => undefined;
 
-async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void): Promise<App> {
+/** What {@link buildAppLifecycle} builds; `createApp` puts the guard for one start and one stop around it. */
+interface AppLifecycle extends Omit<App, 'start'> {
+    /** `signal` aborts when a stop is requested, also while this start is still under way. */
+    start: (signal: AbortSignal) => Promise<void>
+}
+
+async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void, appStop: AppStop): Promise<AppLifecycle> {
     // Load configuration (required). The database key then leaves the environment, before anything
-    // below can start a child process; globalThis keeps it across hot reloads.
-    const config = withholdDatabaseKey(globalThis, process.env, () => loadConfig());
+    // below can start a child process.
+    const config = withholdDatabaseKey(process.env, () => loadConfig());
     const gateway = configureAgentGateway(config);
     // Create health registry for service lifecycle tracking
     const healthRegistry = new ServiceHealthRegistryImpl({ logger });
@@ -269,14 +284,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     // Create unified PersonAllowlist singleton (always available — shared by email + bsky)
     const personAllowlist = new PersonAllowlist(storage.db);
-    logger.info('Loading person allowlist...');
-    await personAllowlist.load();
-    logger.info('Person allowlist loaded');
+    // Read once here only to stop the start on a damaged contact; every check reads the database again.
+    personAllowlist.load();
+    logger.info('Person allowlist read');
 
     // Create AllowlistSagaBackend, AllowlistSagaExecutor, and AllowlistInteractionHandler.
     // These are shared between email and bsky approval flows to start the allowlist saga.
     const allowlistSagaBackend = new AllowlistSagaBackend(storage.db);
     const allowlistSagaExecutor = new AllowlistSagaExecutor({
+        db:             storage.db,
         contactBackend: storage.contactBackend,
         personAllowlist,
         allowlistSagaBackend,
@@ -312,13 +328,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         clock:    systemClock,
         logger,
         quota:    {
-            fetch:                globalThis.fetch,
-            url:                  `${gateway.baseUrl.replace(/\/$/, '')}/utraque/providers/v2`,
-            headers:              providerHeaders,
-            preferVendorReport:   gateway.enabled,
-            anthropicQuotaSource: 'sdk',
-            pollIntervalMs:       config.agent.quota.pollIntervalMs,
-            requestTimeoutMs:     gateway.reportRequestTimeoutMs,
+            fetch:              globalThis.fetch,
+            url:                `${gateway.baseUrl.replace(/\/$/, '')}/utraque/providers/v2`,
+            headers:            providerHeaders,
+            preferVendorReport: gateway.enabled,
+            pollIntervalMs:     config.agent.quota.pollIntervalMs,
+            requestTimeoutMs:   gateway.reportRequestTimeoutMs,
         },
     });
     registerCleanup({ name: 'quota poller', run: () => ambience.quotaPoller.stop() });
@@ -339,10 +354,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     registerCleanup({ name: 'notification bridge', run: () => notificationBridge.detach() });
 
     // Set up email integration if email config is present (conditional — non-fatal)
-    // Must happen before contextLayer so the email service can be wired into the perch prompt
+    // Must happen before creating the context builder so the email service can be wired into the perch prompt
     //
     // Design: create WildDuckClient eagerly and wire all downstream objects immediately so
-    // that consumer references (historyProviders, emailService, emailMcpServer, etc.) are
+    // that consumer references (historyProviders, emailService, etc.) are
     // stable.  Only init() (authenticate + load mailboxes) is retried on failure — the client
     // object itself never changes, so no stale-reference problem exists after reconnection.
     let emailSetup: EmailSetupResult | undefined;
@@ -351,6 +366,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let emailStopping = false;
     let emailReconnectionLoop: ReconnectionLoop | undefined;
     let unsubscribeEmailReconnect: (() => void) | undefined;
+    let stopEmailPreview: ShutdownStep['run'] | undefined;
     function trackEmailInit(client: WildDuckClient): Promise<void> {
         if(emailStopping) {
             return Promise.reject(new Error('Email integration is stopping'));
@@ -392,13 +408,16 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             // /izzy-preview-<port> on the Mac's tailnet host by `tailscale serve` in the background —
             // startup never waits for it, and any failure just leaves cards without the link.
             // Every Tailscale command runs under a hard deadline, so shutdown cannot stall on one.
-            // Registered after the client, so shutdown stops it first. Requests before WildDuck
-            // init finishes answer 502.
+            // Registered after the client, so a failed construction stops it first; stop() does the same.
+            // Requests before WildDuck init finishes answer 502.
             const preview = startDraftPreview(config.email.preview, {
-                wildDuckClient: stableWildDuckClient,
-                serve:          options => Bun.serve(options),
-                registerCleanup,
-                tailscale:      {
+                wildDuckClient:  stableWildDuckClient,
+                serve:           options => Bun.serve(options),
+                registerCleanup: (step) => {
+                    stopEmailPreview = step.run;
+                    registerCleanup(step);
+                },
+                tailscale: {
                     run:        createBoundedRunner(),
                     which:      command => Bun.which(command),
                     fileExists: async file => Bun.file(file).exists(),
@@ -434,8 +453,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             try {
                 emailSetup = await setupEmail({
                     emailConfig:           config.email,
-                    client:                discordInfra.discordClient,
-                    adminDiscordUserId:    config.adminDiscordUserId,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     wildDuckClient:        stableWildDuckClient,
@@ -546,7 +563,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 bskySetup = await setupBsky({
                     bskyClient,
                     db:                    storage.db,
-                    client:                discordInfra.discordClient,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     discordCapability,
@@ -602,7 +618,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     });
     registerCleanup({ name: 'Discord reconnect subscription', run: unsubscribeDiscordReconnect });
 
-    // The Discord replay step knows how to finish linking an email approval card (#160).
+    // The Discord replay step does not post a queued card whose draft is gone or replaced (#160).
     function createDiscordOutboxDelivery(): ReturnType<typeof createOutboxReplayDeliverFn> {
         return createOutboxReplayDeliverFn({
             fetchChannel:       channelId => discordCapability.fetchChannel(channelId),
@@ -634,7 +650,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         backend: approvedOutboundActionBackend,
         deliver: createApprovedActionOutcomeDelivery({
             // The raw client lookup, not discordCapability.fetchChannel: that one resolves null on
-            // ANY failure, which would make a transient REST error look like a deleted channel
+            // every failure except a deleted channel, which would make a transient REST error look like a deleted channel
             // and give up on the card for good.
             fetchChannel:   channelId => discordInfra.discordClient.channels.fetch(channelId),
             isDiscordReady: () => discordCapability.isReady(),
@@ -670,26 +686,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         const historyProviders = [
             new DiscordHistoryProvider(
                 discordInfra.messageSearchService,
-                {
-                    resolveChannelId:   nameOrId => resolveChannelId(nameOrId, discordInfra.channelRegistry),
-                    muteChannel:        channelId => discordInfra.channelRegistry.muteChannel(channelId),
-                    unmuteChannel:      channelId => discordInfra.channelRegistry.unmuteChannel(channelId),
-                    getAllChannels:     () => discordInfra.channelRegistry.getAllChannels(),
-                    getUnmutedChannels: () => discordInfra.channelRegistry.getUnmutedChannels(),
-                },
-                // botUserId may be empty if constructed before Discord login; direction defaults to 'mutual' for unknown authors
-                discordInfra.discordClient.user?.id ?? ''
-                // Note: dmTracker is created inside bot.ts at clientReady — not available here.
-                // DM-specific history search will be wired when DMTracker is elevated to composition root.
+                discordInfra.channelRegistry,
+                () => discordInfra.discordClient.user?.id
             ),
         ] as PlatformHistoryProvider[];
 
         // Add email history provider if wildDuckClient available
-        if(emailSetup && config.email) {
-            historyProviders.push(new EmailHistoryProvider(
-                config.email.user,
-                emailSetup.wildDuckClient
-            ));
+        if(emailSetup) {
+            historyProviders.push(new EmailHistoryProvider(emailSetup.wildDuckClient));
         }
 
         // Add bsky history provider if bskyClient available
@@ -718,89 +722,93 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const { calendarService, calendarHandler } = createCalendarIntegration(storage.db, config.storage.encryptionKey, healthRegistry, config.adminDiscordUserId);
 
     // Set up Contacts approval handler (always available — the database is required)
-    const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend, personAllowlist);
+    const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend);
 
     // Build sendContactApprovalRequest callback — posts approval embed to the admin review channel.
     // Always wired: the admin review channel is required top-level config, independent of email.
     const sendContactApprovalRequest = async (details: ContactChangeRequest): Promise<void> => {
         const uuid = crypto.randomUUID();
-        contactApprovalHandler.storePendingRequest(uuid, details);
+        // Built before the request is stored, so that a card that cannot be built leaves no request behind.
         const { embed, actionRow } = buildContactApprovalEmbed(details, uuid);
-        await discordCapability.sendToChannel(
-            config.adminDiscordChannelId,
-            { embeds: [embed], components: [actionRow] },
-            { priority: 'high', type: 'contact_approval' }
-        );
+        contactApprovalHandler.storePendingRequest(uuid, details);
+        try {
+            await sendApprovalCard(discordCapability, config.adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'contact_approval');
+        } catch (error) {
+            contactApprovalHandler.discardPendingRequest(uuid);
+            throw error;
+        }
     };
 
-    const contextLayer = createContextLayer(storage.memoryBackend, emailService, bskyDMService, calendarService, bskySetup?.rejectionBackend, healthRegistry);
+    const contextBuilder = createContextBuilder({
+        backend:              storage.memoryBackend,
+        emailService,
+        bskyDMService,
+        calendarService,
+        bskyRejectionBackend: bskySetup?.rejectionBackend,
+        healthRegistry,
+    });
 
     // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
-    const { browserAdapter, browserPolicy } = createBrowserIntegration(config.browser, process.platform, createWebViewAdapter);
+    const { browserAdapter, browserPolicy } = createBrowserIntegration(process.platform, createWebViewAdapter);
     registerCleanup({ name: 'browser adapter', run: () => browserAdapter?.close() });
-
-    const zoteroDeps = buildZoteroDeps(config);
 
     // Shared once: built here so the conversation and perch conductors (built further below),
     // each of which builds its own MCP instance set, reuse the same singleton state (DMTracker,
     // BskyCheckpointManager) rather than constructing it twice.
     function buildMcpSharedDeps(): ReturnType<typeof createMcpSharedDeps> {
         return createMcpSharedDeps({
-            memoryBackend:             storage.memoryBackend,
-            memoryKeywordSearch:       keywordOptions => searchMemoryKeywords(storage.db, keywordOptions),
-            memoryRevisions:           { listRevisions: revisionOptions => listRevisions(storage.db, revisionOptions), getRevision: id => getRevision(storage.db, id) },
-            operationalStateStore:     storage.operationalStateStore,
-            messageSearchService:      discordInfra.messageSearchService,
-            discordClient:             discordInfra.discordClient,
-            discordCapability,
-            verifiedSender,
-            questionRegistry,
-            channelRegistry:           discordInfra.channelRegistry,
-            inboxManager:              discordInfra.inboxManager,
-            timezone:                  resolveTimezone(),
-            recordAccess:              paths => storage.memoryBackend.recordMemoryAccess(paths, new Date()),
-            bskyClient,
-            bskyAllowlist:             bskySetup?.allowlist,
-            bskyRateLimiter:           bskySetup?.rateLimiter,
-            bskySendApprovalRequest:   bskySetup?.sendApprovalRequest,
-            bskySendDMApprovalRequest: bskySetup?.sendDMApprovalRequest,
-            bskyRejectionBackend:      bskySetup?.rejectionBackend,
-            caldavClient:              calendarService?.client,
-            caldavRegistry:            calendarService?.registry,
-            contacts:                  { backend: storage.contactBackend, sendApprovalRequest: sendContactApprovalRequest },
-            historyCoordinator,
             healthRegistry,
-            discordReconnectionLoop,
-            bskyReconnectionLoop,
-            emailReconnectionLoop,
-            browserAdapter,
-            browserPolicy,
-            browserMaxScreenshotBytes: config.browser?.maxScreenshotBytes,
-            browserMaxTextBytes:       config.browser?.maxTextBytes,
-            vectors:                   storage.vectors,
-            embedder,
-            personAllowlist,
-            zotero:                    zoteroDeps,
+            operationalStateStore: storage.operationalStateStore,
+            memory:                {
+                backend:       storage.memoryBackend,
+                keywordSearch: keywordOptions => searchMemoryKeywords(storage.db, keywordOptions),
+                revisions:     { listRevisions: revisionOptions => listRevisions(storage.db, revisionOptions), getRevision: id => getRevision(storage.db, id) },
+                recordAccess:  paths => storage.memoryBackend.recordMemoryAccess(paths, new Date()),
+                vectors:       storage.vectors,
+                embedder,
+            },
+            discord: {
+                client:               discordInfra.discordClient,
+                messageSearchService: discordInfra.messageSearchService,
+                capability:           discordCapability,
+                verifiedSender,
+                questionRegistry,
+                channelRegistry:      discordInfra.channelRegistry,
+                inboxManager:         discordInfra.inboxManager,
+                timezone:             resolveTimezone(),
+                personAllowlist,
+                reconnectionLoop:     discordReconnectionLoop,
+            },
+            bsky: bskyClient && {
+                client:                bskyClient,
+                allowlist:             bskySetup?.allowlist,
+                rateLimiter:           bskySetup?.rateLimiter,
+                sendApprovalRequest:   bskySetup?.sendApprovalRequest,
+                sendDMApprovalRequest: bskySetup?.sendDMApprovalRequest,
+                rejectionBackend:      bskySetup?.rejectionBackend,
+                reconnectionLoop:      bskyReconnectionLoop,
+            },
+            calendar: calendarService,
+            contacts: { backend: storage.contactBackend, sendContactApprovalRequest },
+            historyCoordinator,
+            browser:  browserAdapter && { adapter: browserAdapter, policy: browserPolicy, maxScreenshotBytes: 2_000_000, maxTextBytes: 100_000 },
+            // Built once so that both sessions share one client (its Backoff deadline and template memo) and
+            // one addPapers lock (#157). No network call.
+            zotero:   config.zotero && { ...createZoteroDeps(config.zotero), hostPolicy: browserPolicy },
         });
     }
     const mcpSharedDeps = buildMcpSharedDeps();
 
-    // Load plugins for the conductor builds below; each conductor builds its own MCP instance set
-    // from mcpSharedDeps.
-    logger.info('Loading plugins...');
-    const plugins = await loadPlugins(path.join(path.resolve(import.meta.dir, '..'), 'agents-skills-plugins', 'plugins'));
-    logger.info('Plugins loaded');
-
     // Load identity
     logger.info('Loading identity context...');
-    const identityContext = await loadIdentityContext(config.agent.oauthToken, contextLayer.contextBuilder);
+    const identityContext = await loadIdentityContext(config.agent.oauthToken, contextBuilder);
     logger.info('Identity context loaded');
 
     // Create identity cache with the loaded identity context as warm seed.
     // Wire contextBuilder as the loader for future invalidate/reload cycles.
     // `identityCacheSlot.cache` is assigned here; the onIdentityWrite callback
     // captures the slot by reference so backend hooks land on this instance.
-    identityCacheSlot.cache = new IdentityCache(() => contextLayer.contextBuilder.loadCoreIdentity());
+    identityCacheSlot.cache = new IdentityCache(() => contextBuilder.loadCoreIdentity());
     if(identityContext !== undefined) {
         identityCacheSlot.cache.set(identityContext);
     }
@@ -822,7 +830,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let conversationJournal: SessionJournal | undefined;
     let conversationBootLostTasks: string[] | undefined;
     // R2: threaded into createDiscordBot below so clientReady can late-bind the Discord-backed
-    // wake-turn delivery function it builds once responseRouter/rateLimiter exist — see
+    // wake-turn delivery function it builds once its responseRouter exists — see
     // ConversationConductorResult.setWakeTurnDelivery's own doc.
     let conversationSetWakeTurnDelivery: ConversationConductorResult['setWakeTurnDelivery'] | undefined;
     {
@@ -858,8 +866,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
-            plugins,
-            contextBuilder:          contextLayer.contextBuilder,
+            contextBuilder,
             healthRegistry,
             identityCache:           identityCacheSlot.cache,
             taskListReader:          conversationTaskListReader,
@@ -871,6 +878,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             ambience,
             crossVendorRoutes:       gateway.enabled,
             onThinkingContentUpdate: setLastThinkingContent,
+            onSessionLost:           () => { onSessionLost('conversation'); },
         });
         function getConversationSessionId(): string | undefined {
             return builtConductor.conductor.status().sessionId;
@@ -914,8 +922,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
-            plugins,
-            contextBuilder:          contextLayer.contextBuilder,
+            contextBuilder,
             identityCache:           identityCacheSlot.cache,
             taskListReader:          perchTaskListReader,
             journal:                 perchJournal,
@@ -925,6 +932,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             ambience,
             crossVendorRoutes:       gateway.enabled,
             onThinkingContentUpdate: setLastThinkingContent,
+            onSessionLost:           () => { onSessionLost('perch'); },
         });
         function getPerchSessionId(): string | undefined {
             return builtPerchConductor.conductor.status().sessionId;
@@ -979,13 +987,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     );
 
     // Create contacts command handler
-    const contactCommandHandler = new ContactCommandHandler(storage.contactBackend, config.adminDiscordUserId, contactApprovalHandler, personAllowlist);
+    const contactCommandHandler = new ContactCommandHandler(storage.contactBackend, config.adminDiscordUserId, contactApprovalHandler);
 
     // #125: the admin's "Mark sent" / "Resend" on an outcome unknown for 24 h. Both are conditional
     // writes on the row's unknown episode; a Resend is sent only by the executor's own claim path.
     const approvedActionEscalationHandler = new ApprovedActionEscalationHandler({
         backend:      approvedOutboundActionBackend,
-        adminUserId:  config.adminDiscordUserId,
         wakeReporter: () => {
             approvedActionOutcomeReporter.wake();
         },
@@ -1014,9 +1021,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         questionRegistry,
         inboxManager:             discordInfra.inboxManager,
         channelRegistry:          discordInfra.channelRegistry,
-        contextBuilder:           contextLayer.contextBuilder,
+        contextBuilder,
         emailSetup,
         adminReviewChannelId:     config.adminDiscordChannelId,
+        adminDiscordUserId:       config.adminDiscordUserId,
         bskySetup,
         allowlistHandler,
         allowlistInteractionHandler,
@@ -1028,11 +1036,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         healthRegistry,
         discordCapability,
         // Q3 / B4: composed perch-pause predicate — reaches only the conductor-mode perch
-        // scheduler and presence composer (bot.ts); Discord's own turns are never gated by this.
+        // driver and presence composer (bot.ts); Discord's own turns are never gated by this.
         // Session-peers block 5 ORs the quota ceiling into the same predicate, so a nearly-spent
-        // five-hour window pauses perch through the machinery that already exists (scheduler.ts's
-        // skip and presence's `⏸ perch` marker), and self-clears when that window resets.
-        isPerchPaused:            () => costCeiling.isPaused() || quotaNotes.isPaused(),
+        // five-hour window pauses perch through the machinery that already exists (perch-driver.ts's
+        // refusal and presence's `⏸ perch` marker), and self-clears when that window resets. A perch
+        // session that is gone for good (#282) uses the same refusal and marker until the next start.
+        isPerchPaused:            () => perchConductor?.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
         getLastThinkingContent:   () => lastThinkingContent,
         // Q5 / B1: the shared notification bridge's notify function — a safe no-op until
         // notificationBridge.attachConductor() has run (above). Q6-Q8 wire the actual
@@ -1084,11 +1093,31 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         stopIngress:   () => {
             bot.stopIngress();
         },
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed conversation open; the supervisor's injected exit
+        stopApp:   appStop.begin,
+        // The outbox keeps the notice when Discord is not available; the next start then posts it.
+        tellOwner: (text) => {
+            discordCapability.sendToChannel(config.adminDiscordChannelId, `<@${config.adminDiscordUserId}> ${text}`).then(({ status }) => {
+                if(status === 'unavailable') {
+                    throw new ChannelNotAccessibleError(config.adminDiscordChannelId);
+                }
+                return undefined;
+            }).catch((err: unknown) => {
+                logger.error({ error: err instanceof Error ? err.message : String(err), msg: 'Could not tell the owner that a session was lost' });
+            });
+        },
+        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed or lost conversation session; the supervisor's injected exit
         exit:  code => process.exit(code),
         clock: systemClock,
         logger,
     });
+    // The supervisor opens the sessions, so it exists before one can be lost.
+    // A session that is lost during a stop changes nothing, and an exit would cut that stop short.
+    // The conductor starts its own shutdown only late in the stop.
+    function onSessionLost(role: SessionRole): void {
+        if(!appStop.hasBegun()) {
+            sessionSupervisor.sessionLost(role);
+        }
+    }
 
     // Collect slash command builders for bulk registration at startup
     const commandBuilders = [buildCalendarCommand, buildContactCommand, buildAllowlistCommand];
@@ -1101,15 +1130,13 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const unsubscribeOutboxDrain = healthRegistry.subscribe(createOutboxDrainListener(outboxDrainer, logger));
     registerCleanup({ name: 'outbox subscription', run: unsubscribeOutboxDrain });
 
-    // Subscribe to health changes: retry transiently failed approved outbound actions when
-    // their service comes back online (the logic lives in services, under the mutation gate).
-    const unsubscribeApprovedActionRetry = healthRegistry.subscribe(createApprovedActionRetryListener({
-        backend: approvedOutboundActionBackend,
-        logger,
-        wake:    () => {
+    // Subscribe to health changes: send approved actions as soon as a service is back. The executor
+    // decides which rows are due; a wake for a service that sends none only costs a listing.
+    const unsubscribeApprovedActionRetry = healthRegistry.subscribe((change) => {
+        if(change.newState === 'online') {
             approvedActionExecutor.wake();
-        },
-    }));
+        }
+    });
     registerCleanup({ name: 'approved action retry subscription', run: unsubscribeApprovedActionRetry });
 
     // Subscribe to health changes: report outcomes left pending while Discord was down as soon
@@ -1139,17 +1166,18 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         await bot.start();
     };
 
-    // One cancellable chain per lifecycle: stop aborts readiness and joins in-flight stages.
+    // A cancellable chain for the sessions: stop aborts readiness and joins in-flight stages.
     // stopSessions supplies the supervisor's shutdown even when startup never attached, so the
     // bot can drain turns before closing sends. A final idempotent call covers bot stop failure.
-    // A stop-then-start rebuild gets a fresh chain and supervisor.
     const sessionStartup = createStartupChain(signal => startSessions({ host: bot, supervisor: sessionSupervisor, logger, signal }));
 
-    let isStopped = false;
-    let stopPromise: Promise<void> | null = null;
-
     return {
-        start: async () => {
+        start: async (signal) => {
+            // A stop joins this start before its own steps, but it must keep the sessions from opening at once.
+            signal.addEventListener('abort', () => {
+                void sessionStartup.stop();
+            }, { once: true });
+
             logger.info('Starting Isambard application...');
 
             // Delete expired rows now and hourly. The first pass runs synchronously here, before
@@ -1165,8 +1193,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
             // #41: the startup chain waits on bot.ready, which resolves on the first clientReady —
             // from this login or, if Discord is down now, from the reconnection loop's later one.
-            // It never rejects (failures are logged inside startSessions), and a repeated start()
-            // reuses it (see the createStartupChain guard above).
+            // It never rejects (failures are logged inside startSessions).
             void sessionStartup();
 
             logger.info('Connecting to Discord...');
@@ -1186,17 +1213,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 discordReconnectionLoop.start();
             }
 
-            // Start email listener (independent of Discord — email works even if Discord is offline)
+            // Start the email listener (independent of Discord — email works even if Discord is
+            // offline). Its first pass runs on its own: nothing below waits for the mail server.
             if(emailSetup) {
-                try {
-                    await emailSetup.listener.start();
-                    logger.info({ msg: 'Email listener started' });
-                } catch (err) {
-                    logger.error({
-                        error: err instanceof Error ? err.message : String(err),
-                        msg:   'Failed to start email listener',
-                    });
-                }
+                emailSetup.listener.start();
+                emailSetup.listener.wake();
+                logger.info({ msg: 'Email listener started' });
             }
 
             // Register slash commands (non-fatal — Discord may be connected but commands fail)
@@ -1225,14 +1247,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             }
         },
 
-        stop: () => {
-            if(stopPromise !== null) {
-                if(isStopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return stopPromise;
-            }
-
+        stop: async () => {
             logger.info('Stopping Isambard application...');
             emailStopping = true;
             const steps: ShutdownStep[] = [
@@ -1265,6 +1280,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'producer drain', run: producerDrain.finish, onFailure: 'propagate' },
                 // Live turns can still use these MCP tools during the turn wait.
                 { name: 'browser adapter', run: () => browserAdapter?.close(), onFailure: 'propagate' },
+                // The preview reads through the WildDuck client. Its clean-up also waits for a publication under way.
+                { name: 'email preview server', run: () => stopEmailPreview?.(), onFailure: 'log-and-continue' },
                 { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 // Each step settles before the next starts, including after a rejection. Every
                 // producer above has stopped, and the outbox drainer, approval executor, outcome
@@ -1277,105 +1294,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'embedder', run: closeEmbedderUnlessWorkerDid, onFailure: 'propagate' },
                 { name: 'health registry', run: () => healthRegistry.stop(), onFailure: 'propagate' },
             ];
-            stopPromise = runShutdownSteps(steps).then(() => {
-                isStopped = true;
-                logger.info('Isambard application stopped');
-                return undefined;
-            });
-            return stopPromise;
+            await runShutdownSteps(steps);
+            logger.info('Isambard application stopped');
         },
         config,
-    };
-}
-
-/** Rebuild closed owners on a new start while keeping each lifecycle's stop one-shot. */
-export async function createApp(): Promise<App> {
-    let current = await createAppLifecycle();
-    let tail: Promise<void> = Promise.resolve();
-    let lastStop: Promise<void> | null = null;
-    let pendingStart: Promise<void> | null = null;
-    let pendingStop: Promise<void> | null = null;
-    let latestOperation: 'start' | 'stop' | null = null;
-    let stopped = false;
-
-    const enqueue = (action: () => Promise<void>): Promise<void> => {
-        const outcome = tail.then(action);
-        // Keep the queue usable after a failed transition; callers still receive outcome.
-        tail = Promise.allSettled([outcome]).then(() => undefined);
-        return outcome;
-    };
-
-    return {
-        get config() { return current.config; },
-        start: () => {
-            if(latestOperation === 'start' && pendingStart !== null) {
-                return pendingStart;
-            }
-            const previousStop = lastStop;
-            const outcome = enqueue(async () => {
-                if(previousStop !== null) {
-                    await previousStop;
-                    current = await createAppLifecycle();
-                    stopped = false;
-                    if(lastStop === previousStop) {
-                        lastStop = null;
-                    }
-                    if(pendingStop === previousStop) {
-                        pendingStop = null;
-                    }
-                }
-                await current.start();
-            });
-            pendingStart = outcome;
-            latestOperation = 'start';
-            const releaseStart = (): undefined => {
-                if(pendingStart === outcome) {
-                    pendingStart = null;
-                }
-                return undefined;
-            };
-            void outcome.then(releaseStart).catch(releaseStart);
-            return outcome;
-        },
-        stop: () => {
-            if(latestOperation === 'stop' && pendingStop !== null) {
-                if(stopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return pendingStop;
-            }
-            if(pendingStart === null && lastStop !== null) {
-                if(stopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return lastStop;
-            }
-            const previousStop = lastStop;
-            const previousStart = pendingStart;
-            const previousLifecycle = current;
-            const outcome = enqueue(async () => {
-                if(previousStop !== null) {
-                    await previousStop;
-                }
-                if(previousStart !== null) {
-                    try {
-                        await previousStart;
-                    } catch (error) {
-                        // A failed start can still leave a new lifecycle to tear down.
-                        // A failed rebuild has no new owner and must keep its error.
-                        if(previousStop !== null && current === previousLifecycle) {
-                            throw error;
-                        }
-                    }
-                }
-                await current.stop();
-                stopped = true;
-            });
-            lastStop = outcome;
-            pendingStop = outcome;
-            latestOperation = 'stop';
-            return outcome;
-        },
     };
 }
 
@@ -1408,10 +1330,9 @@ function resolveRepoRoot(apparentRoot: string): string {
     return apparentRoot;
 }
 
-/** Build an entry owner without starting it; the hot-reload guard owns launch and supersession. */
-async function createEntryApplication() {
+/** Prepares the process and builds the application, without starting it. */
+async function createEntryApplication(): Promise<App> {
     // Change to scratch directory for containment
-    // Use absolute path based on project root to prevent nesting on hot reload
     // import.meta.dir is src/, so go up one level to project root, then resolve
     // the real repo root in case we are running from a git worktree (e.g. running/)
     const apparentRoot = path.resolve(import.meta.dir, '..');
@@ -1435,33 +1356,19 @@ async function createEntryApplication() {
     logger.info('Isambard starting...');
 
     // Register process-level error boundaries to capture unhandled errors.
-    // Capture registration so we can remove handlers on hot reload (prevents duplicate handlers).
-    const errorBoundaryRegistration = registerErrorBoundaries(logger);
+    registerErrorBoundaries(logger);
 
     // Copy agents and skills to scratch/.claude/ for SDK filesystem discovery
     const aspSourceRoot = path.resolve(import.meta.dir, '..', 'agents-skills-plugins');
     const targetClaudeDir = path.join(process.cwd(), '.claude');
     await syncAgentsAndSkills(aspSourceRoot, targetClaudeDir);
 
-    // Wrap createApp() in try-catch for a clear startup failure log + clean exit.
-    let app: App;
-    try {
-        app = await createApp();
-    } catch (err) {
-        logger.error({
-            error: err instanceof Error ? err.message : String(err),
-            stack: err instanceof Error ? err.stack : undefined,
-            msg:   'Fatal: application failed to start',
-        });
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- Fatal startup error requires exit
-        process.exit(1);
-    }
+    const app = await createApp();
 
     // P10: SIGINT/SIGTERM handling extracted to src/app/lifecycle.ts's registerSignalHandlers,
-    // tested in isolation there — this is thin wiring only. Registered before start() so the
-    // hot-reload teardown below can hold `unregisterSignalHandlers` from the moment it is parked;
+    // tested in isolation there — this is thin wiring only. Registered before start(), and
     // app.stop() is idempotent, so a signal during startup is safe.
-    const unregisterSignalHandlers = registerSignalHandlers({
+    registerSignalHandlers({
         proc:       process,
         stop:       () => app.stop(),
         deadlineMs: app.config.session.shutdownDeadlineMs,
@@ -1471,46 +1378,17 @@ async function createEntryApplication() {
         exit:       code => process.exit(code),
     });
 
-    // The guard parks this teardown before starting, and joins start before calling it.
-    return {
-        start: () => app.start(),
-        stop:  async () => {
-            errorBoundaryRegistration.unregister();
-            unregisterSignalHandlers();
-            await app.stop();
-        },
-    };
+    return app;
 }
 
 if(import.meta.main) {
-    // Logger configuration comes first so the guard's own log lines use the configured timezone.
     // LOG_TIMEZONE env var, else the system default.
     setTimezone(env.get('LOG_TIMEZONE').asString() ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
 
-    // Do NOT await the launch. Bun --hot starts no further re-evaluation until this module's
-    // top-level await settles (+~100ms), and the launch takes seconds (debounce, createApp,
-    // Discord connect): blocking here turns a burst of file changes (a git checkout) into full
-    // restarts seconds apart. Returning at once lets each change re-evaluate within milliseconds,
-    // so a burst lands inside the guard's 1s debounce and only the newest generation builds.
-    // The generation is claimed synchronously inside the call; the detached promise never rejects
-    // (a launch failure is logged and exits 1), so nothing here can go unhandled.
-    // boundary cast: globalThis persists across Bun --hot evaluations.
-    const hotReloadHost = globalThis as unknown as Record<string, unknown>;
-    void launchHotReloadDetached({
-        host:       hotReloadHost,
+    await launchApp({
+        create: createEntryApplication,
         logger,
-        create:     createEntryApplication,
-        onLaunched: (launched) => {
-            // Kept for a Bun that does define import.meta.hot under --hot: then dispose fires first and
-            // the globalThis handle becomes a harmless second stop (app.stop() is idempotent).
-            // Bun's ambient ImportMeta types require hot, but the runtime omits it without --hot.
-            const runtimeMeta = import.meta as Omit<ImportMeta, 'hot'> & { hot?: ImportMeta['hot'] };
-            runtimeMeta.hot?.dispose(async () => {
-                logger.info('Hot reload detected, cleaning up...');
-                await launched.stop();
-            });
-        },
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- a fatal launch failure terminates the process, like createEntryApplication's startup failure
-        exit: code => process.exit(code),
+        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- a failed start ends the process
+        exit:   code => process.exit(code),
     });
 }

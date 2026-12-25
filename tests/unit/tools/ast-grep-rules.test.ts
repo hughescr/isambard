@@ -417,3 +417,44 @@ describe('shared ast-grep rules replacing ESLint no-restricted-syntax', () => {
         });
     });
 });
+
+describe('naming rules for tests and comments', () => {
+    const NAMING_RULES = ['no-mutation-tooling-in-test-title', 'no-mutation-tooling-in-test-file-name', 'no-plan-label-in-comment'];
+
+    test('refuse the name of a mutation tool in a test title or file name, and the label of an old plan in a comment', async () => {
+        // eslint-disable-next-line n/no-sync -- real filesystem required; node:fs/promises is globally mocked in tests (see file header)
+        const projectDir = mkdtempSync(path.join(tmpdir(), 'ast-grep-naming-'));
+        try {
+            for(const rule of NAMING_RULES) {
+                // eslint-disable-next-line no-await-in-loop -- three small files; order does not matter
+                await copyInto(projectDir, path.join(import.meta.dir, `../../../.ast-grep/${rule}.yml`), `rules/${rule}.yml`);
+            }
+            await Bun.write(path.join(projectDir, 'sgconfig.yml'), 'ruleDirs:\n  - rules\n');
+            await Bun.write(path.join(projectDir, 'tests/unit/titles.test.ts'), [
+                "test.each([1])('kills the Stryker survivor', noop);",
+                'describe(`mutant gaps`, noop);',
+                "test('refuses a mutation of the list', () => { check('mutant'); });",
+            ].join('\n'));
+            await Bun.write(path.join(projectDir, 'tests/unit/names-mutant-gaps.test.ts'), 'noop();\n');
+            await Bun.write(path.join(projectDir, 'tests/unit/names-Stryker.test.ts'), "test('returns the list', noop);\n");
+            await Bun.write(path.join(projectDir, 'tests/unit/labels.test.ts'), '// P7: moved here\nnoop();\n');
+            await Bun.write(path.join(projectDir, 'src/labels.ts'), '// see P7 for this\n/** WP4a: moved */\n// An mp4 file has a sha256 digest (#290).\nexport const P7 = 1;\n');
+
+            const proc = Bun.spawn(['ast-grep', 'scan', '--json'], { cwd: projectDir, stdout: 'pipe', stderr: 'pipe' });
+            const matches = JSON.parse(await new Response(proc.stdout).text()) as ReplacementMatch[];
+
+            expect(matches.map(match => `${match.ruleId} ${match.file}`).toSorted((a, b) => a.localeCompare(b))).toEqual([
+                'no-mutation-tooling-in-test-file-name tests/unit/names-mutant-gaps.test.ts',
+                'no-mutation-tooling-in-test-file-name tests/unit/names-Stryker.test.ts',
+                'no-mutation-tooling-in-test-title tests/unit/titles.test.ts',
+                'no-mutation-tooling-in-test-title tests/unit/titles.test.ts',
+                'no-plan-label-in-comment src/labels.ts',
+                'no-plan-label-in-comment src/labels.ts',
+                'no-plan-label-in-comment tests/unit/labels.test.ts',
+            ]);
+        } finally {
+            // eslint-disable-next-line n/no-sync -- real filesystem required; node:fs/promises is globally mocked in tests (see file header)
+            rmSync(projectDir, { recursive: true, force: true });
+        }
+    });
+});

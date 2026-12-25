@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { channelIdSchema, discordSnowflakeSchema } from './discord-ids';
+import { SLOT_CONFIGS } from './perch-slots';
 import { resolveTimezone } from '@/utils';
 
 // Log level enum schema
@@ -15,14 +16,13 @@ export const appConfigSchema = z.object({
 });
 
 /**
- * Subscription-quota thresholds and the perch ceiling (session-peers block 5,
- * `docs/plans/session-peers-and-quota.md`). Percents are 0-100, matching
+ * Subscription-quota thresholds and the perch ceiling. Percents are 0-100, matching
  * `src/agent/session/ledger.ts`'s `QuotaWindow.utilization` (the SDK's 0-1 fraction is
  * normalised once, in the ledger). `notifyAtPercents` is coerced per element so the loader can
  * hand it the comma-separated env-var form verbatim.
  */
 export const quotaConfigSchema = z.object({
-    /** Gap between background polls of the usage endpoint (`src/app/quota-poller.ts`). */
+    /** Gap between background polls of the gateway's provider report (`src/app/quota-poller.ts`). */
     pollIntervalMs:      z.number().int().positive().default(300_000),
     /** Five-hour utilization at which perch stops taking scheduled turns; the pause self-clears when the window resets. */
     perchPauseAtPercent: z.number().int().positive().max(100).default(90),
@@ -84,8 +84,6 @@ export type EmailPreviewConfig = z.infer<typeof emailPreviewConfigSchema>;
 export const emailConfigSchema = z.object({
     user:                           z.string().min(1),
     password:                       z.string().min(1),
-    pollFallbackMs:                 z.number().int().positive().default(300_000),    // 5 min
-    sseReconnectDelayMs:            z.number().int().positive().default(5000),
     maxBodySizeBytes:               z.number().int().positive().default(50_000),
     wildDuckApiUrl:                 z.url(),
     sendReservoirCapacity:          z.number().int().positive().default(24),
@@ -102,8 +100,6 @@ export type GuildId = z.infer<typeof guildIdSchema>;
 export const idleSignalsConfigSchema = z.object({
     /** Enable Bluesky discover feed signal (default: false — requires tuning) */
     bskyDiscoverEnabled:      z.boolean().default(false),
-    /** Enable Bluesky for-you feed signal (default: false — requires tuning) */
-    bskyForYouEnabled:        z.boolean().default(false),
     /** Enable Bluesky notifications signal (default: false) */
     bskyNotificationsEnabled: z.boolean().default(false),
     /** Enable activity-log signal (default: false) */
@@ -111,8 +107,6 @@ export const idleSignalsConfigSchema = z.object({
 
     /** Cache TTL for bsky-discover results (ms, default: 30 min) */
     bskyDiscoverCacheMs:      z.number().int().positive().default(30 * 60_000),
-    /** Cache TTL for bsky-foryou results (ms, default: 30 min) */
-    bskyForYouCacheMs:        z.number().int().positive().default(30 * 60_000),
     /** Cache TTL for bsky-notifications results (ms, default: 30 min) */
     bskyNotificationsCacheMs: z.number().int().positive().default(30 * 60_000),
     /** Cache TTL for activity-log results (ms, default: 15 min) */
@@ -164,7 +158,7 @@ export const DEFAULT_INBOX_CONFIG: InboxConfig = {
 
 /**
  * Task board configuration — the live-edited Discord embed that mirrors the sub-agents,
- * workflows and background shell commands one turn launched (see `docs/plans/task-board.md`).
+ * workflows and background shell commands one turn launched.
  */
 export const TaskBoardConfigSchema = z.object({
     /** Whether the board is posted at all; disabling it leaves the ledger tracking untouched. */
@@ -205,20 +199,6 @@ export const discordConfigSchema = z.object({
     taskBoard:     TaskBoardConfigSchema.optional(),
 });
 
-// Browser config
-export const browserConfigSchema = z.object({
-    backend:             z.enum(['auto', 'webkit', 'chrome']).default('auto'),
-    viewportWidth:       z.number().int().min(320).max(4096).default(1280),
-    viewportHeight:      z.number().int().min(320).max(4096).default(800),
-    navigationTimeoutMs: z.number().int().positive().default(30_000),
-    actionTimeoutMs:     z.number().int().positive().default(10_000),
-    maxScreenshotBytes:  z.number().int().positive().default(2_000_000),
-    maxTextBytes:        z.number().int().positive().default(100_000),
-    dataStorePath:       z.string().optional(),
-    chromePath:          z.string().optional(),
-    allowlist:           z.array(z.string()).optional(),
-});
-
 // Bluesky config
 export const bskyConfigSchema = z.object({
     handle:      z.string().min(1),
@@ -256,16 +236,14 @@ export const perchConfigSchema = z.object({
     intervalMinutes:       z.number().int().positive().default(60),
     /** Scheduled slot duration in minutes (default: 45) */
     slotWindowMinutes:     z.number().int().positive().default(45),
-    /** Lead time before a slot ends for its wrap-up turn, in minutes (default: 5) */
-    wrapUpLeadMinutes:     z.number().int().positive().default(5),
-    /** Grace period after a slot's endsAt before the driver interrupts a still-running slot turn, in minutes (default: 2) */
+    /** Grace period after a slot's endsAt before the driver stops the slot, in minutes (default: 2) */
     interruptGraceMinutes: z.number().int().positive().default(2),
     /** Test mode configuration for manual testing */
     testMode:              z.object({
-        /** Whether to trigger perch immediately on startup (enables test mode) */
+        /** Whether to trigger perch once at startup instead of every hour (enables test mode) */
         triggerOnStartup: z.boolean().default(false),
-        /** Force a specific slot instead of calculating from time */
-        forceSlot:        z.enum(['pre-dawn', 'mid-morning', 'afternoon', 'evening', 'late-night']).optional(),
+        /** The slot to trigger at startup (default: pre-dawn) */
+        forceSlot:        z.enum(SLOT_CONFIGS.map(config => config.slot)).optional(),
     }).optional(),
 }).optional();
 
@@ -304,12 +282,12 @@ export type StorageConfig = z.infer<typeof storageConfigSchema>;
 
 // Session configuration for long-lived conversations
 export const sessionConfigSchema = z.object({
-    compactThresholdPercent:    z.number().int().positive().default(60),
-    humanWaitTargetMs:          z.number().int().positive().default(10_000),
-    humanWaitCeilingMs:         z.number().int().positive().default(30_000),
-    bootEventsWindowMs:         z.number().int().positive().default(24 * 60 * 60 * 1000),
-    shutdownTurnWaitMs:         z.number().int().positive().default(60_000),
-    shutdownDeadlineMs:         z.number().int().positive().default(120_000),
+    compactThresholdPercent: z.number().int().positive().default(60),
+    humanWaitTargetMs:       z.number().int().positive().default(10_000),
+    humanWaitCeilingMs:      z.number().int().positive().default(30_000),
+    bootEventsWindowMs:      z.number().int().positive().default(24 * 60 * 60 * 1000),
+    shutdownTurnWaitMs:      z.number().int().positive().default(60_000),
+    shutdownDeadlineMs:      z.number().int().positive().default(120_000),
     /**
      * Upper bound, in ms, on how long a requested reopen (`Conductor.requestReopen`, e.g. an
      * identity change) waits for the old session's background tasks to finish and their results to
@@ -317,18 +295,12 @@ export const sessionConfigSchema = z.object({
      * so it is also the longest a queued message can be held by it. On expiry the reopen handshake
      * lists the tasks still running as cut off.
      */
-    reopenTaskWaitMs:           z.number().int().positive().default(120_000),
-    debounceMs:                 z.number().int().positive().default(250),
+    reopenTaskWaitMs:        z.number().int().positive().default(120_000),
+    debounceMs:              z.number().int().positive().default(250),
     /** Daily USD spend ceiling that pauses perch (never Discord) once crossed (Q3 / plan amendment B4). Undefined disables the ceiling entirely. */
-    dailyCostCeilingUsd:        z.number().positive().optional(),
+    dailyCostCeilingUsd:     z.number().positive().optional(),
     /** IANA timezone the daily cost ceiling's local-calendar-day bucket is computed in (default: system timezone), independent of whether perch is configured. */
-    timezone:                   z.string().default(resolveTimezone()),
-    /** Lower bound of the compaction threshold tuner's band (Q11, `compaction-tuner.ts`). Undefined collapses the band's minimum to `compactThresholdPercent` — no cross-field default here, resolved in the tuner. */
-    compactThresholdMinPercent: z.number().int().positive().max(100).optional(),
-    /** Upper bound of the compaction threshold tuner's band (Q11). Undefined collapses the band's maximum to `compactThresholdPercent`. */
-    compactThresholdMaxPercent: z.number().int().positive().max(100).optional(),
-    /** Desired interval, in ms, between compactions that the tuner steps the threshold toward (Q11). Undefined makes every tuner step a no-op (target = Infinity). */
-    compactTargetIntervalMs:    z.number().int().positive().optional(),
+    timezone:                z.string().default(resolveTimezone()),
 });
 
 // Full config schema (planned integrations are optional)
@@ -350,7 +322,6 @@ export const configSchema = z.object({
     bsky:                  bskyConfigSchema.optional(),
     typesafe:              typesafeConfigSchema.optional(),
     zotero:                zoteroConfigSchema.optional(),
-    browser:               browserConfigSchema.optional(),
     vectorIndex:           vectorIndexConfigSchema.optional(),
 });
 

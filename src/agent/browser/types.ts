@@ -80,8 +80,8 @@ export interface BrowserAdapter {
     // The MCP layer checks buf.byteLength against the cap before base64 conversion.
     screenshot(options?: { format?: 'png' | 'jpeg', quality?: number }): Promise<Buffer>
 
-    // Viewport resize — synchronous on caller side, async apply in WebKit
-    resize(width: number, height: number): void
+    // Resolves after the view applies the new dimensions.
+    resize(width: number, height: number): Promise<void>
 
     // State getters — read after any await to reflect latest values.
     // Returns '' / '' / false if not yet initialised or after close.

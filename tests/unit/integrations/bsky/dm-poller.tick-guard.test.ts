@@ -34,8 +34,8 @@ describe('bsky-dm-poller tick guard', () => {
         options = {
             client:            { listConversations } as unknown as BlueskyClient,
             checkpointManager: {
-                processDirectMessages:   mock(async () => ({ newConvos: [], totalFetched: 0, lastSeenSentAt: undefined, hadExistingCheckpoint: true })),
-                unprocessDirectMessages: mock(async () => undefined),
+                findNewDirectMessages:  mock(async () => []),
+                markDirectMessagesSeen: mock(async () => undefined),
             } as unknown as BskyCheckpointManager,
             notify,
             healthRegistry: { ...makeHealthRegistry({ available: { bsky: true } }), isAvailable },

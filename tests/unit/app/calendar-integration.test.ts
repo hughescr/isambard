@@ -35,7 +35,7 @@ describe('createCalendarIntegration', () => {
         expect(calendarService?.registry).toBeInstanceOf(CalendarRegistryBackend);
         expect(calendarHandler).toBeInstanceOf(CalendarCommandHandler);
         expect(calendarHandler).toMatchObject({ caldavClient: calendarService?.client, registry: calendarService?.registry, adminDiscordUserId: ADMIN });
-        expect(await calendarService?.registry.listRegisteredUserIds()).toEqual([]);
+        expect(await calendarService?.registry.listAllServers()).toEqual([]);
         expect(sendEvent.mock.calls).toEqual([['caldav', { type: 'CONFIGURE' }], ['caldav', { type: 'CONNECT_SUCCESS' }]]);
         expect(mockLogger.error).not.toHaveBeenCalled();
     });

@@ -4,7 +4,6 @@
  */
 import { beforeEach, describe, expect, jest, test } from 'bun:test';
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { FakeClock } from '../helpers/fake-clock';
 import { makeHealthEntry, makeHealthRegistry } from '../helpers/fake-health-registry';
 import { FakeJournal } from '../helpers/fake-journal';
@@ -13,6 +12,7 @@ import { FakeResumeStore } from '../helpers/fake-resume-store';
 import { noKeywordSearch } from '../helpers/no-keyword-search';
 import { noRevisions } from '../helpers/no-revisions';
 import * as frames from '../helpers/sdk-frames';
+import { callTool, getToolHandler, registeredTools } from '../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../setup';
 import { PersonHistoryCoordinator, type PlatformHistoryProvider, type SessionRole } from '@/agent';
 import { createMcpSharedDeps, type MCPServersOptions } from '@/app/mcp-servers';
@@ -23,7 +23,6 @@ import type { ReconnectionLoop } from '@/services';
 import type { ContactBackend } from '@/storage';
 
 type Service = 'discord' | 'bsky' | 'email' | 'caldav';
-type ToolHandler = (args: Record<string, unknown>) => Promise<CallToolResult>;
 
 /**
  * Every server and every tool, written out by hand. A new one fails here until somebody decides
@@ -88,11 +87,31 @@ const SERVERS: Record<string, { tools: string[] } & ({ service: Service, doNotRe
 /** Tools that can end in an approval card in Discord, so they refuse while Discord is down. */
 const MAY_NEED_APPROVAL = { bsky: ['replyToPost', 'sendDirectMessage'], email: ['sendEmail', 'replyToEmail', 'amendAndResubmitDraft'] };
 
-/** NOT a rule: these never ask for approval, but today their guard refuses while Discord is down. Remove a name here when its guard is repaired. */
-const REFUSES_TODAY_WITHOUT_NEED = { bsky: ['sendPost'], email: [] };
-
-/** Arguments that satisfy the tools that run; a tool that refuses never looks at them. */
-const ARGUMENTS = { channelId: '800000000000000001', content: 'Hello', text: 'Hello' };
+/** Arguments that every tool here accepts: each one takes its own fields and leaves out the rest. */
+const ARGUMENTS = {
+    channelId:  '800000000000000001',
+    messageId:  '800000000000000002',
+    messageIds: ['800000000000000002'],
+    emoji:      '👍',
+    question:   'Tea?',
+    content:    'Hello',
+    text:       'Hello',
+    query:      'tea',
+    uri:        'at://did:plc:alice/app.bsky.feed.post/1',
+    cid:        'cid1',
+    parent:     { uri: 'at://did:plc:alice/app.bsky.feed.post/1', cid: 'cid1' },
+    actor:      'alice.bsky.social',
+    recipients: ['alice.bsky.social'],
+    uuid:       '00000000-0000-4000-8000-000000000001',
+    message:    'Drafts:4',
+    to:         'alice@example.com',
+    subject:    'Tea',
+    body:       'Hello',
+    mode:       'reply',
+    user:       'Alice',
+    startDate:  '2026-12-01',
+    endDate:    '2026-12-02',
+};
 
 /** Alice, whom Izzy can reach on every platform. */
 const ALICE = {
@@ -130,7 +149,7 @@ describe('the tools of a session in an outage', () => {
             platform,
             fetchHistory: async () => {
                 reached.push(`history on ${platform}`);
-                return { platform, entries: [{ platform, timestamp: '2026-12-01T12:00:00Z', summary: `lunch, says ${platform}`, direction: 'inbound' }], coverage: 'complete', truncated: false, failures: [] };
+                return { platform, entries: [{ platform, timestamp: '2026-12-01T12:00:00Z', summary: `lunch, says ${platform}` }], coverage: 'complete', truncated: false, failures: [] };
             },
         };
     }
@@ -153,30 +172,24 @@ describe('the tools of a session in an outage', () => {
             providers:      [historyOn('discord'), historyOn('email'), historyOn('bsky')],
         });
         const mcpShared = createMcpSharedDeps({
-            memoryBackend:             connection(),
-            memoryKeywordSearch:       noKeywordSearch,
-            memoryRevisions:           noRevisions,
-            messageSearchService:      connection(),
-            discordClient:             connection(),
-            discordCapability:         { isReady: () => up.discord === true, sendText },
-            verifiedSender:            connection(),
-            channelRegistry:           { getCachedChannels: () => [] },
-            inboxManager:              connection(),
-            bskyClient:                connection(),
-            bskyRejectionBackend:      connection(),
-            caldavClient:              connection(),
-            caldavRegistry:            connection(),
-            contacts:                  {},
-            historyCoordinator,
-            browserAdapter:            {},
-            browserMaxScreenshotBytes: 1,
-            browserMaxTextBytes:       1,
-            zotero:                    {},
             healthRegistry,
-            discordReconnectionLoop:   loop('discord'),
-            bskyReconnectionLoop:      loop('bsky'),
-            emailReconnectionLoop:     loop('email'),
-        } as unknown as MCPServersOptions); // boundary cast: only the parts that a tool reaches in these cases
+            memory:  { backend: connection(), keywordSearch: noKeywordSearch, revisions: noRevisions },
+            discord: {
+                client:               connection(),
+                messageSearchService: connection(),
+                capability:           { isReady: () => up.discord === true, sendText },
+                verifiedSender:       connection(),
+                channelRegistry:      { resolveChannelId: (channelId: string) => channelId },
+                inboxManager:         connection(),
+                reconnectionLoop:     loop('discord'),
+            },
+            bsky:     { client: connection(), rejectionBackend: connection(), reconnectionLoop: loop('bsky') },
+            calendar: { client: connection(), registry: connection() },
+            contacts: {},
+            historyCoordinator,
+            browser:  {},
+            zotero:   {},
+        } as unknown as MCPServersOptions); // boundary cast: only the parts that a tool reaches in these cases // boundary cast: only the parts that a tool reaches in these cases
 
         const { queryFn, instances } = fakeQueryFn();
         const params = {
@@ -203,16 +216,9 @@ describe('the tools of a session in an outage', () => {
         return instances[0].receivedParams!.options.mcpServers!;
     }
 
-    /** The registered tools of `server`, by name. */
-    function toolsOf(server: McpServerConfig): Record<string, ToolHandler> {
-        const { instance } = server as unknown as { instance: { _registeredTools: Record<string, { handler: ToolHandler }> } };
-        return Object.fromEntries(Object.entries(instance._registeredTools).map(([name, { handler }]) => [name, handler]));
-    }
-
     /** Which of the `expected` tools of `server` answer a call with an error that contains `reason`. */
     async function refusing(server: McpServerConfig, expected: string[], reason: string): Promise<string[]> {
-        const tools = toolsOf(server);
-        const answers = await Promise.all(expected.map(async name => ({ name, answer: await tools[name](ARGUMENTS) })));
+        const answers = await Promise.all(expected.map(async name => ({ name, answer: await callTool(server, name, ARGUMENTS) })));
         return answers.filter(({ answer }) => answer.isError === true && textContent(answer.content[0]).includes(reason)).map(({ name }) => name);
     }
 
@@ -221,7 +227,7 @@ describe('the tools of a session in an outage', () => {
         ['perch', Object.keys(SERVERS).filter(name => name !== 'browser')], // one browser, so only one session has it
     ] as const)('the %s session has exactly the servers and tools that are listed here', async (role, names) => {
         const servers = await serversWith({}, role);
-        const found = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, new Set(Object.keys(toolsOf(server)))]));
+        const found = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, new Set(Object.keys(registeredTools(server)))]));
         expect(found).toEqual(Object.fromEntries(names.map(name => [name, new Set(SERVERS[name].tools)])));
     });
 
@@ -238,20 +244,20 @@ describe('the tools of a session in an outage', () => {
             .toEqual(['discord', 'bsky', 'email'].map(loop => (loop === service ? refuse.length : 0)));
     });
 
-    test.each(['bsky', 'email'] as const)('%s: while Discord is down, only what may need an approval refuses, and what refuses today without need', async (name) => {
+    test.each(['bsky', 'email'] as const)('%s: while Discord is down, only what may need an approval refuses', async (name) => {
         const servers = await serversWith({ discord: false, bsky: true, email: true });
         const refuse = await refusing(servers[name], SERVERS[name].tools, `The ${name} service is online, but discord (needed for admin approval) is currently offline.`);
-        expect(new Set(refuse)).toEqual(new Set([...MAY_NEED_APPROVAL[name], ...REFUSES_TODAY_WITHOUT_NEED[name]]));
+        expect(new Set(refuse)).toEqual(new Set(MAY_NEED_APPROVAL[name]));
     });
 
     test('a plain Discord message is queued while Discord is down; one with a thread, which cannot wait, is refused', async () => {
         const { discord } = await serversWith({});
-        const { sendDiscordMessage: send } = toolsOf(discord);
+        const send = getToolHandler(discord, 'sendDiscordMessage');
 
         const queued = await send(ARGUMENTS);
         expect(queued.isError).toBeUndefined();
         expect(JSON.parse(textContent(queued.content[0]))).toMatchObject({ status: 'queued', delivered: false, outboxId: 'outbox-1' });
-        expect(sendText).toHaveBeenCalledWith(ARGUMENTS.channelId, 'Hello', { replyToMessageId: undefined, priority: 'high', type: 'agent_response' });
+        expect(sendText).toHaveBeenCalledWith(ARGUMENTS.channelId, 'Hello', { replyToMessageId: undefined, type: 'agent_response' });
 
         const refused = await send({ ...ARGUMENTS, createThread: true, threadName: 'Plans' });
         expect(refused.isError).toBe(true);
@@ -262,7 +268,7 @@ describe('the tools of a session in an outage', () => {
 
     test("a person's history is read from the platform that is up, and names the others", async () => {
         const servers = await serversWith({ discord: true, email: false, bsky: false });
-        const answer = await toolsOf(servers['user-context']).getPersonContext({ identifier: 'Alice', timeRange: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-02T00:00:00Z' } });
+        const answer = await callTool(servers['user-context'], 'getPersonContext', { identifier: 'Alice', timeRange: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-02T00:00:00Z' } });
 
         expect(reached).toEqual(['history on discord']);
         const { history, coverage } = JSON.parse(textContent(answer.content[0])) as { history: string, coverage: object };

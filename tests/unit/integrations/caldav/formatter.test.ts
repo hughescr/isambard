@@ -4,8 +4,7 @@ import { createLocalDate, createLocalDateTime, type CalendarEvent } from '@/inte
 
 const TZ = 'America/Los_Angeles';
 
-// Reference: 'now' is Tuesday 2026-03-18 at 10:00 AM Pacific (18:00 UTC)
-// Test mock uses fixed offsets: LA=UTC-8 (PST), ET=UTC-5 (EST)
+// Reference: 'now' is Wednesday 2026-03-18 at 11:00 AM Pacific (18:00 UTC), in summer time (PDT, UTC-7)
 const NOW = new Date('2026-03-18T18:00:00Z');
 
 function makeEvent(overrides: Partial<CalendarEvent> & { summary: string, start: Date, end: Date, isAllDay?: boolean, timezone?: string }): CalendarEvent {
@@ -44,15 +43,15 @@ describe('formatCalendarContext', () => {
 
     it('renders a floating wall-clock time in the display zone with no suffix', () => {
         const event = makeFloating('Floating', '2026-03-18T09:00:00', '2026-03-18T09:30:00');
-        expect(formatCalendarContext([event], NOW, TZ)).toBe('## Calendar\n### Today (Wed Mar 18)\n- 09:00–09:30 PST: Floating [Work]');
-        expect(formatCalendarContext([event], NOW, 'Asia/Tokyo')).toBe('## Calendar\n### Yesterday (Wed Mar 18)\n- 09:00–09:30 JST: Floating [Work]');
+        expect(formatCalendarContext([event], NOW, TZ)).toBe('## Calendar\n### Today (Wed Mar 18)\n- 09:00–09:30 PDT: Floating [Work]');
+        expect(formatCalendarContext([event], NOW, 'Asia/Tokyo')).toBe('## Calendar\n### Yesterday (Wed Mar 18)\n- 09:00–09:30 GMT+9: Floating [Work]');
     });
 
     it('orders a floating event among timed events by its display-zone start', () => {
         const events = [
-            makeEvent({ summary: 'Timed 10:00', start: new Date('2026-03-18T18:00:00Z'), end: new Date('2026-03-18T18:30:00Z') }),
+            makeEvent({ summary: 'Timed 10:00', start: new Date('2026-03-18T17:00:00Z'), end: new Date('2026-03-18T17:30:00Z') }),
             makeFloating('Floating 09:30', '2026-03-18T09:30:00', '2026-03-18T09:45:00'),
-            makeEvent({ summary: 'Timed 09:00', start: new Date('2026-03-18T17:00:00Z'), end: new Date('2026-03-18T17:30:00Z') }),
+            makeEvent({ summary: 'Timed 09:00', start: new Date('2026-03-18T16:00:00Z'), end: new Date('2026-03-18T16:30:00Z') }),
         ];
         const lines = formatCalendarContext(events, NOW, TZ).split('\n').filter(line => line.startsWith('- '));
         expect(lines.map(line => line.slice(line.lastIndexOf(': ') + 2))).toEqual(['Timed 09:00 [Work]', 'Floating 09:30 [Work]', 'Timed 10:00 [Work]']);
@@ -61,11 +60,11 @@ describe('formatCalendarContext', () => {
     it('formats a single timed event with 24h time, TZ abbreviation, and UTC suffix', () => {
         const event = makeEvent({
             summary: 'Team Standup',
-            start:   new Date('2026-03-18T17:00:00Z'), // 09:00 PST
-            end:     new Date('2026-03-18T17:30:00Z'), // 09:30 PST
+            start:   new Date('2026-03-18T17:00:00Z'), // 10:00 PDT
+            end:     new Date('2026-03-18T17:30:00Z'), // 10:30 PDT
         });
         const result = formatCalendarContext([event], NOW, TZ);
-        expect(result).toContain('09:00–09:30 PST');
+        expect(result).toContain('10:00–10:30 PDT');
         expect(result).toContain('(17:00–17:30 UTC)');
         expect(result).toContain('Team Standup [Work]');
         expect(result).not.toContain('@');
@@ -75,12 +74,12 @@ describe('formatCalendarContext', () => {
     it('formats a single timed event with location', () => {
         const event = makeEvent({
             summary:  'Product Review',
-            start:    new Date('2026-03-18T17:00:00Z'), // 09:00 PST
-            end:      new Date('2026-03-18T18:00:00Z'), // 10:00 PST
+            start:    new Date('2026-03-18T17:00:00Z'), // 10:00 PDT
+            end:      new Date('2026-03-18T18:00:00Z'), // 11:00 PDT
             location: 'Conference Room A',
         });
         const result = formatCalendarContext([event], NOW, TZ);
-        expect(result).toContain('09:00–10:00 PST');
+        expect(result).toContain('10:00–11:00 PDT');
         expect(result).toContain('(17:00–18:00 UTC)');
         expect(result).toContain('Product Review [Work] @ Conference Room A');
     });
@@ -95,7 +94,7 @@ describe('formatCalendarContext', () => {
         });
         const result = formatCalendarContext([event], NOW, TZ);
         expect(result).toContain("All day: Craig's Birthday [Personal]");
-        expect(result).not.toContain('PST');
+        expect(result).not.toContain('PDT');
         expect(result).not.toContain('UTC');
         expect(result).not.toContain(':00');
     });
@@ -104,12 +103,12 @@ describe('formatCalendarContext', () => {
         const events = [
             makeEvent({
                 summary: 'Morning Standup',
-                start:   new Date('2026-03-18T16:00:00Z'), // 08:00 PST
+                start:   new Date('2026-03-18T16:00:00Z'), // 09:00 PDT
                 end:     new Date('2026-03-18T16:30:00Z'),
             }),
             makeEvent({
                 summary: 'Afternoon Sync',
-                start:   new Date('2026-03-18T21:00:00Z'), // 13:00 PST
+                start:   new Date('2026-03-18T21:00:00Z'), // 14:00 PDT
                 end:     new Date('2026-03-18T21:30:00Z'),
             }),
         ];
@@ -124,12 +123,12 @@ describe('formatCalendarContext', () => {
         const events = [
             makeEvent({
                 summary: 'Monday Meeting',
-                start:   new Date('2026-03-17T17:00:00Z'), // yesterday PST
+                start:   new Date('2026-03-17T17:00:00Z'), // yesterday PDT
                 end:     new Date('2026-03-17T18:00:00Z'),
             }),
             makeEvent({
                 summary: 'Tuesday Meeting',
-                start:   new Date('2026-03-18T17:00:00Z'), // today PST
+                start:   new Date('2026-03-18T17:00:00Z'), // today PDT
                 end:     new Date('2026-03-18T18:00:00Z'),
             }),
         ];
@@ -253,8 +252,8 @@ describe('formatCalendarContext', () => {
         const events = [
             makeEvent({
                 summary: 'Timed Event',
-                start:   new Date('2026-03-18T08:00:00Z'), // 00:00 PST (early morning)
-                end:     new Date('2026-03-18T09:00:00Z'),
+                start:   new Date('2026-03-18T07:00:00Z'), // 00:00 PDT (early morning)
+                end:     new Date('2026-03-18T08:00:00Z'),
             }),
             makeEvent({
                 summary:  'All Day Event',
@@ -273,12 +272,12 @@ describe('formatCalendarContext', () => {
         const events = [
             makeEvent({
                 summary: 'Late Event',
-                start:   new Date('2026-03-18T23:00:00Z'), // 15:00 PST
+                start:   new Date('2026-03-18T23:00:00Z'), // 16:00 PDT
                 end:     new Date('2026-03-18T23:30:00Z'),
             }),
             makeEvent({
                 summary: 'Early Event',
-                start:   new Date('2026-03-18T16:00:00Z'), // 08:00 PST
+                start:   new Date('2026-03-18T16:00:00Z'), // 09:00 PDT
                 end:     new Date('2026-03-18T16:30:00Z'),
             }),
         ];
@@ -289,17 +288,27 @@ describe('formatCalendarContext', () => {
     });
 
     it('displays times in the specified timezone', () => {
-        // Test mock uses fixed offsets: LA=UTC-8 (PST), ET=UTC-5 (EST)
-        // 19:00 UTC → 11:00 PST (UTC-8), 14:00 EST (UTC-5)
+        // 19:00 UTC → 12:00 PDT (UTC-7), 15:00 EDT (UTC-4)
         const event = makeEvent({
             summary: 'Morning Call',
-            start:   new Date('2026-03-18T19:00:00Z'), // 11:00 PST, 14:00 EST
-            end:     new Date('2026-03-18T20:00:00Z'), // 12:00 PST, 15:00 EST
+            start:   new Date('2026-03-18T19:00:00Z'), // 12:00 PDT, 15:00 EDT
+            end:     new Date('2026-03-18T20:00:00Z'), // 13:00 PDT, 16:00 EDT
         });
         const resultPT = formatCalendarContext([event], NOW, 'America/Los_Angeles');
         const resultET = formatCalendarContext([event], NOW, 'America/New_York');
-        expect(resultPT).toContain('11:00–12:00 PST');
-        expect(resultET).toContain('14:00–15:00 EST');
+        expect(resultPT).toContain('12:00–13:00 PDT');
+        expect(resultET).toContain('15:00–16:00 EDT');
+    });
+
+    it('displays winter times in standard time', () => {
+        const event = makeEvent({
+            summary:  'Winter Call',
+            start:    new Date('2026-01-15T19:00:00Z'),
+            end:      new Date('2026-01-15T20:00:00Z'),
+            timezone: 'America/New_York',
+        });
+        expect(formatCalendarContext([event], new Date('2026-01-15T18:00:00Z'), TZ))
+            .toBe('## Calendar\n### Today (Thu Jan 15)\n- 11:00–12:00 PST (14:00–15:00 EST / 19:00–20:00 UTC): Winter Call [Work]');
     });
 
     it('omits location, attendees, and status suffixes when fields are absent', () => {
@@ -358,7 +367,7 @@ describe('formatCalendarContext', () => {
         // With the correct timezone, it must group under Mar 18
         const event = makeEvent({
             summary: 'Late Night Event',
-            start:   new Date('2026-03-19T05:00:00Z'), // Mar 18 21:00 PST, Mar 19 UTC
+            start:   new Date('2026-03-19T05:00:00Z'), // Mar 18 22:00 PDT, Mar 19 UTC
             end:     new Date('2026-03-19T06:00:00Z'),
         });
         const result = formatCalendarContext([event], NOW, TZ);
@@ -377,23 +386,23 @@ describe('formatCalendarContext', () => {
         const events = [
             makeEvent({
                 summary: 'Timed Late',
-                start:   new Date('2026-03-18T17:00:00Z'), // 09:00 PST
+                start:   new Date('2026-03-18T17:00:00Z'), // 10:00 PDT
                 end:     new Date('2026-03-18T18:00:00Z'),
             }),
             makeEvent({
                 summary:  'All Day A',
-                start:    new Date('2026-03-18T12:00:00Z'), // all-day, 04:00 PST
+                start:    new Date('2026-03-18T12:00:00Z'), // all-day, 05:00 PDT
                 end:      new Date('2026-03-19T12:00:00Z'),
                 isAllDay: true,
             }),
             makeEvent({
                 summary: 'Timed Early',
-                start:   new Date('2026-03-18T09:00:00Z'), // 01:00 PST — same local day, BEFORE All Day A's 12:00Z
+                start:   new Date('2026-03-18T09:00:00Z'), // 02:00 PDT — same local day, BEFORE All Day A's 12:00Z
                 end:     new Date('2026-03-18T10:00:00Z'),
             }),
             makeEvent({
                 summary:  'All Day B',
-                start:    new Date('2026-03-18T22:00:00Z'), // all-day, 14:00 PST — later than timed events
+                start:    new Date('2026-03-18T22:00:00Z'), // all-day, 15:00 PDT — later than timed events
                 end:      new Date('2026-03-19T22:00:00Z'),
                 isAllDay: true,
             }),
@@ -440,11 +449,11 @@ describe('formatCalendarContext', () => {
         // No timezone property on the event — should show izzy TZ and UTC
         const event = makeEvent({
             summary: 'No TZ Event',
-            start:   new Date('2026-03-18T17:00:00Z'), // 09:00 PST
-            end:     new Date('2026-03-18T18:00:00Z'), // 10:00 PST
+            start:   new Date('2026-03-18T17:00:00Z'), // 10:00 PDT
+            end:     new Date('2026-03-18T18:00:00Z'), // 11:00 PDT
         });
         const result = formatCalendarContext([event], NOW, TZ);
-        expect(result).toContain('09:00–10:00 PST');
+        expect(result).toContain('10:00–11:00 PDT');
         expect(result).toContain('(17:00–18:00 UTC)');
         // Event line should have exactly one parenthetical (the UTC suffix only)
         const eventLine = result.split('\n').find(l => l.startsWith('- ')) ?? '';
@@ -452,41 +461,40 @@ describe('formatCalendarContext', () => {
     });
 
     it('shows local + event TZ + UTC when event has a different source timezone', () => {
-        // Event created in America/New_York (EST = UTC-5), displayed in America/Los_Angeles (PST = UTC-8)
-        // 17:00 UTC = 09:00 PST, = 12:00 EST
+        // Event created in America/New_York (EDT = UTC-4), displayed in America/Los_Angeles (PDT = UTC-7)
         const event = makeEvent({
             summary:  'East Coast Meeting',
-            start:    new Date('2026-03-18T17:00:00Z'), // 09:00 PST, 12:00 EST
-            end:      new Date('2026-03-18T18:00:00Z'), // 10:00 PST, 13:00 EST
+            start:    new Date('2026-03-18T17:00:00Z'), // 10:00 PDT, 13:00 EDT
+            end:      new Date('2026-03-18T18:00:00Z'), // 11:00 PDT, 14:00 EDT
             timezone: 'America/New_York',
         });
         const result = formatCalendarContext([event], NOW, TZ);
         // Izzy's local time
-        expect(result).toContain('09:00–10:00 PST');
+        expect(result).toContain('10:00–11:00 PDT');
         // Event's source timezone
-        expect(result).toContain('12:00–13:00 EST');
+        expect(result).toContain('13:00–14:00 EDT');
         // UTC
         expect(result).toContain('17:00–18:00 UTC');
         // Format: local (eventTZ / UTC)
-        expect(result).toContain('(12:00–13:00 EST / 17:00–18:00 UTC)');
+        expect(result).toContain('(13:00–14:00 EDT / 17:00–18:00 UTC)');
     });
 
     it('shows only local+UTC when event source timezone equals izzy timezone', () => {
         // Event timezone same as Izzy's — no need to show event TZ separately
         const event = makeEvent({
             summary:  'Same TZ Event',
-            start:    new Date('2026-03-18T17:00:00Z'), // 09:00 PST
-            end:      new Date('2026-03-18T18:00:00Z'), // 10:00 PST
+            start:    new Date('2026-03-18T17:00:00Z'), // 10:00 PDT
+            end:      new Date('2026-03-18T18:00:00Z'), // 11:00 PDT
             timezone: 'America/Los_Angeles',             // same as izzyTimezone
         });
         const result = formatCalendarContext([event], NOW, TZ);
-        expect(result).toContain('09:00–10:00 PST');
+        expect(result).toContain('10:00–11:00 PDT');
         expect(result).toContain('(17:00–18:00 UTC)');
         // Event line should have exactly one parenthetical (UTC only, no event TZ duplicate)
         const eventLine = result.split('\n').find(l => l.startsWith('- ')) ?? '';
         expect(eventLine.match(/\(/g) ?? []).toHaveLength(1);
-        // No duplicate PST in parens
-        expect(result).not.toContain('(09:00');
+        // No duplicate PDT in parens
+        expect(result).not.toContain('(10:00');
     });
 
     it('shows only UTC when izzyTimezone is UTC (no duplicate)', () => {
@@ -503,18 +511,18 @@ describe('formatCalendarContext', () => {
 
     it('shows event native timezone suffix when izzyTimezone is UTC and event has a non-UTC timezone', () => {
         // Bug fix: when izzyTimezone=UTC but event has America/Los_Angeles, show the event's native TZ
-        // 22:00 UTC = 14:00 PST (UTC-8)
+        // 22:00 UTC = 15:00 PDT (UTC-7)
         const event = makeEvent({
             summary:  'Pacific Event',
-            start:    new Date('2026-03-18T22:00:00Z'), // 14:00 PST
-            end:      new Date('2026-03-18T23:45:00Z'), // 15:45 PST
+            start:    new Date('2026-03-18T22:00:00Z'), // 15:00 PDT
+            end:      new Date('2026-03-18T23:45:00Z'), // 16:45 PDT
             timezone: 'America/Los_Angeles',
         });
         const result = formatCalendarContext([event], NOW, 'UTC');
         // Primary display is in UTC
         expect(result).toContain('22:00–23:45 UTC');
         // Suffix shows event's native timezone
-        expect(result).toContain('(14:00–15:45 PST)');
+        expect(result).toContain('(15:00–16:45 PDT)');
     });
 
     it('shows no suffix when izzyTimezone is UTC and event has no timezone', () => {
@@ -550,13 +558,13 @@ describe('formatCalendarContext', () => {
         // Event stored in UTC — should show UTC once (as event TZ), not twice
         const event = makeEvent({
             summary:  'Zulu Meeting',
-            start:    new Date('2026-03-18T17:00:00Z'), // 09:00 PST, 17:00 UTC
-            end:      new Date('2026-03-18T18:00:00Z'), // 10:00 PST, 18:00 UTC
+            start:    new Date('2026-03-18T17:00:00Z'), // 10:00 PDT, 17:00 UTC
+            end:      new Date('2026-03-18T18:00:00Z'), // 11:00 PDT, 18:00 UTC
             timezone: 'UTC',
         });
         const result = formatCalendarContext([event], NOW, TZ);
         // Izzy's local time shown
-        expect(result).toContain('09:00–10:00 PST');
+        expect(result).toContain('10:00–11:00 PDT');
         // UTC is the event source timezone, so it appears once in the parenthetical
         expect(result).toContain('(17:00–18:00 UTC)');
         // UTC must appear exactly once (not twice) in the event line
@@ -575,8 +583,8 @@ describe('formatCalendarContext', () => {
         });
         const result = formatCalendarContext([event], NOW, TZ);
         expect(result).toContain('All day: All Day TZ Test');
-        expect(result).not.toContain('PST');
-        expect(result).not.toContain('EST');
+        expect(result).not.toContain('PDT');
+        expect(result).not.toContain('EDT');
         expect(result).not.toContain('UTC');
     });
 
@@ -600,7 +608,7 @@ describe('formatCalendarContext', () => {
         });
         const result = formatCalendarContext([event], NOW, TZ);
         expect(result).toContain(
-            '- 09:00–10:00 PST (12:00–13:00 EST / 17:00–18:00 UTC): Priority Meeting [Work]'
+            '- 10:00–11:00 PDT (13:00–14:00 EDT / 17:00–18:00 UTC): Priority Meeting [Work]'
         );
     });
 
@@ -623,7 +631,7 @@ describe('formatCalendarContext', () => {
 });
 
 describe('formatUnparsedEventsNote', () => {
-    const failed = (uid: string) => ({ uid, reason: 'secret detail', rrule: 'FREQ=NOPE' });
+    const failed = (uid: string) => ({ uid, reason: 'secret detail' });
 
     it('is undefined when every event was parsed', () => {
         expect(formatUnparsedEventsNote([])).toBeUndefined();

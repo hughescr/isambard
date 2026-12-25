@@ -32,7 +32,7 @@ import {
     type MemoryQuerySource,
     type TagSearchItem
 } from './queries';
-import { generateContentPreview, normalizeTags } from './tags';
+import { normalizeTags } from './tags';
 import {
     classifyMemoryPath,
     memoryPathControlError,
@@ -150,8 +150,7 @@ function withAccessStats(metadata: Record<string, unknown>, access: AccessColumn
 function domainItem(data: MemoryToolItemData, access: AccessColumns, tags: Set<string>): MemoryToolItemData {
     const item: MemoryToolItemData = {
         ...data,
-        metadata:       withAccessStats(data.metadata, access),
-        contentPreview: generateContentPreview(data.content),
+        metadata: withAccessStats(data.metadata, access),
     };
     return tags.size > 0 ? { ...item, tags } : item;
 }
@@ -409,12 +408,14 @@ export class MemoryToolBackend {
         return this.readLive(path, this.now())?.item;
     }
 
-    async list(directoryPath: string, options?: ListOptions): Promise<ListResult<MemoryToolItemData>> {
-        return listDirectory(this.db, this.now(), memoryQuerySource, directoryPath, options);
+    /** The live memories directly in `directoryPath`, oldest created first. */
+    async list(directoryPath: string): Promise<{ items: MemoryToolItemData[] }> {
+        return { items: listDirectory(this.db, this.now(), memoryQuerySource, directoryPath) };
     }
 
-    async listByLayer(layer: LayerName, options?: ListOptions): Promise<ListResult<MemoryToolItemData>> {
-        return listByLayer(this.db, this.now(), memoryQuerySource, layer, options);
+    /** The live memories of `layer` at any depth, newest `updatedAt` first: the newest `limit`, or all of them. */
+    async listByLayer(layer: LayerName, options?: { limit?: number }): Promise<{ items: MemoryToolItemData[] }> {
+        return { items: listByLayer(this.db, this.now(), memoryQuerySource, layer, options?.limit) };
     }
 
     /**

@@ -1,16 +1,6 @@
-/**
- * Tests for isSendableChannel type guard in bsky-setup.ts.
- *
- * The guard `isSendableChannel` is module-private — tested indirectly through the
- * `sendApprovalRequest` callback returned by `setupBsky`. These tests verify the
- * guard correctly rejects non-object values (killing the ConditionalExpression mutant
- * on `typeof channel === 'object'`).
- *
- * The `_deps.sleep` override eliminates retryAsync backoff delays in tests.
- */
+/** Tests for bsky-setup.ts: the approval cards it sends, and what it wires together. */
 import type { Database } from 'bun:sqlite';
 import { describe, it, expect, mock, beforeEach, jest, afterEach } from 'bun:test';
-import type { Client } from 'discord.js';
 import { makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
@@ -24,12 +14,7 @@ import { setupBsky, type BskySetupOptions } from '@/integrations/discord/setup/b
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 
-/** No-op sleep for instant retry in tests. */
-async function noopSleep(_ms: number): Promise<void> {
-    // no-op: eliminates retryAsync backoff delays in tests
-}
-
-describe('setupBsky — isSendableChannel type guard', () => {
+describe('setupBsky', () => {
     let options: BskySetupOptions;
     let db: Database;
 
@@ -39,7 +24,7 @@ describe('setupBsky — isSendableChannel type guard', () => {
         options = {
             bskyClient:            { getPost: mock(async () => { throw new Error('no post'); }) } as unknown as BlueskyClient,
             db,
-            client:                {} as unknown as Client,
+            discordCapability:     { sendToChannel: mock(async () => ({ status: 'sent' as const })) },
             adminDiscordChannelId: createChannelId('admin-channel-id'),
             approvedActions:       {} as unknown as ApprovedOutboundActionBackend,
             personAllowlist:       {
@@ -59,7 +44,6 @@ describe('setupBsky — isSendableChannel type guard', () => {
             operationalStateStore: createFakeOperationalStateStore(),
             healthRegistry:        makeHealthRegistry({ available: { bsky: true } }),
             notify:                mock((_params: NotifyParams) => true),
-            _deps:                 { sleep: noopSleep },
         };
     });
 
@@ -67,123 +51,9 @@ describe('setupBsky — isSendableChannel type guard', () => {
         db.close();
     });
 
-    it('throws ChannelNotAccessibleError when channel.fetch returns a non-object (string)', async () => {
-        // channels.fetch returns a truthy non-object — isSendableChannel returns false
-        options.client = {
-            channels: {
-                fetch: mock(async () => 'not-a-channel'),
-            },
-        } as unknown as Client;
-
-        const result = await setupBsky(options);
-
-        // Call sendApprovalRequest — it will call isSendableChannel with the string
-        await expect(
-            result.sendApprovalRequest('hello', '@user.bsky.social', { parent: { uri: createAtUri('at://uri'), cid: createCid('cid123') } })
-        ).rejects.toBeInstanceOf(ChannelNotAccessibleError);
-    });
-
-    it('throws ChannelNotAccessibleError when channel.fetch returns null', async () => {
-        options.client = {
-            channels: {
-                fetch: mock(async () => null),
-            },
-        } as unknown as Client;
-
-        const result = await setupBsky(options);
-
-        await expect(
-            result.sendApprovalRequest('hello', '@user.bsky.social', { parent: { uri: createAtUri('at://uri'), cid: createCid('cid123') } })
-        ).rejects.toBeInstanceOf(ChannelNotAccessibleError);
-    });
-
-    it('throws ChannelNotAccessibleError when the DM approval channel is not sendable', async () => {
-        options.client = { channels: { fetch: mock(async () => null) } } as unknown as Client;
-        const result = await setupBsky(options);
-
-        await expect(result.sendDMApprovalRequest('hello', ['@user.bsky.social'], 'convo-1'))
-            .rejects.toBeInstanceOf(ChannelNotAccessibleError);
-    });
-
-    it('sends message when channel.fetch returns a sendable channel (object with send method)', async () => {
-        const mockSend = mock(async () => undefined);
-        options.client = {
-            channels: {
-                fetch: mock(async () => ({ send: mockSend })),
-            },
-        } as unknown as Client;
-
-        const result = await setupBsky(options);
-
-        await result.sendApprovalRequest('hello', '@user.bsky.social', { parent: { uri: createAtUri('at://uri'), cid: createCid('cid123') } });
-
-        expect(mockSend).toHaveBeenCalledTimes(1);
-        expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({
-            embeds: expect.any(Array), components: expect.any(Array),
-        }));
-    });
-
-    it('retries a transient approval-send failure through the injected sleep dependency', async () => {
-        const sleep = mock(async (_ms: number) => {});
-        const send = mock(async () => {
-            if(send.mock.calls.length === 1) {
-                throw new Error('temporary Discord failure');
-            }
-        });
-        options._deps = { sleep };
-        options.client = { channels: { fetch: mock(async () => ({ send })) } } as unknown as Client;
-
-        const result = await setupBsky(options);
-
-        await result.sendApprovalRequest('hello', '@user.bsky.social', { parent: { uri: createAtUri('at://uri'), cid: createCid('cid123') } });
-
-        expect(send).toHaveBeenCalledTimes(2);
-        expect(sleep).toHaveBeenCalledTimes(1);
-        expect(sleep.mock.calls[0]?.[0]).toBeGreaterThan(0);
-    });
-
-    it('retries a transient DM approval-send failure through the injected sleep dependency', async () => {
-        const sleep = mock(async (_ms: number) => {});
-        const send = mock(async () => {
-            if(send.mock.calls.length === 1) {
-                throw new Error('temporary Discord failure');
-            }
-        });
-        options._deps = { sleep };
-        options.client = { channels: { fetch: mock(async () => ({ send })) } } as unknown as Client;
-
-        const result = await setupBsky(options);
-
-        await result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo');
-
-        expect(send).toHaveBeenCalledTimes(2);
-        expect(sleep).toHaveBeenCalledTimes(1);
-        expect(sleep.mock.calls[0]?.[0]).toBeGreaterThan(0);
-    });
-
-    it('sends the reply approval embed and its action row through direct Discord delivery', async () => {
-        const send = mock(async () => undefined);
-        const fetch = mock(async () => ({ send }));
-        options.client = { channels: { fetch } } as unknown as Client;
-        (options.bskyClient.getPost as ReturnType<typeof mock>).mockResolvedValue({ text: 'Parent preview' });
-        const result = await setupBsky(options);
-
-        await result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } });
-
-        // The preview is fetched by the parent's URI, and the card goes to the admin channel, not the target handle.
-        expect(options.bskyClient.getPost).toHaveBeenCalledTimes(1);
-        expect(options.bskyClient.getPost).toHaveBeenCalledWith('at://parent');
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(fetch).toHaveBeenCalledWith('admin-channel-id');
-        const [payload] = send.mock.calls[0] as unknown as [{ embeds: { toJSON(): { fields?: { name: string, value: string }[] } }[], components: unknown[] }];
-        expect(payload.embeds).toHaveLength(1);
-        expect(payload.components).toHaveLength(1);
-        expect(payload.embeds[0]?.toJSON().fields?.find(field => field.name === 'Replying to')?.value).toBe('@user.bsky.social');
-    });
-
-    it('uses the capability facade for reply and DM approvals with the durable approval priority', async () => {
+    it('sends the reply and DM approval cards to the admin channel, with the text of the parent post', async () => {
         const sendToChannel = mock(async () => ({ status: 'sent' as const }));
-        options.discordCapability = { sendToChannel } as never;
+        options.discordCapability = { sendToChannel };
         (options.bskyClient.getPost as ReturnType<typeof mock>).mockResolvedValue({ text: 'Parent preview ✓' });
         const result = await setupBsky(options);
 
@@ -197,42 +67,45 @@ describe('setupBsky — isSendableChannel type guard', () => {
             expect(call[1].embeds).toHaveLength(1);
             expect(call[1].components).toHaveLength(1);
             expect(call[1].components[0]?.components).toHaveLength(3);
-            expect(call[2]).toEqual({ priority: 'high', type: 'bsky_approval' });
+            expect(call[2]).toEqual({ type: 'bsky_approval' });
         }
-        expect(calls[0]?.[1].embeds[0]?.toJSON().fields?.find(field => field.name === 'Parent Post')?.value)
-            .toBe('Parent preview ✓');
+        expect((options.bskyClient.getPost as ReturnType<typeof mock>).mock.calls as unknown[]).toEqual([['at://parent']]);
+        const replyFields = calls[0]?.[1].embeds[0]?.toJSON().fields;
+        expect(replyFields?.find(field => field.name === 'Replying to')?.value).toBe('@user.bsky.social');
+        expect(replyFields?.find(field => field.name === 'Parent Post')?.value).toBe('Parent preview ✓');
         expect(calls[1]?.[1].embeds[0]?.toJSON().fields?.find(field => field.name === 'Recipients')?.value)
             .toBe(JSON.stringify(['@first.bsky.social', '@second.bsky.social']));
     });
 
-    it('uses the direct Discord send contract when the capability is unavailable', async () => {
-        const send = mock(async () => undefined);
-        const fetch = mock(async () => ({ send }));
-        options.client = { channels: { fetch } } as unknown as Client;
+    it('rejects reply and DM approval requests that the capability neither sent nor queued', async () => {
+        options.discordCapability = { sendToChannel: mock(async () => ({ status: 'unavailable' as const })) };
         const result = await setupBsky(options);
 
-        await result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo');
-
-        expect(fetch).toHaveBeenCalledWith('admin-channel-id');
-        expect(send).toHaveBeenCalledTimes(1);
-        const [payload] = send.mock.calls[0] as unknown as [{ embeds: { toJSON(): { fields?: { name: string, value: string }[] } }[], components: { components: unknown[] }[] }];
-        expect(payload.embeds).toHaveLength(1);
-        expect(payload.components).toHaveLength(1);
-        expect(payload.components[0]?.components).toHaveLength(3);
-        expect(payload.embeds[0]?.toJSON().fields?.find(field => field.name === 'Recipients')?.value)
-            .toBe(JSON.stringify(['@first.bsky.social']));
+        await expect(result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } }))
+            .rejects.toBeInstanceOf(ChannelNotAccessibleError);
+        await expect(result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo'))
+            .rejects.toBeInstanceOf(ChannelNotAccessibleError);
     });
 
-    it('propagates a direct Discord DM delivery failure after retry exhaustion', async () => {
-        const send = mock(async () => {
-            throw new Error('Discord unavailable');
-        });
-        options.client = { channels: { fetch: mock(async () => ({ send })) } } as unknown as Client;
+    it('sends the reply approval card without a preview when the parent post cannot be read', async () => {
+        const sendToChannel = mock(async () => ({ status: 'sent' as const }));
+        options.discordCapability = { sendToChannel };
         const result = await setupBsky(options);
 
-        await expect(result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo'))
-            .rejects.toThrow('Discord unavailable');
-        expect(send).toHaveBeenCalledTimes(3);
+        await result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } });
+
+        const [[, card]] = sendToChannel.mock.calls as unknown as [string, { embeds: { toJSON(): { fields?: { name: string }[] } }[] }][];
+        expect(card.embeds[0]?.toJSON().fields?.map(field => field.name)).not.toContain('Parent Post');
+    });
+
+    it('rejects reply and DM approval requests whose send fails', async () => {
+        const failure = new Error('outbox write failed');
+        options.discordCapability = { sendToChannel: mock(() => Promise.reject(failure)) };
+        const result = await setupBsky(options);
+
+        await expect(result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } }))
+            .rejects.toBe(failure);
+        await expect(result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo')).rejects.toBe(failure);
     });
 
     it('starts the outbound rate limiter at its documented 24-message capacity', async () => {
@@ -277,7 +150,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
                 listConversations: mock(async () => ({ conversations: [] })),
             } as unknown as BlueskyClient,
             db,
-            client:                {} as unknown as Client,
+            discordCapability:     { sendToChannel: mock(async () => ({ status: 'sent' as const })) },
             adminDiscordChannelId: createChannelId('admin-channel-id'),
             approvedActions:       {} as unknown as ApprovedOutboundActionBackend,
             personAllowlist:       {
@@ -297,7 +170,6 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
             operationalStateStore: createFakeOperationalStateStore(),
             healthRegistry:        makeHealthRegistry({ available: { bsky: true } }),
             notify:                mock((_params: NotifyParams) => true),
-            _deps:                 { sleep: noopSleep },
         };
     });
 
@@ -335,7 +207,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
         expect(options.notify).toHaveBeenCalledTimes(1);
         expect((options.notify as ReturnType<typeof mock>).mock.calls[0]?.[0]).toMatchObject({
-            source: 'bsky-dm', text: '1 new unread Bluesky conversation(s)', wake: false, key: 'msg-1',
+            source: 'bsky-dm', text: '1 new unread Bluesky conversation(s)', wake: false, key: '["msg-1"]',
         });
         // The poller's DM checkpoint persists through options.operationalStateStore.
         expect((options.operationalStateStore as FakeOperationalStateStore).stored({ owner: 'bsky', name: 'dm/checkpoint' }))

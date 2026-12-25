@@ -5,6 +5,8 @@ import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError, InvariantViolationError } from '@/errors';
 import { ContactBackend } from '@/storage/contacts/backend';
 import { type Contact, type PersonId, createPersonId } from '@/storage/contacts/types';
+import { contactFingerprint } from '@/storage/contacts/utils';
+import { immediateTransaction } from '@/storage/sqlite';
 
 const ALICE_ID = createPersonId('alice-smith');
 const BOB_ID   = createPersonId('bob-jones');
@@ -57,6 +59,11 @@ describe('ContactBackend', () => {
 
     function count(table: string): number {
         return db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()?.n ?? -1;
+    }
+
+    /** Runs findOrCreate as its callers do, in a transaction. */
+    async function findOrCreate(...args: Parameters<ContactBackend['findOrCreate']>): Promise<PersonId> {
+        return immediateTransaction(db, () => backend.findOrCreate(...args)).personId;
     }
 
     describe('putContact / getContact', () => {
@@ -234,6 +241,18 @@ describe('ContactBackend', () => {
             expect(error).toBeInstanceOf(ContactNotFoundError);
             expect((error as ContactNotFoundError).context).toEqual({ personId: 'alice-smith' });
         });
+
+        test('deletes a contact that was chosen earlier only as it was then', async () => {
+            const shown = contactFingerprint(ALICE_ID, ALICE);
+            await backend.putContact({ ...ALICE, notes: 'edited' });
+            await expect(backend.deleteContact(ALICE_ID, shown)).rejects.toMatchObject({ name: 'ContactNotFoundError', context: { personId: 'alice-smith' } });
+            expect(await backend.getContact(ALICE_ID)).toEqual({ ...ALICE, notes: 'edited' });
+
+            await backend.putContact(ALICE);
+            await backend.deleteContact(ALICE_ID, shown);
+            expect(await backend.getContact(ALICE_ID)).toBeUndefined();
+            await expect(backend.deleteContact(ALICE_ID, contactFingerprint(ALICE_ID, undefined))).rejects.toBeInstanceOf(ContactNotFoundError);
+        });
     });
 
     describe('resolveIdentifier', () => {
@@ -390,6 +409,115 @@ describe('ContactBackend', () => {
         });
     });
 
+    describe('updateContact', () => {
+        test('adds, removes and replaces the notes in one write', async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2026-07-07T07:07:07.000Z'));
+            await backend.putContact(ALICE);
+            await backend.updateContact(ALICE_ID, {
+                addIdentifiers:    [{ platform: 'bsky', value: 'alice.bsky.social' }, { platform: 'email', value: 'alice@new.example' }],
+                removeIdentifiers: [{ platform: 'email', value: ' ALICE@example.com ' }, { platform: 'name', value: 'Alice' }],
+                notes:             'second notes',
+            });
+            expect(await backend.getContact(ALICE_ID)).toEqual({
+                ...ALICE,
+                identifiers: [ALICE.identifiers[1], { platform: 'bsky', value: 'alice.bsky.social' }, { platform: 'email', value: 'alice@new.example' }],
+                notes:       'second notes',
+                updatedAt:   '2026-07-07T07:07:07.000Z',
+            });
+        });
+
+        test('replaces the only identifier, and adds the same new one only once', async () => {
+            await backend.putContact(BOB);
+            await backend.updateContact(BOB_ID, {
+                addIdentifiers:    [{ platform: 'email', value: 'bob@new.example' }, { platform: 'email', value: ' BOB@new.example' }],
+                removeIdentifiers: BOB.identifiers,
+            });
+            const updated = await backend.getContact(BOB_ID);
+            expect(updated?.identifiers).toEqual([{ platform: 'email', value: 'bob@new.example' }]);
+        });
+
+        test('keeps the notes when the change names none, and clears them with an empty text', async () => {
+            await backend.putContact(ALICE);
+            await backend.updateContact(ALICE_ID, { removeIdentifiers: [{ platform: 'name', value: 'Alice' }] });
+            const kept = await backend.getContact(ALICE_ID);
+            expect(kept?.notes).toBe('first notes');
+
+            await backend.updateContact(ALICE_ID, { notes: '' });
+            const cleared = await backend.getContact(ALICE_ID);
+            expect(cleared?.notes).toBe('');
+        });
+
+        test('leaves the contact untouched when the change names nothing new', async () => {
+            await backend.putContact(BOB);
+            await backend.updateContact(BOB_ID, {});
+            await backend.updateContact(BOB_ID, { addIdentifiers: [{ platform: 'email', value: 'BOB@example.com' }] });
+            expect(await backend.getContact(BOB_ID)).toEqual(BOB);
+        });
+
+        test('saves the notes next to an identifier that exists already', async () => {
+            await backend.putContact(BOB);
+            await backend.updateContact(BOB_ID, { addIdentifiers: BOB.identifiers, notes: 'new' });
+            const updated = await backend.getContact(BOB_ID);
+            expect(updated?.notes).toBe('new');
+            expect(updated?.identifiers).toEqual(BOB.identifiers);
+        });
+
+        test('removes an identifier that the same change adds', async () => {
+            await backend.putContact(BOB);
+            const both = [{ platform: 'name' as const, value: 'Bob' }];
+            await backend.updateContact(BOB_ID, { addIdentifiers: both, removeIdentifiers: both });
+            const updated = await backend.getContact(BOB_ID);
+            expect(updated?.identifiers).toEqual(BOB.identifiers);
+        });
+
+        test('saves nothing of a change that would leave no identifier', async () => {
+            await backend.putContact(ALICE);
+            await expect(backend.updateContact(ALICE_ID, { removeIdentifiers: ALICE.identifiers, notes: 'gone' })).rejects.toBeInstanceOf(ContactLastIdentifierError);
+            expect(await backend.getContact(ALICE_ID)).toEqual(ALICE);
+        });
+
+        test('saves nothing of a change that would make the contact invalid', async () => {
+            await backend.putContact(BOB);
+            await expect(backend.updateContact(BOB_ID, { addIdentifiers: [{ platform: 'name', value: 'x'.repeat(501) }], notes: 'new' })).rejects.toBeInstanceOf(ZodError);
+            expect(await backend.getContact(BOB_ID)).toEqual(BOB);
+        });
+
+        test('throws ContactNotFoundError for an unknown person, also for notes alone', async () => {
+            await expect(backend.updateContact(BOB_ID, { notes: 'new' })).rejects.toBeInstanceOf(ContactNotFoundError);
+        });
+
+        test('changes a contact that was chosen earlier also after an edit, but not another one under its id', async () => {
+            await backend.putContact({ ...BOB, displayName: 'Bob edited', updatedAt: '2026-07-07T07:07:07.000Z' });
+            await backend.updateContact(BOB_ID, { notes: 'new' }, BOB.createdAt);
+            expect(await backend.getContact(BOB_ID)).toMatchObject({ displayName: 'Bob edited', notes: 'new' });
+
+            const other = { ...BOB, createdAt: '2026-07-07T07:07:07.000Z' };
+            await backend.putContact(other);
+            await expect(backend.updateContact(BOB_ID, { notes: 'new' }, BOB.createdAt)).rejects.toMatchObject({ name: 'ContactNotFoundError', context: { personId: 'bob-jones' } });
+            expect(await backend.getContact(BOB_ID)).toEqual(other);
+        });
+
+        test('finds no contact that was chosen earlier and is gone', async () => {
+            await expect(backend.updateContact(BOB_ID, { notes: 'new' }, BOB.createdAt)).rejects.toBeInstanceOf(ContactNotFoundError);
+        });
+    });
+
+    describe('a contact that could not be read back', () => {
+        const damaged = { ...BOB, displayName: 'x'.repeat(201) };
+
+        test('is not stored by putContact, which keeps the present one', async () => {
+            await backend.putContact(BOB);
+            await expect(backend.putContact(damaged)).rejects.toBeInstanceOf(ZodError);
+            expect(await backend.getContact(BOB_ID)).toEqual(BOB);
+        });
+
+        test('is not stored by createWithFreeId', () => {
+            expect(() => backend.createWithFreeId('bob', damaged)).toThrow(ZodError);
+            expect(count('contacts')).toBe(0);
+        });
+    });
+
     describe('listContacts', () => {
         test('returns an empty list when there are no contacts', async () => {
             expect(await backend.listContacts()).toEqual([]);
@@ -436,7 +564,7 @@ describe('ContactBackend', () => {
         test('returns the existing contact without writing', async () => {
             await backend.putContact(ALICE);
             const before = db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n;
-            const personId = await backend.findOrCreate('email', ' ALICE@example.com', 'Someone Else');
+            const personId = await findOrCreate('email', ' ALICE@example.com', 'Someone Else');
             expect(personId).toBe(ALICE_ID);
             expect(db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n).toBe(before);
         });
@@ -444,14 +572,14 @@ describe('ContactBackend', () => {
         test('returns the first of several matches by person id', async () => {
             await backend.putContact(contact('zed-sam', 'Zed', [{ platform: 'name', value: 'sam' }]));
             await backend.putContact(contact('amy-sam', 'Amy', [{ platform: 'name', value: 'sam' }]));
-            expect(await backend.findOrCreate('name', 'Sam', 'New Sam')).toBe(createPersonId('amy-sam'));
+            expect(await findOrCreate('name', 'Sam', 'New Sam')).toBe(createPersonId('amy-sam'));
             expect(count('contacts')).toBe(2);
         });
 
         test('creates a contact with a free id derived from the display name', async () => {
             jest.useFakeTimers();
             jest.setSystemTime(new Date('2026-07-07T07:07:07.000Z'));
-            const personId = await backend.findOrCreate('bsky', 'carol.bsky.social', 'Carol  Danvers!', { notes: 'from saga' });
+            const personId = await findOrCreate('bsky', 'carol.bsky.social', 'Carol  Danvers!', { notes: 'from saga' });
             expect(personId).toBe(createPersonId('carol-danvers'));
             expect(await backend.getContact(personId)).toEqual({
                 personId,
@@ -463,8 +591,15 @@ describe('ContactBackend', () => {
             });
         });
 
+        test('returns the contact as it is stored, both a new and an existing one', () => {
+            const created = immediateTransaction(db, () => backend.findOrCreate('email', 'dave@example.com', 'Dave'));
+            expect(created).toEqual({ personId: createPersonId('dave'), displayName: 'Dave', identifiers: [{ platform: 'email', value: 'dave@example.com' }], createdAt: created.createdAt, updatedAt: created.createdAt });
+            expect(backend.readContact(created.personId)).toEqual(created);
+            expect(immediateTransaction(db, () => backend.findOrCreate('email', 'dave@example.com', 'Someone Else'))).toEqual(created);
+        });
+
         test('creates a contact without notes when none are given', async () => {
-            const personId = await backend.findOrCreate('email', 'dave@example.com', 'Dave');
+            const personId = await findOrCreate('email', 'dave@example.com', 'Dave');
             const created = await backend.getContact(personId);
             expect(created && 'notes' in created).toBe(false);
         });
@@ -472,14 +607,14 @@ describe('ContactBackend', () => {
         test('appends -2, -3 until the id is free', async () => {
             await backend.putContact(contact('erin', 'Erin', [{ platform: 'name', value: 'erin one' }]));
             await backend.putContact(contact('erin-2', 'Erin', [{ platform: 'name', value: 'erin two' }]));
-            const personId: PersonId = await backend.findOrCreate('email', 'erin@example.com', 'Erin');
+            const personId: PersonId = await findOrCreate('email', 'erin@example.com', 'Erin');
             expect(personId).toBe(createPersonId('erin-3'));
             expect(count('contacts')).toBe(3);
         });
 
         test('does not overwrite a contact with no identifier rows when allocating a person id', async () => {
             db.run("INSERT INTO contacts(person_id, display_name, created_at, updated_at) VALUES ('erin', 'Keep me', 'original', 'original')");
-            await expect(backend.findOrCreate('email', 'erin@example.com', 'Erin')).resolves.toBe(createPersonId('erin-2'));
+            await expect(findOrCreate('email', 'erin@example.com', 'Erin')).resolves.toBe(createPersonId('erin-2'));
             expect(db.query('SELECT display_name, updated_at FROM contacts WHERE person_id = ?').values('erin')).toEqual([['Keep me', 'original']]);
             expect(db.query('SELECT person_id, value FROM contact_identifiers').values()).toEqual([['erin-2', 'erin@example.com']]);
         });
@@ -489,7 +624,7 @@ describe('ContactBackend', () => {
             const contacts = db.query('SELECT * FROM contacts').values();
             const identifiers = db.query('SELECT * FROM contact_identifiers').values();
             const query = spyOn(db, 'query');
-            const finding = backend.findOrCreate('email', '', 'Alice');
+            const finding = findOrCreate('email', '', 'Alice');
             await expect(finding).rejects.toBeInstanceOf(ZodError);
             await expect(finding).rejects.toMatchObject({ issues: [{ path: ['value'], message: 'Too small: expected string to have >=1 characters' }] });
             expect(query).not.toHaveBeenCalled();
@@ -500,25 +635,25 @@ describe('ContactBackend', () => {
 
         test('uses the base id itself when it is free', async () => {
             await backend.putContact(contact('erin-2', 'Erin', [{ platform: 'name', value: 'erin two' }]));
-            expect(await backend.findOrCreate('email', 'erin@example.com', 'Erin')).toBe(createPersonId('erin'));
+            expect(await findOrCreate('email', 'erin@example.com', 'Erin')).toBe(createPersonId('erin'));
         });
 
         test('is atomic: a failing identifier insert leaves no contact row behind', async () => {
             db.run("CREATE TRIGGER no_identifiers BEFORE INSERT ON contact_identifiers BEGIN SELECT RAISE(ABORT, 'identifier refused'); END");
-            await expect(backend.findOrCreate('email', 'frank@example.com', 'Frank')).rejects.toThrow('identifier refused');
+            await expect(findOrCreate('email', 'frank@example.com', 'Frank')).rejects.toThrow('identifier refused');
             expect(count('contacts')).toBe(0);
             expect(db.inTransaction).toBe(false);
         });
 
         test('fails with a ZodError, writing nothing, when the display name yields no valid id', async () => {
-            await expect(backend.findOrCreate('email', 'x@example.com', '!!!')).rejects.toBeInstanceOf(ZodError);
+            await expect(findOrCreate('email', 'x@example.com', '!!!')).rejects.toBeInstanceOf(ZodError);
             expect(count('contacts')).toBe(0);
         });
 
         test('keeps the allowlist row of an existing contact', async () => {
             await backend.putContact(ALICE);
             db.run("INSERT INTO allowlist (person_id, added_at, added_by) VALUES ('alice-smith', 'x', 'a')");
-            await backend.findOrCreate('email', 'alice@example.com', 'Alice');
+            await findOrCreate('email', 'alice@example.com', 'Alice');
             expect(count('allowlist')).toBe(1);
         });
 
@@ -526,7 +661,7 @@ describe('ContactBackend', () => {
             await backend.putContact(ALICE);
             db.run("UPDATE contacts SET created_at = 'not a date'");
             const before = db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n;
-            await expect(backend.findOrCreate('email', 'alice@example.com', 'Alice')).rejects.toBeInstanceOf(ZodError);
+            await expect(findOrCreate('email', 'alice@example.com', 'Alice')).rejects.toBeInstanceOf(ZodError);
             expect(db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n).toBe(before);
             expect(db.inTransaction).toBe(false);
         });
@@ -535,14 +670,14 @@ describe('ContactBackend', () => {
             await backend.putContact(contact('amy-sam', 'Amy', [{ platform: 'name', value: 'sam' }]));
             await backend.putContact(contact('zed-sam', 'Zed', [{ platform: 'name', value: 'sam' }]));
             db.run("UPDATE contacts SET created_at = 'not a date' WHERE person_id = 'zed-sam'");
-            await expect(backend.findOrCreate('name', 'sam', 'Sam')).rejects.toBeInstanceOf(ZodError);
+            await expect(findOrCreate('name', 'sam', 'Sam')).rejects.toBeInstanceOf(ZodError);
         });
 
         test('rejects with a ZodError, writing nothing, when the contact at the base candidate id is malformed', async () => {
             await backend.putContact(contact('erin', 'Erin', [{ platform: 'name', value: 'erin one' }]));
             db.run("UPDATE contacts SET created_at = 'not a date'");
             const before = db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n;
-            await expect(backend.findOrCreate('email', 'erin@example.com', 'Erin')).rejects.toBeInstanceOf(ZodError);
+            await expect(findOrCreate('email', 'erin@example.com', 'Erin')).rejects.toBeInstanceOf(ZodError);
             expect(count('contacts')).toBe(1);
             expect(db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n).toBe(before);
         });
@@ -551,7 +686,7 @@ describe('ContactBackend', () => {
             await backend.putContact(contact('erin', 'Erin', [{ platform: 'name', value: 'erin one' }]));
             await backend.putContact(contact('erin-2', 'Erin', [{ platform: 'name', value: 'erin two' }]));
             db.run("UPDATE contacts SET created_at = 'not a date' WHERE person_id = 'erin-2'");
-            await expect(backend.findOrCreate('email', 'erin@example.com', 'Erin')).rejects.toBeInstanceOf(ZodError);
+            await expect(findOrCreate('email', 'erin@example.com', 'Erin')).rejects.toBeInstanceOf(ZodError);
             expect(count('contacts')).toBe(2);
         });
 
@@ -565,7 +700,7 @@ describe('ContactBackend', () => {
                 return originalQuery(sql);
             });
 
-            await backend.findOrCreate('email', 'erin@example.com', 'Erin');
+            await findOrCreate('email', 'erin@example.com', 'Erin');
 
             const sqls = observed.map(({ sql }) => sql);
             expect(sqls.some(sql => sql.includes('WHERE c.person_id IN (SELECT person_id FROM contact_identifiers'))).toBe(true);

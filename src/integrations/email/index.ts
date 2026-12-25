@@ -13,7 +13,6 @@ export {
 } from './types';
 export type {
     ClassifierVerdict,
-    AttachmentData,
     EmailMetadata,
     EmailAddress,
     NameOnlyEmailAddress,
@@ -29,14 +28,14 @@ export { CLASSIFIER_SYSTEM_PROMPT } from './classifier-prompt';
 export { EmailClassifier } from './classifier';
 export { EmailProcessor } from './email-processor';
 export type { ProcessEmailCallbacks } from './email-processor';
-export { WildDuckListener } from './wildduck-listener';
-export type { WildDuckListenerConfig } from './wildduck-listener';
+export { createWildDuckListener } from './wildduck-listener';
+export type { WildDuckListener } from './wildduck-listener';
 export { WildDuckClient, isWildDuckAttachmentId } from './wildduck-client';
 export type { AttachmentStream, WildDuckAttachment, WildDuckAttachmentMeta, WildDuckEmailMetadata, WildDuckMessage, WildDuckMessageAttachment, WildDuckSearchParams, WildDuckSearchRow, WildDuckThreadingHeader, WildDuckUploadPayload } from './wildduck-client';
 export { createBoundedRunner, startDraftPreview, TAILSCALE_COMMAND_TIMEOUT_MS } from './preview';
 export type { DraftPreview, InboundPreviewUrlFor, PreviewServe, PreviewUrlFor, StartDraftPreviewDeps } from './preview';
-export { amendedDraftMeta, draftLockKey, hasDecisionMarker, htmlMarker, mergeDraftMeta, newPreviewToken, previewTokenMatches, readDraftApprovalMeta, readDraftHtmlPart, readDraftSendMeta } from './draft-approval-meta';
-export type { DraftApprovalCardLink, DraftApprovalMarker, DraftApprovalMeta, DraftHtmlPart, DraftHtmlState, DraftLocks, DraftSendMeta } from './draft-approval-meta';
+export { draftLockKey, hasDecisionMarker, htmlMarker, mergeDraftMeta, newPreviewToken, previewTokenMatches, readDraftApprovalMeta, readDraftHtmlPart, readDraftSendMeta } from './draft-approval-meta';
+export type { DraftApprovalMarker, DraftApprovalMeta, DraftHtmlPart, DraftHtmlState, DraftLocks, DraftSendMeta } from './draft-approval-meta';
 export { defaultCutIndex } from './body-text';
 export type { MessageBody } from './body-text';
 export { formatEmailContentLines } from './email-content-lines';
@@ -57,9 +56,7 @@ export type {
     EmailDecisionRefusalReason,
     ApproveSendResult,
     RejectSendResult,
-    AllowlistCandidatesResult,
-    CardTarget,
-    ReconcileCardLinkResult
+    AllowlistCandidatesResult
 } from './outbound-approvals';
 export { EmailHistoryProvider } from './history-provider';
 export { DRAFT_STATE_FLAG, searchDraftsByReviewState, markDraftReviewState } from './draft-review-state';

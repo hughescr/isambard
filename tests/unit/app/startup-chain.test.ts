@@ -83,8 +83,10 @@ describe('createStartupChain', () => {
         const shutdown = mock(async () => undefined);
         const chain = createStartupChain(run, shutdown);
         const starting = chain();
+        expect(chain.isStopping()).toBe(false);
         const stopping = chain.stop();
         expect(signal.aborted).toBe(true);
+        expect(chain.isStopping()).toBe(true);
         expect(chain.stop()).toBe(stopping);
         await Promise.resolve();
         expect(shutdown).not.toHaveBeenCalled();
@@ -94,13 +96,17 @@ describe('createStartupChain', () => {
         expect(shutdown).toHaveBeenCalledTimes(1);
     });
 
-    test('stop before start prevents any future startup and still releases constructed owners', async () => {
+    test.each([0, 1])('a start after a stop is an error and does not run, with %d starts before the stop', async (starts) => {
         const run = mock(async () => undefined);
         const shutdown = mock(async () => undefined);
         const chain = createStartupChain(run, shutdown);
-        await chain.stop();
-        await chain();
-        expect(run).not.toHaveBeenCalled();
+        if(starts === 1) {
+            await chain();
+        }
+        const stopping = chain.stop();
+        await expect(chain()).rejects.toThrow('Invariant violated in createStartupChain: a start after a stop');
+        await stopping;
+        expect(run).toHaveBeenCalledTimes(starts);
         expect(shutdown).toHaveBeenCalledTimes(1);
     });
 

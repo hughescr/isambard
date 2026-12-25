@@ -19,10 +19,8 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     { text: 'The undelivered words' },
-        priority:    'high',
         dedupeKey:   'dedupe',
         progress:    { attemptCount: 10, deliveryToken: 'budgettoken' },
-        epoch:       0,
         ...overrides,
     };
 }
@@ -51,8 +49,8 @@ describe('describeDiscardedMessage', () => {
         expect(describeDiscardedMessage(item, 'classified_abandon').text).toBe(`${HEAD}Discord rejected it with an error judged permanent (last error: Missing Permissions). Undelivered text:\n\nThe undelivered words`);
     });
 
-    test('names a stale epoch and omits the error when there was none', () => {
-        expect(describeDiscardedMessage(makeItem({ progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\nThe undelivered words`);
+    test('omits the error when there was none', () => {
+        expect(describeDiscardedMessage(makeItem({ progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\nThe undelivered words`);
     });
 
     test('says an unconfirmed message may already have been posted instead of claiming it was not delivered', () => {
@@ -62,7 +60,7 @@ describe('describeDiscardedMessage', () => {
     });
 
     test('leaves the text empty for an item without text', () => {
-        expect(describeDiscardedMessage(makeItem({ payload: {}, progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\n`);
+        expect(describeDiscardedMessage(makeItem({ payload: {}, progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\n`);
     });
 
     test('shows the original text, not rejoined parts, when no part was posted', () => {
@@ -83,7 +81,7 @@ describe('describeDiscardedMessage', () => {
     test('bounds the undelivered text', () => {
         const text = 'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT + 1);
 
-        expect(describeDiscardedMessage(makeItem({ payload: { text }, progress: { attemptCount: 0 } }), 'stale_epoch').text).toBe(`${HEAD}it was queued under a Discord connection that no longer applies. Undelivered text:\n\n${'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [1 more characters not shown]`);
+        expect(describeDiscardedMessage(makeItem({ payload: { text }, progress: { attemptCount: 0 } }), 'permanent_error').text).toBe(`${HEAD}it ran out of delivery attempts. Undelivered text:\n\n${'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [1 more characters not shown]`);
     });
 
     test('does not wake Izzy for a reply to a notification turn', () => {
@@ -130,6 +128,27 @@ describe('describeDiscardedMessage', () => {
         });
         expect(describeDiscardedMessage(makeItem({ type, progress: { attemptCount: 10, outcome: 'unknown' } }), 'permanent_error').text).toBe(`A queued Discord message (${kind}) to channel ch-1 was dropped, but it may already have been posted: the outbox has no record of its delivery, and it ran out of delivery attempts. Check the channel before sending it again. Unconfirmed text:\n\nThe undelivered words`);
     });
+
+    test.each([
+        ['email_approval', 'an email'],
+        ['bsky_approval', 'a Bluesky reply or message'],
+        ['contact_approval', 'a contact change'],
+    ] as const)('quietly names the kind of a discarded approval card (%s) and says to look before asking again', (type, kind) => {
+        const item = makeItem({ type, payload: { embeds: [{ title: 'Card' }] }, progress: { attemptCount: 10, outcome: 'unknown', lastError: 'Missing Access' } });
+
+        expect(describeDiscardedMessage(item, 'permanent_error')).toStrictEqual({
+            source: 'discord-outbox',
+            key:    ITEM_ID,
+            wake:   false,
+            text:   `The queued request to approve ${kind} was dropped: it ran out of delivery attempts (last error: Missing Access). The admin may never have seen its card in channel ch-1, but the card can be there all the same. Look in the channel before you ask again.`,
+        });
+    });
+
+    test('names the draft of a discarded email approval card', () => {
+        const item = makeItem({ type: 'email_approval', completion: { kind: 'email_approval_card', draftUid: 0 } });
+
+        expect(describeDiscardedMessage(item, 'expired').text).toBe('The queued request to approve an email (draft UID 0) was dropped: it expired 24 hours after it was queued or last tried. The admin may never have seen its card in channel ch-1, but the card can be there all the same. Look in the channel before you ask again.');
+    });
 });
 
 describe('createOutboxDiscardReporter', () => {
@@ -141,8 +160,8 @@ describe('createOutboxDiscardReporter', () => {
         expect(report(item, 'permanent_error')).toBe(false);
         expect(notify).toHaveBeenCalledWith(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error');
         notify.mockImplementation(() => 'discarded');
-        expect(report(item, 'stale_epoch')).toBe('discarded');
-        expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch');
+        expect(report(item, 'classified_abandon')).toBe('discarded');
+        expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'classified_abandon'), 'classified_abandon');
     });
 
     test.each(['agent_response', 'perch_output', 'catch_up_output', 'email_notification'] as const)('records the original waking dropped-reply notice with its target for %s', (type) => {
@@ -162,20 +181,29 @@ describe('createOutboxDiscardReporter', () => {
         const report = createOutboxDiscardReporter(discard);
         const item = makeItem({ type });
 
-        for(const reason of ['permanent_error', 'classified_abandon', 'stale_epoch', 'expired'] as const) {
+        for(const reason of ['permanent_error', 'classified_abandon', 'expired'] as const) {
             expect(report(item, reason)).toBe('discarded');
             expect(discard).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, reason), reason);
         }
     });
 
-    test('other discard reasons skip outbox types that are not Izzy\'s own words', () => {
+    test.each(['email_approval', 'bsky_approval', 'contact_approval'] as const)('records the discard of an approval card (%s) for every reason', (type) => {
+        const discard = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): 'discarded' => 'discarded');
+        const report = createOutboxDiscardReporter(discard);
+        const item = makeItem({ type });
+
+        for(const reason of ['permanent_error', 'classified_abandon', 'expired'] as const) {
+            expect(report(item, reason)).toBe('discarded');
+            expect(discard).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, reason), reason);
+        }
+    });
+
+    test('other discard reasons skip email notifications', () => {
         const notify = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): false | 'discarded' => false);
         const report = createOutboxDiscardReporter(notify);
 
-        for(const type of ['email_notification', 'email_approval', 'bsky_approval', 'contact_approval'] as const) {
-            expect(report(makeItem({ type }), 'classified_abandon')).toBe(true);
-            expect(report(makeItem({ type }), 'expired')).toBe(true);
-        }
+        expect(report(makeItem({ type: 'email_notification' }), 'classified_abandon')).toBe(true);
+        expect(report(makeItem({ type: 'email_notification' }), 'expired')).toBe(true);
         expect(notify).not.toHaveBeenCalled();
     });
 });

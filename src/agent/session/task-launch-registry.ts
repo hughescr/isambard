@@ -1,5 +1,5 @@
 /**
- * In-memory registry of background-work launches (R2, plan `docs/plans/long-lived-session-phase2-4.md`):
+ * In-memory registry of background-work launches:
  * the {@link import('../hooks/task-launch').createTaskLaunchHooks} PostToolUse hook records one
  * {@link TaskLaunch} per Agent/Workflow/Bash-background launch made during a live turn, keyed by
  * both the launch id (`taskId` — the SDK's `agentId`/`taskId`/`backgroundTaskId`) and the
@@ -114,7 +114,8 @@ export function launchIdFromToolResponse(toolName: string, toolResponse: unknown
 /**
  * Parses a UserPromptSubmit `prompt` for the `<task-notification>` wake shape (real-SDK facts,
  * probe `probe-task-wake.ts`): `undefined` unless `prompt` starts with `<task-notification>` and
- * both a non-empty `<task-id>`/`<tool-use-id>` tag are present.
+ * both a non-empty `<task-id>`/`<tool-use-id>` tag are present. The end of a task that a sub-agent
+ * started for itself never arrives here: the SDK fires no hook for it.
  * @param prompt The UserPromptSubmit hook input's `prompt`
  * @returns The parsed `{ taskId, toolUseId }`, or `undefined` when `prompt` is not a task-notification wake
  */

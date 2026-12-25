@@ -1,4 +1,5 @@
 import env from 'env-var';
+import type { PerchSlotName } from './perch-slots';
 import { configSchema, storageConfigSchema, type Config } from './schemas';
 import { ConfigValidationError } from '@/errors';
 import { resolveTimezone } from '@/utils';
@@ -55,9 +56,6 @@ export const PLAIN_ENV_VAR_NAMES = [
     'SESSION_TURN_WAIT_MS',
     'SESSION_REOPEN_TASK_WAIT_MS',
     'SESSION_DAILY_COST_CEILING_USD',
-    'SESSION_COMPACT_THRESHOLD_MIN_PERCENT',
-    'SESSION_COMPACT_THRESHOLD_MAX_PERCENT',
-    'SESSION_COMPACT_TARGET_INTERVAL_MS',
     'ADMIN_DISCORD_USER_ID',
     'ADMIN_DISCORD_CHANNEL_ID',
     'EMAIL_USER',
@@ -203,7 +201,6 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 idleRefreshIntervalMs: 300_000,       // Refresh idle status every 5 minutes to maintain visibility
                 idleSignals:           {
                     bskyDiscoverEnabled:      true,
-                    bskyForYouEnabled:        false,  // 10-item payload would dominate the snapshot menu
                     bskyNotificationsEnabled: true,
                     activityLogEnabled:       true,
                 },
@@ -221,21 +218,18 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 testMode:              reader.plain('PERCH_TEST_MODE_TRIGGER_ON_STARTUP').default('false').asBool()
                     ? {
                         triggerOnStartup: true,
-                        forceSlot:        reader.plain('PERCH_TEST_MODE_FORCE_SLOT').asString() as 'pre-dawn' | 'mid-morning' | 'afternoon' | 'evening' | 'late-night' | undefined,
+                        forceSlot:        reader.plain('PERCH_TEST_MODE_FORCE_SLOT').asString() as PerchSlotName | undefined,
                     }
                     : undefined,
             }
             : undefined,
         session: {
-            compactThresholdPercent:    reader.plain('SESSION_COMPACT_THRESHOLD_PERCENT').asIntPositive(),
-            shutdownDeadlineMs:         reader.plain('SESSION_SHUTDOWN_DEADLINE_MS').asIntPositive(),
-            shutdownTurnWaitMs:         reader.plain('SESSION_TURN_WAIT_MS').asIntPositive(),
-            reopenTaskWaitMs:           reader.plain('SESSION_REOPEN_TASK_WAIT_MS').asIntPositive(),
-            dailyCostCeilingUsd:        reader.plain('SESSION_DAILY_COST_CEILING_USD').asFloatPositive(),
-            timezone:                   resolveTimezone(),
-            compactThresholdMinPercent: reader.plain('SESSION_COMPACT_THRESHOLD_MIN_PERCENT').asIntPositive(),
-            compactThresholdMaxPercent: reader.plain('SESSION_COMPACT_THRESHOLD_MAX_PERCENT').asIntPositive(),
-            compactTargetIntervalMs:    reader.plain('SESSION_COMPACT_TARGET_INTERVAL_MS').asIntPositive(),
+            compactThresholdPercent: reader.plain('SESSION_COMPACT_THRESHOLD_PERCENT').asIntPositive(),
+            shutdownDeadlineMs:      reader.plain('SESSION_SHUTDOWN_DEADLINE_MS').asIntPositive(),
+            shutdownTurnWaitMs:      reader.plain('SESSION_TURN_WAIT_MS').asIntPositive(),
+            reopenTaskWaitMs:        reader.plain('SESSION_REOPEN_TASK_WAIT_MS').asIntPositive(),
+            dailyCostCeilingUsd:     reader.plain('SESSION_DAILY_COST_CEILING_USD').asFloatPositive(),
+            timezone:                resolveTimezone(),
         },
         adminDiscordUserId:    nonEmptyEnv(reader, 'ADMIN_DISCORD_USER_ID'),
         adminDiscordChannelId: nonEmptyEnv(reader, 'ADMIN_DISCORD_CHANNEL_ID'),
@@ -268,9 +262,6 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 crossrefMailto:     nonEmptyEnv(reader, 'ZOTERO_CROSSREF_MAILTO'),
             }
             : undefined,
-        // Browser config: unconditionally provide an empty object so Zod fills in all defaults.
-        // Feature gating is done at runtime (process.platform === 'darwin') in src/index.ts.
-        browser:     {},
         // Vector index config: provide env-var overrides or let Zod fill in all defaults.
         vectorIndex: {
             enabled:    reader.plain('VECTOR_INDEX_ENABLED').default('true').asBool(),

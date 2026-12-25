@@ -217,7 +217,7 @@
     "version": "1.0.0",
     "tools": {
       "analyzeVideoFromUrl": {
-        "description": "Download and analyze a video from a URL. Extracts scene-based frames, metadata, and subtitles/transcription.",
+        "description": "Download and analyze a video from a URL. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.",
         "annotations": {
           "title": "Analyze Video From URL",
           "readOnlyHint": false,
@@ -228,7 +228,7 @@
             "description": "Video URL or HLS playlist URL"
           },
           "outputDir": {
-            "description": "Directory to save video files and frames"
+            "description": "Directory to save the video and its metadata file (created if missing)"
           },
           "alt": {
             "description": "Alt text for the video"
@@ -236,7 +236,7 @@
         }
       },
       "analyzeLocalVideo": {
-        "description": "Analyze a video file already saved to disk. Extracts scene-based frames, metadata, and subtitles/transcription.",
+        "description": "Analyze a video file already saved to disk. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.",
         "annotations": {
           "title": "Analyze Local Video",
           "readOnlyHint": false,
@@ -247,7 +247,7 @@
             "description": "Path to the local video file"
           },
           "outputDir": {
-            "description": "Directory to save analysis output (frames, metadata)"
+            "description": "Directory to save the metadata file (created if missing)"
           },
           "alt": {
             "description": "Alt text description of the video"
@@ -564,7 +564,7 @@
     "version": "1.0.0",
     "tools": {
       "getPersonContext": {
-        "description": "Fetch cross-platform interaction history for a person. Returns recent messages, emails, and social interactions, plus a coverage block: queried lists the platforms searched; unavailable, partial and failures show which could not be (fully) read and why; notConfigured and notApplicable show platforms not searched; truncated means the search was bounded, so some entries were or may have been left out. A null history means no entries were observed, not that none exist: it shows no interactions only on queried platforms that are not unavailable or partial, and only when truncated is false; notConfigured and notApplicable platforms were never searched.",
+        "description": "Fetch cross-platform interaction history for a person. Discord DMs include messages from you and the person; server channels include only the person’s messages. Returns recent messages, emails, and social interactions, plus a coverage block: queried lists the platforms searched; unavailable, partial and failures show which could not be (fully) read and why; notConfigured and notApplicable show platforms not searched; truncated means the search was bounded, so some entries were or may have been left out. A null history means no entries were observed, not that none exist: it shows no interactions only on queried platforms that are not unavailable or partial, and only when truncated is false; notConfigured and notApplicable platforms were never searched.",
         "annotations": {
           "title": "Get Person Context",
           "readOnlyHint": true,

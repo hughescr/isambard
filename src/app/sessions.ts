@@ -14,7 +14,7 @@
  * `createConversationConductor` BUILDS but never OPENS the conductor. The session supervisor
  * (`src/app/runtime.ts`) opens it, sequenced by `startSessions` after the Discord bot signals
  * readiness (the guild cache and channel registry exist). A conversation open that rejects or
- * times out exits the process with code 1 so the deploy supervisor restarts it; there is no
+ * times out exits the process with code 1, to be started again by hand; there is no
  * fallback agent.
  *
  * Two completeness-critic gaps this module closes (see the work-package brief):
@@ -28,14 +28,13 @@
  *
  * @module app/sessions
  */
-import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options, SdkPluginConfig } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@hughescr/logger';
 import { createMcpServerInstances, type McpSharedDeps } from './mcp-servers';
 import { createQuotaPoller, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
 // The same window drives this module's own recovery reads ({@link loadBootRecovery}: the
-// pre-open `bootLostTasks` snapshot, perch's task-launch seed and its compaction bundle) and the
-// session supervisor's boot-time recovery; perch's boot bundles take theirs from the conductor's
-// own read instead (#98).
+// pre-open `bootLostTasks` snapshot and both roles' task-launch seeds) and the session supervisor's
+// boot-time recovery; perch's boot bundles take theirs from the conductor's own read instead (#98).
 import { RECOVERY_WINDOW_MS } from './runtime';
 import {
     attachTurnSynopsis,
@@ -47,8 +46,6 @@ import {
     createBootBundleBuilder,
     createBootBundleHooks,
     createCompactionHooks,
-    createCompactionTelemetry,
-    createCompactionThresholdTuner,
     createConductor,
     createContextPolicy,
     createLedgerStore,
@@ -58,19 +55,16 @@ import {
     createSynopsisGenerator,
     createTaskLaunchHooks,
     createTaskLaunchRegistry,
-    createTaskTrackingHooks,
     composeAmbientLines,
     formatTimeHeader,
     mergeHookMaps,
     taskLaunchEntries,
     withAmbientLines,
-    QUOTA_LINE_PREFIX,
     formatRecoveryOnlyBootBundle,
     type BootBundleRequest,
     type BootKind,
     type Clock,
     type CompactionSink,
-    type CompactionTelemetry,
     type Conductor,
     type ContextPolicy,
     type CreateBootBundleBuilderParams,
@@ -84,7 +78,6 @@ import {
     type SessionRole,
     type TimeHeaderProvider,
     type SessionJournal,
-    type SessionMcpServers,
     type SessionQueryFn,
     type StateTopSetSource,
     type TurnResult,
@@ -146,31 +139,31 @@ function coveredByReopenHandshake(kind: BootKind, cause: SessionOpenCause): bool
 }
 
 /**
- * Re-derives crash recovery from `journal` over {@link RECOVERY_WINDOW_MS} and formats it for a
- * boot-bundle build (lost-task/undelivered description lists), alongside the raw `task_launched`
+ * Reads `journal` over {@link RECOVERY_WINDOW_MS}, once per process and before the session opens:
+ * the descriptions of the tasks lost at the restart, and the raw `task_launched`
  * rows in the same window (R2) — the boot-time seed for each role's own
  * `TaskLaunchRegistry`, so a launch recorded just before a crash still resolves its
- * channel/author if the wake arrives after restart. Never rejects: a `readSince` failure degrades
- * to an empty recovery section (and no seed rows) rather than blocking construction or the compaction bundle,
+ * channel/author if the wake arrives after restart. Never call it later: a task that is still
+ * running looks lost in the journal (#289). Never rejects: a `readSince` failure degrades
+ * to no lost tasks (and no seed rows) rather than blocking construction,
  * logged as `'${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery
  * section'`. Shared by both session roles so the recovery-read/format/degrade behaviour cannot
  * drift between them.
  */
 async function loadBootRecovery(
     journal: SessionJournal, clock: Clock, logger: Pick<Logger, 'warn'>, roleLabel: 'Conversation' | 'Perch'
-): Promise<{ lostTasks: string[], undelivered: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
+): Promise<{ lostTasks: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
     try {
         const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
         const recovery = computeRecovery(entries);
         return {
             // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
             lostTasks:    recovery.lostTasks.map(task => task.description || task.taskId),
-            undelivered:  recovery.undelivered.map(envelope => envelope.responseText),
             taskLaunches: taskLaunchEntries(entries),
         };
     } catch (err) {
         logger.warn({ err }, `${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery section`);
-        return { lostTasks: [], undelivered: [], taskLaunches: [] };
+        return { lostTasks: [], taskLaunches: [] };
     }
 }
 
@@ -181,8 +174,8 @@ async function loadBootRecovery(
  * a shared generator let one session's Haiku call abort the other's, and a shared budget would
  * let a busy session starve the other's "working on …" line). Wired here, at construction and
  * before `open()`, so the synopsis the OTHER session reads in its ambient line never depends on
- * Discord presence being configured. Fire-and-forget for process lifetime, like the compaction
- * tuner beside it: no conductor-scoped ledgerStore subscription has a disposal path today.
+ * Discord presence being configured. Fire-and-forget for process lifetime: no
+ * conductor-scoped ledgerStore subscription has a disposal path today.
  *
  * The generator takes the identity read at construction; like before the move, it is not
  * rebuilt when the identity changes.
@@ -210,26 +203,24 @@ export interface CreateSessionAmbienceParams {
     /** The zone every ambient wall-clock stamp is rendered in — `config.session.timezone`. */
     timezone: string
     clock:    Clock
-    /** `warn` is the quota poller's one loud path: a usage endpoint answering in unexpected units. */
-    logger:   Pick<Logger, 'debug' | 'warn'>
+    logger:   Pick<Logger, 'debug'>
     /**
-     * Everything {@link createQuotaPoller} needs beyond the ledgers registered here: the
-     * injected `fetch`, and optionally the usage endpoint's URL, its per-poll `headers` factory
-     * and the poll interval. Required (rather than defaulted to the global `fetch`) so the
-     * process's one real network dependency is named at the composition root, not hidden here.
+     * Everything {@link createQuotaPoller} needs beyond the clock and logger: the injected
+     * `fetch`, and optionally the gateway report's URL, its per-poll `headers` factory and the
+     * poll interval. Required (rather than defaulted to the global `fetch`) so the process's one
+     * real network dependency is named at the composition root, not hidden here.
      */
-    quota:    Omit<CreateQuotaPollerParams, 'clock' | 'logger' | 'ledgers'>
+    quota:    Omit<CreateQuotaPollerParams, 'clock' | 'logger'>
 }
 
 /**
  * The process-wide ambient surface both session roles share (session-peers block 4): one quota
- * poller feeding both ledgers, and one time-header provider per role.
+ * poller holding the gateway's provider report, and one time-header provider per role.
  */
 export interface SessionAmbience {
     /**
      * Registers a role's ledger store, keyed by the role the store itself carries. Registration
-     * does three things: the ledger becomes readable as "the other session" by the OTHER role's
-     * time-header provider, it becomes a dispatch target for the shared quota poller, and its
+     * does two things: the ledger becomes readable by both roles' time-header providers, and its
      * `result` frames drive {@link QuotaPoller.noteResult} so a busy session refreshes promptly.
      */
     register:      (ledgerStore: LedgerStore) => void
@@ -239,7 +230,7 @@ export interface SessionAmbience {
      * rather than once per producer that asks for a header.
      */
     timeHeaderFor: (role: SessionRole) => TimeHeaderProvider
-    /** The single poller both ledgers are subscribed to; the caller owns `start`/`stop`. */
+    /** The single poller both roles' headers read; the caller owns `start`/`stop`. */
     quotaPoller:   QuotaPoller
 }
 
@@ -249,10 +240,8 @@ function otherRole(role: SessionRole): SessionRole {
 }
 
 /**
- * Builds the shared ambient surface (session-peers block 4). ONE {@link createQuotaPoller} is
- * built here and handed the live registration array, so a ledger registered after construction
- * (perch is built after conversation, and only when enabled) is still a dispatch target — the
- * poller iterates that array at poll time rather than copying it.
+ * Builds the shared ambient surface (session-peers block 4), including the process's ONE
+ * {@link createQuotaPoller}.
  *
  * Each role's provider renders `formatTimeHeader` VERBATIM (`src/agent/time-header.ts`'s bound
  * instance stays pure and ledger-unaware) and appends the lines `composeAmbientLines` builds from
@@ -266,9 +255,7 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
     const { timezone, clock, logger, quota } = params;
 
     const ledgers = new Map<SessionRole, LedgerStore>();
-    // Handed to the poller by reference — see this function's doc for why it must stay live.
-    const quotaTargets: LedgerStore[] = [];
-    const quotaPoller = createQuotaPoller({ ...quota, clock, logger, ledgers: quotaTargets });
+    const quotaPoller = createQuotaPoller({ ...quota, clock, logger });
     const providers = new Map<SessionRole, TimeHeaderProvider>();
 
     /** One role's provider, holding that role's own one-time-note latch. */
@@ -284,19 +271,15 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
             const lines = composeAmbientLines({
                 self,
                 // Stryker disable next-line llm: LedgerStore.get() returns a Ledger object, so appending || undefined cannot change this optional lookup.
-                other:                ledgers.get(otherRole(role))?.get(),
-                now:                  new Date(clock.now()),
+                other:            ledgers.get(otherRole(role))?.get(),
+                now:              new Date(clock.now()),
                 timezone,
-                sharedQuotaNote:      !noteShown,
-                providerSnapshot:     quotaPoller.getSnapshot?.(),
-                anthropicQuotaSource: quota.anthropicQuotaSource,
+                sharedQuotaNote:  !noteShown,
+                providerSnapshot: quotaPoller.getSnapshot?.(),
             });
-            // Spent only when a quota line actually rendered: a header built before the first
-            // rate_limit_event or poll must not burn the one-time note on nothing.
-            // Stryker disable next-line llm: Array.some() is already false for an empty array, so a length guard cannot change the result.
-            if(lines.some(line => line.startsWith(QUOTA_LINE_PREFIX))) {
-                noteShown = true;
-            }
+            // A header built before the role's ledger was registered returned above, without a
+            // quota line, so it does not spend the one-time note.
+            noteShown = true;
             return withAmbientLines(header, lines);
         };
     }
@@ -304,8 +287,6 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
     return {
         register(ledgerStore: LedgerStore): void {
             ledgers.set(ledgerStore.get().role, ledgerStore);
-            // Stryker disable next-line ArrayMethodSwap: quotaTargets is only iterated by the poller, which dispatches the same quota_polled event to every ledger, so registration order is unobservable.
-            quotaTargets.push(ledgerStore);
             ledgerStore.subscribe((_ledger, event) => {
                 if(event.type === 'sdk_frame' && event.frame.type === 'result') {
                     quotaPoller.noteResult();
@@ -337,8 +318,7 @@ export interface CreateConversationConductorParams {
     mcpShared:           McpSharedDeps
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`). */
     emailServerFactory?: () => McpServerConfig
-    plugins?:            SdkPluginConfig[]
-    /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarDelta` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
+    /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarAgenda` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
     contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
     /** Q12: drives `contextPolicy.healthNote()`/`markHealthSeen()` — the `[Service health]` envelope section pushed on change. Omit to leave the gate permanently disabled (`healthNote()` always returns `undefined`), exactly like omitting `healthRegistry` from `CreateContextPolicyParams` itself. `getAll` feeds the non-volatile change-detection fingerprint; `buildStatusSummary` renders the body. */
     healthRegistry?:     Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
@@ -354,14 +334,16 @@ export interface CreateConversationConductorParams {
     crossVendorRoutes?:  boolean
     /**
      * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one, and the shared
-     * quota poller can dispatch into it) and every time header this module produces comes from
-     * `ambience.timeHeaderFor(role)` — the bare `formatTimeHeader(config.timezone)` otherwise.
+     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
+     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
+     * `formatTimeHeader(config.timezone)` otherwise.
      */
     ambience?:           SessionAmbience
 
     /** Fed every turn's accumulated thinking content by this session's turn synopsis producer (the idle Discord status's context buffer in `src/index.ts`). */
     onThinkingContentUpdate?: (content: string) => void
+    /** Passed to the conductor: called once when the open session is gone and could not be reopened (#282). */
+    onSessionLost?:           () => void
 }
 
 /** What {@link createConversationConductor} returns. */
@@ -369,7 +351,6 @@ export interface ConversationConductorResult {
     conductor:           Conductor
     ledgerStore:         LedgerStore
     contextPolicy:       ContextPolicy
-    compactionTelemetry: CompactionTelemetry
     /**
      * R1: background-task descriptions lost at restart, captured by reading `journal` HERE —
      * before this function returns, and therefore necessarily before the caller ever calls the
@@ -404,13 +385,13 @@ export interface ConversationConductorResult {
  * policy, and returns a {@link Conductor} that has NOT been opened. The caller is responsible for
  * calling `conductor.open()` when it decides opening is safe.
  * @param params See {@link CreateConversationConductorParams}.
- * @returns `{ conductor, ledgerStore, contextPolicy, compactionTelemetry, bootLostTasks }` — see {@link ConversationConductorResult}.
+ * @returns `{ conductor, ledgerStore, contextPolicy, bootLostTasks }` — see {@link ConversationConductorResult}.
  */
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, healthRegistry,
+        config, queryFn, mcpShared, emailServerFactory, contextBuilder, healthRegistry,
         identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate,
+        onThinkingContentUpdate, onSessionLost,
     } = params;
 
     // Session-peers block 4: every time header this role produces — here (the peer-message hook)
@@ -431,28 +412,13 @@ export async function createConversationConductor(params: CreateConversationCond
     taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'conversation';
-    const mcpInstances = createMcpServerInstances(mcpShared, {
+    const sessionMcpServers = createMcpServerInstances(mcpShared, {
         role,
         emailServerFactory,
         // Read at send time, after construction, from the conductor declared below. Discard
         // notices open their turns on this (the notification bridge's) conductor (#141).
         inNotificationTurn: () => getInnerConductor().status().turn?.kind === 'notification',
     });
-    const sessionMcpServers: SessionMcpServers = {
-        memory:         mcpInstances.memoryMcpServer,
-        discord:        mcpInstances.discordMcpServer,
-        inbox:          mcpInstances.inboxMcpServer,
-        bsky:           mcpInstances.bskyMcpServer,
-        caldav:         mcpInstances.caldavMcpServer,
-        wikipedia:      mcpInstances.wikipediaMcpServer,
-        contacts:       mcpInstances.contactsMcpServer,
-        'user-context': mcpInstances.personContextMcpServer,
-        media:          mcpInstances.mediaMcpServer,
-        browser:        mcpInstances.browserMcpServer,
-        email:          mcpInstances.emailMcpServer,
-        health:         mcpInstances.healthMcpServer,
-        zotero:         mcpInstances.zoteroMcpServer,
-    };
 
     // Rebuilt whenever the identity behind them changes (see scheduleIdentityRefresh below).
     // `buildOptions` reads these VARIABLES at every open and reopen rather than capturing their
@@ -528,12 +494,15 @@ export async function createConversationConductor(params: CreateConversationCond
      * renders zero events purely because nothing has called `markEventsSeenAt`/`markEventsSeen`
      * yet — strictly less context than the pre-R1 bundle would be a regression, not an
      * improvement. The mark advances via `markEventsSeen()` once the bundle has actually been
-     * built, so a later compaction's window starts from here rather than replaying the same
-     * events again.
+     * built, so a later compaction does not replay the same events again. It advances to the time
+     * just before the build read the events, so one written during the build is shown later. For the
+     * same reason the state fingerprints are read before the build renders the state (#270).
      */
     async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, cause: SessionOpenCause): Promise<string> {
+        const readAtMs = clock.now();
+        const stateRead = kind === 'compact' ? await contextPolicy.stateTopSetDelta() : undefined;
         const eventsSinceMs = kind === 'compact'
-            ? contextPolicy.eventsSinceMs() ?? (clock.now() - DEFAULT_BOOT_EVENTS_WINDOW_MS)
+            ? contextPolicy.eventsSinceMs() ?? (readAtMs - DEFAULT_BOOT_EVENTS_WINDOW_MS)
             : undefined;
 
         const text = await bootBundleBuilder.build({
@@ -542,23 +511,16 @@ export async function createConversationConductor(params: CreateConversationCond
             lostTasks:   [],
             undelivered: [],
             recentUsers: recentAuthors,
-            activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description),
+            activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description || task.id),
         });
 
-        if(kind === 'compact') {
-            contextPolicy.markEventsSeen();
+        if(stateRead) {
+            contextPolicy.markEventsSeen(readAtMs);
+            contextPolicy.markStateReseeded(stateRead);
         }
 
         return text;
     }
-
-    // Q4: structured per-compaction telemetry, fed only from this role's ledgerStore. The getter
-    // runs after construction, so it can capture the conductor declared below and read its live
-    // threshold after a later setCompactionThresholdPercent() call.
-    const compactionTelemetry = createCompactionTelemetry({
-        getThresholdPercent: () => getInnerConductor().getCompactionThresholdPercent(),
-    });
-    ledgerStore.subscribe((_ledger, event) => compactionTelemetry.record(event));
 
     const compactionSink: CompactionSink = {
         onCompactionStart: (trigger) => {
@@ -568,8 +530,9 @@ export async function createConversationConductor(params: CreateConversationCond
             getInnerConductor().compactionCompleted();
             // Gap: re-arm both context-policy gates (per-user memory, events delta) as if this
             // were a cold start, so the next turn re-injects rather than assuming the compacted
-            // transcript still remembers what was already shown. The summary itself is not
-            // persisted (see conductor.ts's module doc).
+            // transcript still remembers what was already shown. The state that the compaction
+            // bundle showed stays the baseline. The summary itself is not persisted (see
+            // conductor.ts's module doc).
             contextPolicy.resetAll();
         },
     };
@@ -605,8 +568,7 @@ export async function createConversationConductor(params: CreateConversationCond
     // boot-bundle hook is built per query in buildOptions, bound to that query's open cause (#62).
     const sharedHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
         createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks({}),
-        createTaskTrackingHooks(),
+        createSessionLifecycleHooks(),
         createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
         createPeerMessageHooks({
             conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,
@@ -621,7 +583,6 @@ export async function createConversationConductor(params: CreateConversationCond
             // A getter, read at every open and reopen — see BuildSessionQueryOptionsParams.
             subagentSystemPrompt: () => subagentSystemPrompt,
             mcpServers:           sessionMcpServers,
-            plugins,
             // The compaction boot-bundle hook comes first (SessionStart[0]) and is bound to THIS
             // query's cause. Fresh and restart-resume bundles go in the conductor's handshake (#98).
             hooks:                mergeHookMaps(createBootBundleHooks(async () => buildBootBundleText('compact', cause)), sharedHooks),
@@ -629,13 +590,6 @@ export async function createConversationConductor(params: CreateConversationCond
             mainModel,
             fallbackModel,
             crossVendorRoutes,
-            // The per-open InterruptFlag conductor.ts creates in openWithHandle() is private to
-            // that module and not threaded into this callback's signature (only `resume` and the
-            // open cause are), so this session's SDK stderr classifier cannot distinguish an
-            // expected interrupt-abort's stderr from a real error. A deliberate, low-risk
-            // simplification: it only affects log level (debug vs error) for one specific stderr
-            // string, never functional behaviour.
-            isInterrupting:       () => false,
         });
     }
 
@@ -646,7 +600,6 @@ export async function createConversationConductor(params: CreateConversationCond
         queryFn,
         buildOptions,
         clock,
-        readRss:         () => process.memoryUsage().rss,
         ledgerStore,
         config,
         retryPolicy,
@@ -658,6 +611,7 @@ export async function createConversationConductor(params: CreateConversationCond
         logger,
         taskLaunches:    taskLaunchRegistry,
         onWakeTurnSettled,
+        onSessionLost,
     });
     function getInnerConductor(): Conductor {
         return innerConductor;
@@ -725,26 +679,10 @@ export async function createConversationConductor(params: CreateConversationCond
         },
     };
 
-    // Q11: nudges the guard's live threshold toward config.compactTargetIntervalMs, clamped to
-    // [compactThresholdMinPercent, compactThresholdMaxPercent] — both default to
-    // compactThresholdPercent, so with none of the three set this is a permanent no-op (see
-    // compaction-tuner.ts's module doc). Fire-and-forget for process lifetime, matching
-    // src/index.ts's own health-registry/cost-ceiling subscribers — no disposal path exists for
-    // any conductor-scoped ledgerStore subscription today.
-    createCompactionThresholdTuner({
-        ledgerStore,
-        telemetry:           compactionTelemetry,
-        config,
-        getThresholdPercent: () => conductor.getCompactionThresholdPercent(),
-        setThresholdPercent: (percent) => { conductor.setCompactionThresholdPercent(percent); },
-        clock,
-        logger,
-    });
-
     attachSessionTurnSynopsis({ conductor: innerConductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, contextPolicy, compactionTelemetry, bootLostTasks, setWakeTurnDelivery,
+        conductor, ledgerStore, contextPolicy, bootLostTasks, setWakeTurnDelivery,
     };
 }
 
@@ -760,7 +698,6 @@ export interface CreatePerchConductorParams {
     mcpShared:           McpSharedDeps
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`) — a fresh instance for this session, exactly as the conversation conductor gets. Perch turns triage the inbox, so they need the same email tools (unified tool set; first perch soak 2026-09-06 found them missing). */
     emailServerFactory?: () => McpServerConfig
-    plugins?:            SdkPluginConfig[]
     contextBuilder:      BootContextSource
     identityCache:       IdentitySource
     taskListReader:      TaskListSource
@@ -772,21 +709,22 @@ export interface CreatePerchConductorParams {
     crossVendorRoutes?:  boolean
     /**
      * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one, and the shared
-     * quota poller can dispatch into it) and every time header this module produces comes from
-     * `ambience.timeHeaderFor(role)` — the bare `formatTimeHeader(config.timezone)` otherwise.
+     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
+     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
+     * `formatTimeHeader(config.timezone)` otherwise.
      */
     ambience?:           SessionAmbience
 
     /** See {@link CreateConversationConductorParams.onThinkingContentUpdate}. */
     onThinkingContentUpdate?: (content: string) => void
+    /** See {@link CreateConversationConductorParams.onSessionLost}. */
+    onSessionLost?:           () => void
 }
 
 /** What {@link createPerchConductor} returns. */
 export interface PerchConductorResult {
     conductor:           Conductor
     ledgerStore:         LedgerStore
-    compactionTelemetry: CompactionTelemetry
     /**
      * Late-binds the delivery function for a settled background-work wake turn (R2) — see
      * {@link ConversationConductorResult.setWakeTurnDelivery}'s identical doc. The envelope
@@ -823,26 +761,26 @@ export interface PerchConductorResult {
  * this package closes. Its boot bundles (#98) render the recovery `Conductor.open()` itself just
  * read, so a boot open adds no journal read of its own, and a failed or slow full build still
  * renders that recovery ({@link formatRecoveryOnlyBootBundle}) because the conductor has already
- * journaled those tasks as lost; its compaction bundle re-reads the journal (see
- * {@link RECOVERY_WINDOW_MS}'s doc); an in-process reopen renders none (see
+ * journaled those tasks as lost; a compaction loses nothing, so its bundle lists the running tasks
+ * instead (#289); an in-process reopen renders none (see
  * `buildBootBundleText`). Also unlike conversation,
  * there is no `ContextPolicy`: perch's boot bundle carries no per-user memory block to gate (see
  * `boot-bundle.ts`'s perch variant), so there is nothing for a compaction to reset.
  *
  * Q12 perch decision (pinned, deliberate): this is also why perch gets none of the Discord
- * conductor's memory-tuning deltas (Q9's `stateTopSetDelta`, Q12's `calendarDelta`/`healthNote`)
+ * conductor's memory-tuning deltas (Q9's `stateTopSetDelta`, Q12's `calendarAgenda`/`healthNote`)
  * — with no `ContextPolicy` here, there is no mark/delta baseline to diff against. Perch turns
  * instead carry the FULL context every time (`buildPerchContext`: full agenda, full health, top-3
  * state — see `agent/perch/envelope.ts`'s own module doc for the fuller rationale), which is the
  * right tradeoff for a session that runs only a handful of turns per day rather than a wrong one
  * to fix later.
  * @param params See {@link CreatePerchConductorParams}.
- * @returns `{ conductor, ledgerStore, compactionTelemetry }` — see {@link PerchConductorResult}.
+ * @returns `{ conductor, ledgerStore, setWakeTurnDelivery, slotHooks }` — see {@link PerchConductorResult}.
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate,
+        config, queryFn, mcpShared, emailServerFactory, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
+        onThinkingContentUpdate, onSessionLost,
     } = params;
 
     // Session-peers block 4: see createConversationConductor's identical provider comment.
@@ -855,22 +793,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
     taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'perch';
-    const mcpInstances = createMcpServerInstances(mcpShared, { role, emailServerFactory });
-    const sessionMcpServers: SessionMcpServers = {
-        memory:         mcpInstances.memoryMcpServer,
-        discord:        mcpInstances.discordMcpServer,
-        inbox:          mcpInstances.inboxMcpServer,
-        bsky:           mcpInstances.bskyMcpServer,
-        caldav:         mcpInstances.caldavMcpServer,
-        wikipedia:      mcpInstances.wikipediaMcpServer,
-        contacts:       mcpInstances.contactsMcpServer,
-        'user-context': mcpInstances.personContextMcpServer,
-        media:          mcpInstances.mediaMcpServer,
-        health:         mcpInstances.healthMcpServer,
-        email:          mcpInstances.emailMcpServer,
-        zotero:         mcpInstances.zoteroMcpServer,
-        // No browser (single Bun.WebView — conversation only).
-    };
+    const sessionMcpServers = createMcpServerInstances(mcpShared, { role, emailServerFactory });
 
     // See createConversationConductor's identical block: rebuilt on an identity change, read by
     // buildOptions at every open and reopen, with the pre-await revision closing the startup window.
@@ -895,8 +818,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
      * Builds the perch boot bundle of `kind` from crash recovery plus the ledger's own live task
      * descriptions: `fresh`/`restart_resume` for the conductor's `[BOOT]` handshake (#98), fed the
      * recovery the conductor itself just read (empty for a reopen's fresh fallback, whose reopen
-     * handshake already names what it cut off), and `compact` for the SessionStart callback, fed a
-     * fresh {@link loadBootRecovery} read. A boot open therefore adds no journal read of its own.
+     * handshake already names what it cut off), and `compact` for the SessionStart callback, fed
+     * empty recovery because a compaction loses nothing (#289). No bundle reads the journal itself.
      */
     async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, recovery: Pick<BootBundleRequest, 'lostTasks' | 'undelivered'>): Promise<string> {
         const { lostTasks, undelivered } = recovery;
@@ -907,15 +830,9 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             undelivered,
             // Stryker disable next-line ArrayDeclaration: the shared input requires this field, but every perch formatter branch ignores recentUsers by design
             recentUsers: [],
-            activeTasks: ledgerStore.get().tasks.map(task => task.description),
+            activeTasks: ledgerStore.get().tasks.map(task => task.description || task.id),
         });
     }
-
-    // Q4: the telemetry getter runs after construction and reads the live threshold.
-    const compactionTelemetry = createCompactionTelemetry({
-        getThresholdPercent: () => getConductor().getCompactionThresholdPercent(),
-    });
-    ledgerStore.subscribe((_ledger, event) => compactionTelemetry.record(event));
 
     const compactionSink: CompactionSink = {
         onCompactionStart: (trigger) => {
@@ -959,12 +876,11 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
 
     // Every hook, built once and shared by every query. The compaction boot-bundle hook comes first
     // (SessionStart[0]); unlike conversation's it needs no open cause, since perch's compaction
-    // bundle always re-reads recovery. Fresh and restart-resume bundles go in the handshake (#98).
+    // bundle is the same after every open. Fresh and restart-resume bundles go in the handshake (#98).
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
-        createBootBundleHooks(async () => buildBootBundleText('compact', await loadBootRecovery(journal, clock, logger, 'Perch'))),
+        createBootBundleHooks(async () => buildBootBundleText('compact', { lostTasks: [], undelivered: [] })),
         createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks({}),
-        createTaskTrackingHooks(),
+        createSessionLifecycleHooks(),
         createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
         createPeerMessageHooks({
             conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,
@@ -979,16 +895,11 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             // See createConversationConductor: read at every open and reopen, not captured here.
             subagentSystemPrompt: () => subagentSystemPrompt,
             mcpServers:           sessionMcpServers,
-            plugins,
             hooks,
             resume,
             mainModel,
             fallbackModel,
             crossVendorRoutes,
-            // See createConversationConductor's identical comment: no per-open InterruptFlag is
-            // threaded into this callback, so the stderr classifier cannot distinguish an
-            // expected interrupt-abort's stderr from a real error — log-level only, no functional effect.
-            isInterrupting:       () => false,
         });
     }
 
@@ -999,7 +910,6 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         queryFn,
         buildOptions,
         clock,
-        readRss:                  () => process.memoryUsage().rss,
         ledgerStore,
         config,
         retryPolicy,
@@ -1015,6 +925,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         logger,
         taskLaunches: taskLaunchRegistry,
         onWakeTurnSettled,
+        onSessionLost,
     });
     function getConductor(): Conductor {
         return conductor;
@@ -1076,20 +987,9 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         },
     };
 
-    // Q11: see createConversationConductor's identical wiring/comment above.
-    createCompactionThresholdTuner({
-        ledgerStore,
-        telemetry:           compactionTelemetry,
-        config,
-        getThresholdPercent: () => conductor.getCompactionThresholdPercent(),
-        setThresholdPercent: (percent) => { conductor.setCompactionThresholdPercent(percent); },
-        clock,
-        logger,
-    });
-
     attachSessionTurnSynopsis({ conductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, compactionTelemetry, setWakeTurnDelivery, slotHooks,
+        conductor, ledgerStore, setWakeTurnDelivery, slotHooks,
     };
 }

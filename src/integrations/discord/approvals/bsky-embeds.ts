@@ -1,5 +1,5 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { fitText } from './fit-text';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, escapeNumberedList } from 'discord.js';
+import { escapeForCard, fitText } from './fit-text';
 import type { BskyReplyInput } from '@/integrations/bsky';
 import { encodeCustomId } from '@/utils';
 
@@ -27,6 +27,8 @@ interface BskyApprovalEmbedResult {
 
 const BSKY_BLUE               = 0x00_85_FF;
 const PARENT_TEXT_TRUNCATE_LENGTH = 280;
+/** A heading, quote or bullet mark, which counts only at the start of a line; `escapeForCard` leaves these as they are. */
+const LINE_MARK = /^( *)([#>-])/gmu;
 
 /**
  * Build a Bluesky approval embed for admin review.
@@ -86,8 +88,10 @@ export function buildBskyApprovalEmbed(params: BskyApprovalEmbedParams): BskyApp
     }
 
     if(params.parentText) {
+        // A stranger wrote this text, so none of it may show as formatting.
+        const plainText = escapeNumberedList(escapeForCard(params.parentText)).replaceAll(LINE_MARK, String.raw`$1\$2`);
         embed.addFields(
-            { name: 'Parent Post', value: fitText(params.parentText, PARENT_TEXT_TRUNCATE_LENGTH), inline: false }
+            { name: 'Parent Post', value: fitText(plainText, PARENT_TEXT_TRUNCATE_LENGTH), inline: false }
         );
     }
 

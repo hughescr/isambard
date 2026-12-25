@@ -83,7 +83,8 @@ interface ContactCreateRequest {
     personId?:      PersonId
 };
 
-interface ContactUpdateRequest {
+/** A change to an existing contact: see {@link ContactChangeRequest}. */
+export interface ContactUpdateRequest {
     action:             'update'
     personId:           PersonId
     addIdentifiers?:    ContactIdentifier[]

@@ -30,9 +30,8 @@ export async function retryAsync<T>(
     const { policy, deps } = setupRetryContext(policyInput, depsInput);
 
     const { maxAttempts } = policy;
-    const { logger, sleep, now } = deps;
+    const { sleep } = deps;
 
-    const startTime = now();
     let lastError: unknown;
 
     for(let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -43,29 +42,15 @@ export async function retryAsync<T>(
             lastError = error;
 
             // Classify the error
-            const classification = classifier(error);
-            const { category, message: errorMessage, retryAfterMs } = classification;
+            const { category, retryAfterMs } = classifier(error);
 
             // Permanent errors are not retried
             if(category === 'permanent') {
-                logger.error({
-                    msg:       'Retry aborted due to permanent error',
-                    category,
-                    errorMessage,
-                    attempt,
-                    elapsedMs: now() - startTime,
-                });
                 throw error;
             }
 
             // If we've exhausted all attempts, throw
             if(attempt === maxAttempts) {
-                logger.error({
-                    msg:       'Max retry attempts exhausted',
-                    attempts:  maxAttempts,
-                    errorMessage,
-                    elapsedMs: now() - startTime,
-                });
                 throw error;
             }
 
@@ -76,16 +61,6 @@ export async function retryAsync<T>(
             // Stryker disable next-line llm,NumberLiteralValue: the ?? 0 fallback can never win the Math.max below — calculateDelay(attempt, policy) >= 50 for any schema-valid policy (baseDelayMs >= 100, jitterFraction <= 0.5, maxDelayMs >= 1000), so 0, 1 and -1 are indistinguishable
             const serverHintMs = retryAfterMs ?? 0;
             const delayMs = Math.max(serverHintMs, calculateDelay(attempt, policy));
-
-            logger.warn({
-                msg:       'Retrying after error',
-                attempt,
-                maxAttempts,
-                category,
-                errorMessage,
-                delayMs,
-                elapsedMs: now() - startTime,
-            });
 
             // Wait before retrying
             // eslint-disable-next-line no-await-in-loop -- sequential: retry backoff delay between attempts

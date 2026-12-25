@@ -508,9 +508,10 @@ export class InboxManager {
             const startMs = Date.parse(after.at) + (after.messageId === undefined ? 1 : 0);
             const { messages, metadata: { coverage, fetched, matchedInFetched } } = await this.messageSearchService.searchMessages({
                 channelId,
-                startTime: new Date(Math.max(startMs, this.oldestCatchUpMs(nowMs))),
-                endTime:   new Date(through ? Date.parse(through.at) + 1 : nowMs),
-                limit:     this.config.maxCatchUpMessages,
+                startTime:         new Date(Math.max(startMs, this.oldestCatchUpMs(nowMs))),
+                endTime:           new Date(through ? Date.parse(through.at) + 1 : nowMs),
+                limit:             this.config.maxCatchUpMessages,
+                summarizeOverflow: false,
             });
             if(coverage !== 'complete') {
                 logger.warn({ channelId, coverage, fetched, matchedInFetched }, `Discord inbox ${purpose} reached message fetch limit`);

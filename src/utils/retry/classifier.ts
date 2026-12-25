@@ -20,10 +20,6 @@ export const defaultClassifier: ErrorClassifier = (error: unknown): ErrorClassif
     };
 };
 
-interface HttpStatusClassifierOptions {
-    permanentStatuses?: number[]
-}
-
 /**
  * Extract error message from HTTP error object
  */
@@ -69,10 +65,7 @@ function getRetryAfter(error: unknown): number | undefined {
  * Classify HTTP status error
  */
 
-export function classifyHttpStatus(
-    error: unknown,
-    permanentStatuses: number[]
-): ErrorClassification | undefined {
+export function classifyHttpStatus(error: unknown): ErrorClassification | undefined {
     if(!(typeof error === 'object' && error !== null && 'status' in error)) {
         return undefined;
     }
@@ -82,13 +75,6 @@ export function classifyHttpStatus(
         : (error.status as number);
 
     const message = getHttpErrorMessage(error, status);
-
-    // Check custom permanent statuses first — use Set for O(1) lookup with correct typing
-    const permanentStatusSet = new Set<number>(permanentStatuses);
-    // Stryker disable next-line llm: Set.has and number[].includes both use SameValueZero membership; the Set is not otherwise observed.
-    if(permanentStatusSet.has(status)) {
-        return { category: 'permanent', message };
-    }
 
     // Rate limited
     if(status === 429) {
@@ -152,14 +138,10 @@ export function classifyNetworkError(error: unknown, fallbackMessage = 'Unknown 
  * - Network error codes (ETIMEDOUT, ECONNRESET, etc. = transient)
  * - Falls back to defaultClassifier for non-HTTP errors
  */
-export const createHttpStatusClassifier = (
-    options: HttpStatusClassifierOptions = {}
-): ErrorClassifier => {
-    const { permanentStatuses = [] } = options;
-
+export const createHttpStatusClassifier = (): ErrorClassifier => {
     return (error: unknown): ErrorClassification => {
         // Both classifiers validate their inputs, including primitive and nullish values.
-        const result = classifyHttpStatus(error, permanentStatuses);
+        const result = classifyHttpStatus(error);
         if(result) {
             return result;
         }

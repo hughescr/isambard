@@ -4,7 +4,7 @@
  */
 import { describe, test, expect, mock, jest, beforeEach, afterEach } from 'bun:test';
 import { FakeClock } from '../../helpers/fake-clock';
-import { registerSignalHandlers } from '@/app/lifecycle';
+import { registerSignalHandlers, launchApp } from '@/app/lifecycle';
 
 /** A fake `process` cast to exactly the shape `registerSignalHandlers` depends on. */
 interface FakeProcess extends Pick<NodeJS.Process, 'on' | 'off'> {
@@ -222,5 +222,85 @@ describe('registerSignalHandlers', () => {
 
         expect(exit).toHaveBeenCalledWith(0);
         expect(clock.pending()).toBe(0);
+    });
+});
+
+describe('launchApp', () => {
+    const FATAL = 'Fatal: application failed to start';
+
+    /** An application, with the logger and the exit of its launch, that records each step in `order`. */
+    function makeLaunch() {
+        const order: string[] = [];
+        const step = (name: string) => mock(async () => {
+            order.push(name);
+        });
+        const app = { start: step('start'), stop: step('stop') };
+        const logger = { error: mock((entry: { error: string, stack?: string, msg: string }) => {
+            order.push(entry.msg);
+        }) };
+        const exit = mock((code: number) => {
+            order.push(`exit ${code}`);
+        });
+        return { order, app, logger, exit };
+    }
+
+    test('starts the application that it built, and leaves it running', async () => {
+        const { order, app, logger, exit } = makeLaunch();
+
+        await launchApp({ create: async () => app, logger, exit });
+
+        expect(order).toEqual(['start']);
+    });
+
+    test.each([
+        ['an Error', new Error('create failed'), 'create failed'],
+        ['a reason that is not an Error', 'create refused', 'create refused'],
+    ])('a build that fails with %s is logged and exits 1; there is nothing to stop', async (_name, failure, error) => {
+        const { order, logger, exit } = makeLaunch();
+
+        const create = mock().mockRejectedValue(failure);
+        await launchApp({ create, logger, exit });
+
+        expect(order).toEqual([FATAL, 'exit 1']);
+        expect(logger.error).toHaveBeenCalledWith({ error, stack: failure instanceof Error ? failure.stack : undefined, msg: FATAL });
+    });
+
+    test('a failed start is stopped, and only then logged with its own reason and ended with exit code 1', async () => {
+        const { order, app, logger, exit } = makeLaunch();
+        const failure = new Error('start failed');
+        const stopping = Promise.withResolvers<void>();
+        app.start.mockRejectedValueOnce(failure);
+        app.stop.mockImplementationOnce(() => stopping.promise);
+
+        const launching = launchApp({ create: async () => app, logger, exit });
+        for(let turn = 0; turn < 20; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- lets the launch run until it waits for the stop
+            await Promise.resolve();
+        }
+        expect(app.stop).toHaveBeenCalledTimes(1);
+        expect(order).toEqual([]);
+
+        stopping.resolve();
+        await launching;
+        expect(order).toEqual([FATAL, 'exit 1']);
+        expect(logger.error).toHaveBeenCalledWith({ error: 'start failed', stack: failure.stack, msg: FATAL });
+    });
+
+    test.each([
+        ['an Error', new Error('close failed'), 'close failed'],
+        ['a reason that is not an Error', 'close refused', 'close refused'],
+    ])('a stop after a failed start that fails with %s is logged on its own, before the failure of the start', async (_name, stopFailure, error) => {
+        const { app, logger, exit } = makeLaunch();
+        const failure = new Error('start failed');
+        app.start.mockRejectedValueOnce(failure);
+        app.stop.mockRejectedValueOnce(stopFailure);
+
+        await launchApp({ create: async () => app, logger, exit });
+
+        expect(logger.error.mock.calls).toEqual([
+            [{ error, msg: 'Stop after a failed start failed' }],
+            [{ error: 'start failed', stack: failure.stack, msg: FATAL }],
+        ]);
+        expect(exit.mock.calls).toEqual([[1]]);
     });
 });

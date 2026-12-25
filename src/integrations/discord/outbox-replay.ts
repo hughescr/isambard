@@ -1,25 +1,23 @@
-import { logger } from '@hughescr/logger';
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { GuildTextBasedChannel, Message, MessageCreateOptions, TextChannel } from 'discord.js';
 import type { NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
 import { ChannelNotFoundByIdError } from '@/errors';
 import { currentCardDraftUid } from '@/integrations/discord/approvals/email-approval-card';
-import type { DeliveredCard, EmailApprovalCardPresenter, QueuedCardInspection } from '@/integrations/discord/approvals/email-approval-cards';
+import type { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { DISCORD_MAX_LENGTH, splitMessage } from '@/integrations/discord/messages';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
-import { OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxDeliverFn, type OutboxItem } from '@/services';
+import { OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, type OutboxDeliverFn, type OutboxItem } from '@/services';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '@/utils';
 
 export interface OutboxReplayDeps {
     fetchChannel(channelId: ChannelId): Promise<TextChannel | null>
     /**
-     * Settles rows that carry an `email_approval_card` completion: before sending, whether the
-     * card already exists or its draft has moved on; after delivery, the link and repaint the
-     * card still owes, and the card it replaces; on a discard, only the card it would have
-     * replaced. Without it a completion is ignored and the row replays as plain content.
+     * Says, for a row that carries an `email_approval_card` completion, whether the draft of the
+     * card is gone or replaced. Without it a completion is ignored and the row replays as plain
+     * content.
      */
-    emailApprovalCards?: Pick<EmailApprovalCardPresenter, 'inspectQueuedCard' | 'reconcileQueuedCard' | 'retirePreviousCard'>
+    emailApprovalCards?: Pick<EmailApprovalCardPresenter, 'isObsolete'>
 }
 
 // Re-exported so existing consumers (the Discord outbox tests) keep importing it from here.
@@ -98,20 +96,24 @@ export function describeDroppedReply(item: OutboxItem, replyToMessageId: string 
     };
 }
 
-function isUnknownMessageError(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === RESTJSONErrorCodes.UnknownMessage;
+function hasDiscordCode(error: unknown, code: RESTJSONErrorCodes): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
-/** Where delivery resumes, and the card message when history already holds an email approval card. */
-interface ResumePoint {
-    part:       number
-    delivered?: DeliveredCard
+function isUnknownMessageError(error: unknown): boolean {
+    return hasDiscordCode(error, RESTJSONErrorCodes.UnknownMessage);
+}
+
+/** Whether Discord says that the channel does not exist: it was deleted, and no later try can reach it. */
+export function isUnknownChannelError(error: unknown): boolean {
+    return hasDiscordCode(error, RESTJSONErrorCodes.UnknownChannel);
 }
 
 /**
  * The bot's own messages among the newest 100 in `channel`. Only these can prove a delivery: any
  * other author could have posted a copy of a code. Rejects when the history cannot be read, or
- * when the client has no user id and so cannot say which messages are its own.
+ * when the client has no user id and so cannot say which messages are its own. A post that newer
+ * messages have pushed out of the 100 counts as not delivered, so a replay can post it again.
  */
 export async function fetchOwnMessages(channel: GuildTextBasedChannel): Promise<Message[]> {
     const history = await channel.messages.fetch({ limit: 100 });
@@ -128,34 +130,23 @@ export function findByDeliveryCode(own: readonly Message[], token: string): Mess
 }
 
 /**
- * The card in `own` that proves `completion` delivered. A message carrying the item's final
- * part code is preferred (it may have lost its controls since); otherwise a message whose live
- * controls act on the draft, even though it carries no code.
- */
-function findDeliveredCard(channel: TextChannel, item: OutboxItem, parts: number, completion: OutboxCompletion, own: readonly Message[]): DeliveredCard | undefined {
-    const finalToken = deliveryTokenFor(item, parts - 1);
-    const tagged = findByDeliveryCode(own, finalToken);
-    const card = tagged ?? own.find(message => currentCardDraftUid(message) === completion.draftUid);
-    return card === undefined ? undefined : { channelId: channel.id, messageId: card.id };
-}
-
-/**
  * Returns the first part that still needs sending. Parts [0, deliveredParts) are confirmed. After
  * an unknown outcome, history is searched too: parts are sent strictly in order, so a later
  * part's code proves every earlier part was delivered, and no part whose code is present is resent.
- * For an email approval card (`completion`), the final part's code or live controls on the draft
- * also prove the whole item delivered, and say which message is the card.
+ * For the approval card of draft `draftUid`, a message whose live controls act on that draft also
+ * proves the whole item delivered, even though it carries no code.
  */
-async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, parts: number, completion?: OutboxCompletion): Promise<ResumePoint> {
+async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, parts: number, draftUid?: number): Promise<number> {
     const start = item.progress.deliveredParts ?? 0;
     if(item.progress.outcome !== 'unknown') {
-        return { part: start };
+        return start;
     }
     let own: Message[];
     try {
         own = await fetchOwnMessages(channel);
-    } catch{
-        throw new OutboxVerificationPendingError();
+    } catch (error: unknown) {
+        // A deleted channel can never be verified; the outcome stays unknown for the discard notice.
+        throw isUnknownChannelError(error) ? error : new OutboxVerificationPendingError();
     }
     const codes = new Set(own.map(message => decodeDeliveryCode(message.content)));
     let resume = start;
@@ -164,8 +155,7 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
             resume = part + 1;
         }
     }
-    const delivered = completion === undefined ? undefined : findDeliveredCard(channel, item, parts, completion, own);
-    if(delivered !== undefined) {
+    if(draftUid !== undefined && own.some(message => currentCardDraftUid(message) === draftUid)) {
         resume = parts;
     }
     // Record the history-confirmed prefix before any send and settle the unknown outcome, in
@@ -177,7 +167,7 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
     item.progress.deliveredParts = resume;
     // eslint-disable-next-line eslint-core/require-atomic-updates -- as above: one delivery owns this item until it settles
     item.progress.outcome = 'retryable';
-    return { part: resume, delivered };
+    return resume;
 }
 
 /**
@@ -255,70 +245,30 @@ async function sendTextPart(channel: TextChannel, item: OutboxItem, part: number
     }
 }
 
-/** A queued email approval card's completion and the presenter that settles it. */
-interface CardSettlement {
-    completion: OutboxCompletion
-    cards:      NonNullable<OutboxReplayDeps['emailApprovalCards']>
-}
-
 /**
- * What the presenter says about a queued card before it is sent. Advisory: a failed read is
- * logged and counts as no information, so delivery falls back to the history checks.
+ * Where delivery resumes. History that proves an approval card posted means nothing is left to
+ * send; a card that is not proved posted and whose draft is gone or replaced is discarded, since
+ * posting it would offer a stale draft.
  */
-async function inspectCard({ completion, cards }: CardSettlement): Promise<QueuedCardInspection> {
-    try {
-        return await cards.inspectQueuedCard(completion);
-    } catch (err: unknown) {
-        logger.warn({ err, draftUid: completion.draftUid, msg: 'Could not inspect the queued approval card; delivering it without that check' });
-        return { obsolete: false };
-    }
-}
-
-/**
- * Lets the presenter finish what the delivered card owes. The card is already posted, so a
- * failure here is logged and swallowed: failing the item would resend a card that exists.
- */
-async function reconcileCard({ completion, cards }: CardSettlement, delivered: DeliveredCard): Promise<void> {
-    try {
-        await cards.reconcileQueuedCard(completion, delivered);
-    } catch (err: unknown) {
-        logger.warn({ err, draftUid: completion.draftUid, ...delivered, msg: 'Could not reconcile the delivered approval card' });
-    }
-}
-
-/**
- * Where delivery resumes. A card the presenter or history proves posted means nothing is left
- * to send; a card whose draft moved on and was never posted is discarded rather than posted stale.
- * A stored card the presenter could not attribute (no bot identity) leaves delivery unverified, as
- * an unattributable history read does: nothing is sent and the item is retried later.
- */
-async function resolveStart(channel: TextChannel, item: OutboxItem, parts: number, settlement: CardSettlement | undefined): Promise<ResumePoint> {
-    if(settlement === undefined) {
+async function resolveStart(channel: TextChannel, item: OutboxItem, parts: number, cards: OutboxReplayDeps['emailApprovalCards']): Promise<number> {
+    if(item.completion === undefined || cards === undefined) {
         return firstUndeliveredPart(channel, item, parts);
     }
-    const inspection = await inspectCard(settlement);
-    if(inspection.inconclusive === true) {
-        throw new OutboxVerificationPendingError();
-    }
-    if(inspection.delivered !== undefined) {
-        // The stored link proves the card was posted, so every part of the item is delivered.
-        item.progress.deliveredParts = parts;
-        return { part: parts, delivered: inspection.delivered };
-    }
-    const point = await firstUndeliveredPart(channel, item, parts, settlement.completion);
-    if(inspection.obsolete && point.part < parts) {
-        // The draft moved on while the card waited and no card was ever posted (a card found in
-        // history resumes at `parts`): posting one now would offer a stale draft. The card it was
-        // to replace offers an even older one, and no later row knows which draft that was.
-        await settlement.cards.retirePreviousCard(settlement.completion);
+    const { draftUid } = item.completion;
+    const resume = await firstUndeliveredPart(channel, item, parts, draftUid);
+    if(resume < parts && await cards.isObsolete(draftUid)) {
         throw new OutboxDiscardRequestedError('card_target_gone');
     }
-    return point;
+    return resume;
 }
 
-/** Creates the Discord delivery function used by the persistent outbox drainer. */
+/**
+ * Creates the Discord delivery function used by the persistent outbox drainer. An item whose channel
+ * was deleted is discarded at once, because every later try would fail too. discord.js answers a
+ * channel lookup from its cache, so the deletion may show only at the history read or the send.
+ */
 export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliverFn {
-    return async (item, beforeSend) => {
+    const deliver: OutboxDeliverFn = async (item, beforeSend) => {
         const channel = await deps.fetchChannel(item.destination);
         if(channel === null) {
             throw new ChannelNotFoundByIdError(item.destination);
@@ -326,21 +276,17 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
         const chunks = messageChunksFor(item);
         const hasRichPayload = (item.payload.embeds ?? []).length > 0 || (item.payload.components ?? []).length > 0;
         const parts = chunks.length + Number(hasRichPayload);
-        const settlement: CardSettlement | undefined = parts === 0 || item.completion === undefined || deps.emailApprovalCards === undefined
-            ? undefined
-            : { completion: item.completion, cards: deps.emailApprovalCards };
 
-        const { part: resume, delivered } = await resolveStart(channel, item, parts, settlement);
+        const resume = await resolveStart(channel, item, parts, deps.emailApprovalCards);
         if(resume < parts) {
             // Once for the whole item: parts go out in order, so a later replay resumes after the
             // last one it finds in history (the newest 100 messages).
             await awaitBeforeSend(channel, item, resume, beforeSend);
         }
 
-        let finalMessage: Message | undefined;
         for(let part = resume; part < chunks.length; part++) {
             // eslint-disable-next-line no-await-in-loop -- chunks must be sent sequentially to preserve message order
-            finalMessage = await sendTextPart(channel, item, part, chunks[part]!);
+            await sendTextPart(channel, item, part, chunks[part]!);
             // The drainer persists this on any later failure, so a replay never resends this part.
             // After a crash or a failed delete it is lost, and a replay skips the part only if it, or
             // a later part, is still among the channel's newest 100 messages.
@@ -349,7 +295,7 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
         }
         if(hasRichPayload && resume <= chunks.length) {
             const nonce = deliveryTokenFor(item, chunks.length);
-            finalMessage = await sendWithOutcomeVerification(channel, {
+            await sendWithOutcomeVerification(channel, {
                 embeds:       item.payload.embeds,
                 components:   item.payload.components,
                 // An invisible content field tags component-only payloads for replay verification.
@@ -358,13 +304,19 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
                 enforceNonce: true,
             });
         }
-
-        if(settlement !== undefined) {
-            // A message sent just now is the item's last part (the loop above ends on it); otherwise the card was already posted.
-            const posted = finalMessage === undefined ? delivered : { channelId: channel.id, messageId: finalMessage.id };
-            if(posted !== undefined) {
-                await reconcileCard(settlement, posted);
+    };
+    return async (item, beforeSend) => {
+        try {
+            await deliver(item, beforeSend);
+        } catch (error: unknown) {
+            // Always the item's own channel: nothing else here asks Discord about a channel.
+            if(isUnknownChannelError(error)) {
+                // The discard notice quotes this.
+                // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
+                item.progress.lastError = 'its channel no longer exists';
+                throw new OutboxDiscardRequestedError('classified_abandon');
             }
+            throw error;
         }
     };
 }

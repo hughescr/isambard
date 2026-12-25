@@ -380,26 +380,6 @@ describe('memoryToolItemSchema - content field bounds', () => {
     });
 });
 
-describe('memoryToolItemSchema - contentPreview field bounds', () => {
-    const baseItem = {
-        path:        '/test/file.md',
-        content:     'Test content',
-        contentType: 'text/plain',
-        createdAt:   '2024-01-01T00:00:00.000Z',
-        updatedAt:   '2024-01-01T00:00:00.000Z',
-    };
-
-    test('accepts contentPreview at the 100-char maximum', () => {
-        const result = memoryToolItemSchema.safeParse({ ...baseItem, contentPreview: 'a'.repeat(100) });
-        expect(result.success).toBe(true);
-    });
-
-    test('rejects contentPreview one char over the 100-char maximum', () => {
-        const result = memoryToolItemSchema.safeParse({ ...baseItem, contentPreview: 'a'.repeat(101) });
-        expect(result.success).toBe(false);
-    });
-});
-
 describe('memoryToolItemSchema - tags field', () => {
     const baseItem = {
         path:        '/test/file.md',

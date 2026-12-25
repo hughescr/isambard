@@ -1,21 +1,8 @@
 import { describe, expect, mock, test } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { z } from 'zod';
 import type { BrowserAdapter, BrowserHostPolicy } from '../../../src/agent/browser/types';
 import { createBrowserMCPServer, truncateToBytes } from '../../../src/agent/browser-mcp-server';
-import { callSdkTool } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, callTool, getTool, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, z.ZodType> }
-    annotations: Record<string, string | boolean>
-}
-interface RegisteredToolInstance {
-    _registeredTools: Record<string, RegisteredTool>
-    server:           { _serverInfo: { name: string, version: string } }
-}
 
 // ---------------------------------------------------------------------------
 // Fake BrowserAdapter
@@ -42,7 +29,7 @@ function makeFakeAdapter(overrides: Partial<BrowserAdapter> = {}): BrowserAdapte
         scrollTo:        mock(async (): Promise<void> => {}),
         // screenshot returns Buffer (FIX 13 — adapter no longer returns base64 string)
         screenshot:      mock(async (): Promise<Buffer> => Buffer.from('base64screenshot')),
-        resize:          mock((): void => {}),
+        resize:          mock(async (): Promise<void> => {}),
         close:           mock((): void => {}),
         ...overrides,
     };
@@ -55,26 +42,13 @@ const policy2mb = { maxScreenshotBytes: 2_000_000, maxTextBytes: 100_000 };
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function callTool(
-    server: ReturnType<typeof createBrowserMCPServer>,
-    name: string,
-    args: Record<string, unknown> = {}
-) {
-    const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-    const tool = registeredTools[name];
-    if(tool === undefined) {
-        throw new Error(`Tool '${name}' not found`);
-    }
-    return tool.handler(args);
-}
-
 describe('browser MCP discovery contract', () => {
     test('publishes actionable descriptions and accurate operation hints for every tool', () => {
         const server = createBrowserMCPServer({ adapter: makeFakeAdapter(), policy: noPolicy, ...policy2mb });
-        const instance = server.instance as unknown as RegisteredToolInstance;
+
         expect(server.name).toBe('browser');
-        expect(instance.server._serverInfo).toMatchObject({ name: 'browser', version: '1.0.0' });
-        const registered = instance._registeredTools;
+        expect(serverVersion(server)).toBe('1.0.0');
+        const registered = registeredTools(server);
         const expectations: Record<string, [string, boolean, boolean]> = {
             navigate:        ['Navigate', false, false],
             reload:          ['Reload', false, false],
@@ -107,12 +81,12 @@ describe('browser MCP discovery contract', () => {
         }
         expect(registered.navigate.description).toBe('Navigate the browser to a URL. Checks only the URL you give against the security policy, not redirects or name resolution.');
         expect(registered.getState.description).toContain('isClosed');
-        expect(registered.closeBrowser.description).toContain('cookies');
+        expect(registered.closeBrowser.description).toContain('Cookies and login state may be lost.');
     });
 
     test('exposes defaults, enums, and range limits that protect adapter calls', () => {
         const server = createBrowserMCPServer({ adapter: makeFakeAdapter(), policy: noPolicy, ...policy2mb });
-        const tools = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+        const tools = registeredTools(server);
         expect(tools.getLinks.inputSchema.shape.containerSelector.parse(undefined)).toBe('body');
         expect(tools.click.inputSchema.shape.button.safeParse('back').success).toBe(false);
         for(const button of ['left', 'right', 'middle']) {
@@ -640,19 +614,19 @@ describe('browserMcpServer — evaluate tool description', () => {
     test('evaluate description contains IIFE warning', () => {
         const adapter = makeFakeAdapter();
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
-        const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-        const evaluateTool = registeredTools.evaluate;
-        expect(evaluateTool).toBeDefined();
-        expect(evaluateTool!.description).toContain('IIFE');
+
+        const evaluateTool = getTool(server, 'evaluate');
+
+        expect(evaluateTool.description).toContain('IIFE');
     });
 
     test('evaluate description contains "Prefer the structured tools" hint', () => {
         const adapter = makeFakeAdapter();
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
-        const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-        const evaluateTool = registeredTools.evaluate;
-        expect(evaluateTool).toBeDefined();
-        expect(evaluateTool!.description).toContain('Prefer the structured tools');
+
+        const evaluateTool = getTool(server, 'evaluate');
+
+        expect(evaluateTool.description).toContain('Prefer the structured tools');
     });
 });
 
@@ -695,13 +669,14 @@ describe('browserMcpServer — resize', () => {
         expect(JSON.parse(textContent(result.content[0]))).toEqual({ width: 1920, height: 1080 });
     });
 
-    test('resize returns error when adapter throws', async () => {
+    test('resize returns an error when the adapter rejects', async () => {
         const adapter = makeFakeAdapter({
-            resize: mock((): never => { throw new Error('resize failed'); }),
+            resize: mock(async () => { throw new Error('resize failed'); }),
         });
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
         const result = await callTool(server, 'resize', { width: 1920, height: 1080 });
         expect(result.isError).toBe(true);
+        expect(textContent(result.content[0])).toContain('resize failed');
     });
 });
 

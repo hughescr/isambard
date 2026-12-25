@@ -32,7 +32,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { clearDeadlineWhenBodySettles, deadlineFactory, retryAsync, type Deadline, type ErrorClassification } from '@/utils';
+import { clearDeadlineWhenBodySettles, deadlineFactory, discardBody, retryAsync, type Deadline, type ErrorClassification } from '@/utils';
 
 export interface ZoteroRequestDeps {
     apiKey:            string
@@ -254,16 +254,16 @@ export class ZoteroRequester {
     async #send(url: string, init: RequestInit, meta: SendMeta): Promise<Response> {
         return retryAsync(() => this.#attempt(url, init, meta), {
             classifier: error => this.#classify(error, meta.idempotent),
-            deps:       { sleep: this.#sleep, now: this.#now },
+            deps:       { sleep: this.#sleep },
         });
     }
 
     #classify(error: unknown, idempotent: boolean): ErrorClassification {
-        // retryAsync only logs the message, and the no-op default logger drops it.
-        // Stryker disable next-line LlmMethod: retryAsync reads the message only to log it and no logger is injected here, so any string, including '', behaves the same. The one difference is when String(error) itself throws, which needs a thrown object with a throwing Symbol.toPrimitive (for example from an injected timeoutSignal); no error this code or fetch produces is one.
+        // The shared classification type requires a message; retryAsync does not read it.
+        // Stryker disable next-line LlmMethod: retryAsync never reads message, so its string value is unobservable. Errors produced by this code and fetch can all be converted to strings.
         const message = String(error);
         if(error instanceof ZoteroRateLimitError) {
-            // Stryker disable next-line LlmString: retryAsync retries 'transient' and 'rate_limited' identically (only 'permanent' stops it) and the category is otherwise only logged, which the no-op default logger drops, so replacing 'rate_limited' with 'transient' changes nothing. The reversed ternary is not covered.
+            // Stryker disable next-line LlmString: retryAsync treats 'transient' and 'rate_limited' identically; only 'permanent' stops retries.
             return { category: error.overBudget ? 'permanent' : 'rate_limited', message };
         }
         if(error instanceof ZoteroServerError && idempotent) {
@@ -314,7 +314,12 @@ export class ZoteroRequester {
                 const retryAfterSeconds = intHeader(response.headers, 'Retry-After');
                 const waitMs = retryAfterSeconds === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : retryAfterSeconds * 1000;
                 this.#extend(waitMs);
-                await response.body?.cancel();
+                if(meta.mapClientErrors) {
+                    await response.body?.cancel();
+                } else {
+                    // Storage: the status alone decides, so a connection that drops here must not stop the retry.
+                    discardBody(response);
+                }
                 throw new ZoteroRateLimitError(
                     `Zotero rate-limited ${meta.label} (HTTP ${response.status}); retry after ~${Math.ceil(waitMs / 1000)}s`,
                     { retryAfterMs: waitMs, overBudget: waitMs > this.#maxWaitMs }

@@ -15,6 +15,15 @@ Before any PR or commit:
 - [ ] Zero lint findings (`bun run lint`; `bun run lint:overview` groups the output for triage)
 - [ ] Mutation score = 100% (`bun mutate`, not `bun run mutate` or `npx stryker`). It is incremental: only mutants that your change affects run again. It writes `reports/stryker-incremental.json`, which is sandbox-protected, so use `dangerouslyDisableSandbox: true`. Never add a `// Stryker disable all` region to get past the gate. See [mutation-testing.md](../docs/mutation-testing.md).
 
+## Where Things Go
+- **A new test case** goes into the test file of the source file that it tests, under a name that says what the code does. Do not add a second test file for the same source file, and do not name a test after the mutant that it kills.
+- **A fake** that two test files need lives in `tests/helpers/`.
+- **Behaviour, and the reason for it**, is explained once: in a comment in the file that owns it. Do not repeat it in `docs/`, in a caller or in a test.
+- **`docs/architecture.md`** changes only when a module, an import direction, a store or a contract between modules changes.
+- **A comment** gives the reason or names the GitHub issue. It never uses a label of a plan ("P7", "WP4a").
+
+ast-grep checks the names of tests and the plan labels in `src/` and `tests/`. The `ignores` lists in those rules are files that still break them: remove a line when you clean a file, and never add one.
+
 ## Tests
 Stryker runs each test up to hundreds of times, so every test should take under 1 ms. Lint catches most slow patterns and says what to use instead. It does not catch these:
 - Assertions on elapsed `Date.now()` time, and delays in mock implementations other than `setTimeout`. Use `jest.useFakeTimers()` with `jest.advanceTimersByTime()`, and let mocks resolve immediately.

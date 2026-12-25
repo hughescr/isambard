@@ -14,7 +14,7 @@ import { fakeQueryFn, type FakeQuery } from '../../helpers/fake-query';
 import { FakeResumeStore } from '../../helpers/fake-resume-store';
 import * as frames from '../../helpers/sdk-frames';
 import { mockGenerateTextWithSystemPrompt, mockLogger, originalGenerateTextWithSystemPrompt } from '../../setup';
-import { DEFAULT_STEP_PERCENT, createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
+import { createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type LedgerEvent, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import type { JournalEntry } from '@/agent/session/types';
 import { createChannelId, createUserId, type UserId } from '@/agent/types';
@@ -112,32 +112,14 @@ async function bootContextOf(instance: FakeQuery, source: 'startup' | 'resume' |
     return (result as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext;
 }
 
-const FAKE_MCP_SERVERS: MCPServers = {
-    memoryMcpServer:    { name: 'memory' } as unknown as MCPServers['memoryMcpServer'],
-    discordMcpServer:   { name: 'discord' } as unknown as MCPServers['discordMcpServer'],
-    inboxMcpServer:     { name: 'inbox' } as unknown as MCPServers['inboxMcpServer'],
-    wikipediaMcpServer: { name: 'wikipedia' } as unknown as MCPServers['wikipediaMcpServer'],
-    mediaMcpServer:     { name: 'media' } as unknown as MCPServers['mediaMcpServer'],
-};
+/** One server under each of `names`; each value is told apart by its name. */
+function fakeServers(...names: (keyof MCPServers)[]): MCPServers {
+    return Object.fromEntries(names.map(name => [name, { name }])); // boundary cast: nothing calls these servers
+}
+const FAKE_MCP_SERVERS = fakeServers('memory', 'discord', 'inbox', 'wikipedia', 'media');
 
-type FakeMcpServerConfig = MCPServers['memoryMcpServer'];
-
-/** All thirteen server slots populated, each with a distinguishable value, for asserting the exact key mapping onto `SessionMcpServers`. */
-const FULL_MCP_SERVERS: Required<MCPServers> = {
-    memoryMcpServer:        { name: 'memory' } as unknown as FakeMcpServerConfig,
-    discordMcpServer:       { name: 'discord' } as unknown as FakeMcpServerConfig,
-    inboxMcpServer:         { name: 'inbox' } as unknown as FakeMcpServerConfig,
-    bskyMcpServer:          { name: 'bsky' } as unknown as FakeMcpServerConfig,
-    caldavMcpServer:        { name: 'caldav' } as unknown as FakeMcpServerConfig,
-    wikipediaMcpServer:     { name: 'wikipedia' } as unknown as FakeMcpServerConfig,
-    contactsMcpServer:      { name: 'contacts' } as unknown as FakeMcpServerConfig,
-    personContextMcpServer: { name: 'user-context' } as unknown as FakeMcpServerConfig,
-    mediaMcpServer:         { name: 'media' } as unknown as FakeMcpServerConfig,
-    browserMcpServer:       { name: 'browser' } as unknown as FakeMcpServerConfig,
-    emailMcpServer:         { name: 'email' } as unknown as FakeMcpServerConfig,
-    healthMcpServer:        { name: 'health' } as unknown as FakeMcpServerConfig,
-    zoteroMcpServer:        { name: 'zotero' } as unknown as FakeMcpServerConfig,
-};
+/** All thirteen servers. */
+const FULL_MCP_SERVERS = fakeServers('memory', 'discord', 'inbox', 'bsky', 'caldav', 'wikipedia', 'contacts', 'user-context', 'media', 'browser', 'email', 'health', 'zotero');
 
 const DEFAULT_CONFIG: SessionConfig = sessionConfigSchema.parse({});
 
@@ -267,24 +249,6 @@ describe('createConversationConductor', () => {
         expect(inNotificationTurn()).toBe(false);
         h.instances[0].emit(frames.resultSuccess());
         await discordResult;
-    });
-
-    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 123_456_789, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
-        await flush();
-        h.instances[0].emit(frames.resultSuccess());
-        await turn;
-
-        expect(ledgerStore.get().process.rssBytes).toBe(123_456_789);
     });
 
     it('builds the system prompt once at construction, and not again per open', async () => {
@@ -605,8 +569,11 @@ describe('createConversationConductor', () => {
         expect(contextPolicy.shouldInjectUserMemory('user-1', 'block text')).toBe(false);
 
         const options = h.instances[0].receivedParams?.options;
-        const preCompact = options?.hooks?.PreCompact?.[0]?.hooks[0];
-        const postCompact = options?.hooks?.PostCompact?.[0]?.hooks[0];
+        const hooks = options?.hooks;
+        expect(hooks).not.toHaveProperty('TaskCreated');
+        expect(hooks).not.toHaveProperty('TaskCompleted');
+        const preCompact = hooks?.PreCompact?.[0]?.hooks[0];
+        const postCompact = hooks?.PostCompact?.[0]?.hooks[0];
         expect(preCompact).toBeDefined();
         expect(postCompact).toBeDefined();
 
@@ -764,7 +731,7 @@ describe('createConversationConductor', () => {
         const eventsStarted = Promise.withResolvers<void>();
         const eventsGate = Promise.withResolvers<unknown>();
         const events = [
-            { path: 'state/foo.md', content: 'Foo happened', contentPreview: 'Foo happened', updatedAt: new Date(9000) },
+            { path: 'state/foo.md', content: 'Foo happened', updatedAt: new Date(9000) },
         ];
 
         const { conductor, contextPolicy } = await createConversationConductor(h.params);
@@ -791,6 +758,8 @@ describe('createConversationConductor', () => {
             // has finished loading. Advancing it sooner could omit events from a concurrent retry.
             expect(contextPolicy.eventsSinceMs()).toBe(5000);
         } finally {
+            // #270: the rest of the bundle takes a while, and an event written meanwhile is not in it.
+            h.clock.advance(3000);
             eventsGate.resolve(events);
             compactResult = await compactResultPromise;
         }
@@ -798,9 +767,79 @@ describe('createConversationConductor', () => {
 
         expect(h.contextBuilder.loadRecentEventsSince).toHaveBeenCalledWith(10_000 - 5000, expect.any(Number), new Date(10_000));
         expect(compactContext).toContain('Foo happened');
-        // The mark has advanced to the clock's current time (10_000), not the pre-build 5_000 —
+        // The mark has advanced to the time of the read (10_000), not the end of the build (13_000) —
         // a later compaction's window starts from here rather than replaying this same event.
         expect(contextPolicy.eventsSinceMs()).toBe(10_000);
+    });
+
+    describe('state memories around a compaction in the middle of a turn (#270)', () => {
+        /** Opens a session whose state memory `/state/plan` is at `version`, which the test moves as perch would. */
+        async function openWithState() {
+            const h = build();
+            jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+            const world = { version: 'v0' };
+            const loadStateTopSet = h.contextBuilder.loadStateTopSet as ReturnType<typeof jest.fn>;
+            const loadHotState = h.contextBuilder.loadHotState as ReturnType<typeof jest.fn>;
+            loadStateTopSet.mockImplementation(() => Promise.resolve([{ path: '/state/plan', contentFingerprint: world.version }]));
+            loadHotState.mockImplementation(() => Promise.resolve(`plan ${world.version}`));
+            const { conductor, contextPolicy } = await createConversationConductor(h.params);
+            const openPromise = conductor.open();
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await openPromise;
+            const postCompact = async () => {
+                await h.instances[0].receivedParams?.options.hooks?.PostCompact?.[0]?.hooks[0]({ compact_summary: 'summary' } as never, undefined, undefined as never);
+            };
+            return { h, world, loadStateTopSet, loadHotState, contextPolicy, postCompact };
+        }
+
+        it.each(['before', 'after'])('a change written after the bundle showed the state is reported to the next turn (bundle built %s PostCompact)', async (bundleRuns) => {
+            const { h, world, contextPolicy, postCompact } = await openWithState();
+            const turnRead = await contextPolicy.stateTopSetDelta();
+            world.version = 'v1';
+
+            if(bundleRuns === 'after') {
+                await postCompact();
+            }
+            const bundle = await bootContextOf(h.instances[0], 'compact');
+            world.version = 'v2';
+            if(bundleRuns === 'before') {
+                await postCompact();
+            }
+            contextPolicy.markStateTopSetSeen(turnRead);
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(bundle).toContain('plan v1');
+            expect(delta).toEqual({ added: [], removed: [], changed: ['/state/plan'] });
+        });
+
+        it('a change written while the bundle is rendered is reported, since the fingerprints are read before the text', async () => {
+            const { h, world, loadHotState, contextPolicy, postCompact } = await openWithState();
+            loadHotState.mockImplementation(() => {
+                world.version = 'v1';
+                return Promise.resolve('plan v0');
+            });
+
+            await bootContextOf(h.instances[0], 'compact');
+            await postCompact();
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(delta.changed).toEqual(['/state/plan']);
+        });
+
+        it('a failed state read injects no bundle and moves no mark', async () => {
+            const { h, world, loadStateTopSet, contextPolicy, postCompact } = await openWithState();
+            contextPolicy.markEventsSeenAt(-5000);
+            loadStateTopSet.mockImplementationOnce(() => Promise.reject(new Error('database is locked')));
+
+            expect(await bootContextOf(h.instances[0], 'compact')).toBeUndefined();
+            await postCompact();
+            world.version = 'v1';
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(contextPolicy.eventsSinceMs()).toBe(-5000);
+            expect(delta.changed).toEqual([]);
+        });
     });
 
     it('R1: mutation guard — a restart_resume boot bundle never queries events, even when the context policy already carries an events mark (only \'compact\' reads the mark)', async () => {
@@ -977,75 +1016,6 @@ describe('createConversationConductor', () => {
         expect(contextPolicy.healthNote()).toBeUndefined();
     });
 
-    it('returns a compactionTelemetry subscribed to the ledgerStore, recording a compaction_started/compaction_completed pair as one completed record', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { ledgerStore, compactionTelemetry } = await createConversationConductor(h.params);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(5) });
-        ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(10) });
-
-        expect(compactionTelemetry.getRecords()).toEqual([
-            { startedAt: new Date(5), thresholdAtStart: DEFAULT_CONFIG.compactThresholdPercent, finishedAt: new Date(10) },
-        ]);
-    });
-
-    it('compactionTelemetry reads the conductor\'s live threshold at each compaction_started, not a value cached at construction', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore, compactionTelemetry } = await createConversationConductor(h.params);
-        conductor.setCompactionThresholdPercent(77);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(0) });
-
-        expect(compactionTelemetry.getRecords()).toHaveLength(1);
-        expect(compactionTelemetry.getRecords()[0].thresholdAtStart).toBe(77);
-    });
-
-    // Q11: createConversationConductor wires createCompactionThresholdTuner to the ledgerStore
-    // (and Q4's compactionTelemetry), so observed compaction intervals move the guard's live
-    // threshold once a band is configured -- and the wrapped conductor object (the `submit`
-    // spread wrapper) still exposes the change through its own getCompactionThresholdPercent.
-    it('constructs a compaction threshold tuner that adjusts the wrapped conductor\'s threshold once a band is configured', async () => {
-        const h = build({
-            config: {
-                ...DEFAULT_CONFIG,
-                compactThresholdMinPercent: 10,
-                compactThresholdMaxPercent: 90,
-                compactTargetIntervalMs:    100,
-            },
-        });
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-
-        // Three compaction cycles 1000ms apart -- far longer than the 100ms target -- give the
-        // tuner two observed intervals, enough to take one bounded step down.
-        for(let i = 0; i < 3; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 500) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent - DEFAULT_STEP_PERCENT);
-    });
-
-    it('with all three tuner band fields unset, the guard threshold never leaves compactThresholdPercent across many observed compactions', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-
-        for(let i = 0; i < 5; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 1) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-    });
-
     it('wires all thirteen MCP server instances into the session\'s SDK options, correctly keyed', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FULL_MCP_SERVERS);
@@ -1056,24 +1026,10 @@ describe('createConversationConductor', () => {
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual({
-            memory:         FULL_MCP_SERVERS.memoryMcpServer,
-            discord:        FULL_MCP_SERVERS.discordMcpServer,
-            inbox:          FULL_MCP_SERVERS.inboxMcpServer,
-            bsky:           FULL_MCP_SERVERS.bskyMcpServer,
-            caldav:         FULL_MCP_SERVERS.caldavMcpServer,
-            wikipedia:      FULL_MCP_SERVERS.wikipediaMcpServer,
-            contacts:       FULL_MCP_SERVERS.contactsMcpServer,
-            'user-context': FULL_MCP_SERVERS.personContextMcpServer,
-            media:          FULL_MCP_SERVERS.mediaMcpServer,
-            browser:        FULL_MCP_SERVERS.browserMcpServer,
-            email:          FULL_MCP_SERVERS.emailMcpServer,
-            health:         FULL_MCP_SERVERS.healthMcpServer,
-            zotero:         FULL_MCP_SERVERS.zoteroMcpServer,
-        });
+        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual(FULL_MCP_SERVERS);
     });
 
-    it('carries the ledger\'s live task descriptions as activeTasks in the boot bundle', async () => {
+    it('lists the running tasks in the boot bundle, by id where one has no description', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
@@ -1081,14 +1037,16 @@ describe('createConversationConductor', () => {
         ledgerStore.dispatch({
             type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-1', description: 'Refactor the widget' }), at: new Date(0),
         });
-        expect(ledgerStore.get().tasks.map(task => task.description)).toContain('Refactor the widget');
+        ledgerStore.dispatch({
+            type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-unnamed', description: '' }), at: new Date(0),
+        });
 
         const openPromise = conductor.open();
         await flush();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        expect(handshakeOf(h.instances[0])).toContain('## Background tasks\nRefactor the widget');
+        expect(handshakeOf(h.instances[0])).toContain('## Background tasks\nRefactor the widget\ntask-unnamed');
     });
 
     describe('recentUsers in a fresh bundle (reached through a crash reopen whose resume fails)', () => {
@@ -1187,7 +1145,7 @@ describe('createConversationConductor', () => {
         });
     });
 
-    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug — the session has no per-open interrupt flag threaded into isInterrupting', async () => {
+    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         mockLogger.error.mockClear();
@@ -1422,31 +1380,14 @@ describe('createPerchConductor', () => {
 
         expect(createInstancesSpy).toHaveBeenCalledWith(h.params.mcpShared, { role: 'perch', emailServerFactory });
         const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
-        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
+        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.email);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__email__*');
     });
 
-    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
+    it('gives the perch session the servers that were built for it, and permits their tools', async () => {
         const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 987_654_321, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
-        await flush();
-        h.instances[0].emit(frames.resultSuccess());
-        await turn;
-
-        expect(ledgerStore.get().process.rssBytes).toBe(987_654_321);
-    });
-
-    it('wires no browser MCP server for perch (the single WebView belongs to conversation), but does wire email, health and zotero', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FULL_MCP_SERVERS);
+        const perchServers = { ...FULL_MCP_SERVERS, browser: undefined };
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(perchServers);
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
@@ -1454,14 +1395,10 @@ describe('createPerchConductor', () => {
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
-        expect(mcpServersOption.browser).toBeUndefined();
-        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
-        expect(mcpServersOption.memory).toBe(FULL_MCP_SERVERS.memoryMcpServer);
-        expect(mcpServersOption.wikipedia).toBe(FULL_MCP_SERVERS.wikipediaMcpServer);
-        expect(mcpServersOption.health).toBe(FULL_MCP_SERVERS.healthMcpServer);
-        expect(mcpServersOption.zotero).toBe(FULL_MCP_SERVERS.zoteroMcpServer);
+        const { browser: _browser, ...expected } = FULL_MCP_SERVERS;
+        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual(expected);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__zotero__*');
+        expect(h.instances[0].receivedParams?.options.allowedTools).not.toContain('mcp__browser__*');
     });
 
     it('defers an identity reopen until the open perch slot ends', async () => {
@@ -1775,71 +1712,6 @@ describe('createPerchConductor', () => {
         expect(result.ledgerStore.get().role).toBe('perch');
     });
 
-    it('returns a compactionTelemetry subscribed to the ledgerStore, recording a compaction_started/compaction_completed pair as one completed record', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { ledgerStore, compactionTelemetry } = await createPerchConductor(h.params);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(5) });
-        ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(10) });
-
-        expect(compactionTelemetry.getRecords()).toEqual([
-            { startedAt: new Date(5), thresholdAtStart: DEFAULT_CONFIG.compactThresholdPercent, finishedAt: new Date(10) },
-        ]);
-    });
-
-    it('compactionTelemetry reads the conductor\'s live threshold at each compaction_started, not a value cached at construction', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore, compactionTelemetry } = await createPerchConductor(h.params);
-        conductor.setCompactionThresholdPercent(88);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(0) });
-
-        expect(compactionTelemetry.getRecords()).toHaveLength(1);
-        expect(compactionTelemetry.getRecords()[0].thresholdAtStart).toBe(88);
-    });
-
-    // Q11: createPerchConductor also wires createCompactionThresholdTuner (see the identical
-    // createConversationConductor tests above for the reasoning).
-    it('constructs a compaction threshold tuner that adjusts the conductor\'s threshold once a band is configured', async () => {
-        const h = buildPerch({
-            config: {
-                ...DEFAULT_CONFIG,
-                compactThresholdMinPercent: 10,
-                compactThresholdMaxPercent: 90,
-                compactTargetIntervalMs:    100,
-            },
-        });
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-
-        for(let i = 0; i < 3; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 500) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent - DEFAULT_STEP_PERCENT);
-    });
-
-    it('with all three tuner band fields unset, the guard threshold never leaves compactThresholdPercent across many observed compactions', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-
-        for(let i = 0; i < 5; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 1) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-    });
-
     it('a fresh boot open carries the perch fresh bundle (task list and perch context) in its [BOOT] handshake, and the SessionStart callback builds nothing for startup', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -1965,45 +1837,30 @@ describe('createPerchConductor', () => {
         expect(startupContext).not.toContain('env-no-text');
     });
 
-    it('a compaction bundle\'s own recovery read lists only the undelivered envelope that has response text', async () => {
+    it('#289: a compaction lists the ledger\'s running tasks, by id where one has no description, and neither lost tasks nor unsent replies', async () => {
         const h = buildPerch();
+        (h.contextBuilder.buildPerchContext as ReturnType<typeof jest.fn>).mockResolvedValue('## Perch context\nQuiet night.');
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
-        const { conductor } = await createPerchConductor(h.params);
+        const { conductor, ledgerStore } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
         await flush();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
+        ledgerStore.dispatch({ type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-named', description: 'Summarize last week' }), at: new Date(0) });
+        ledgerStore.dispatch({ type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-unnamed', description: '' }), at: new Date(0) });
+        // In the journal, running work and a reply on its way look just like what a restart loses.
         h.journal.scriptReadSince([
-            { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-no-text', kind: 'discord' },
-            { type: 'turn_completed', at: new Date(1), envelopeId: 'env-no-text', kind: 'discord' },
-            { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-with-text', kind: 'discord' },
-            { type: 'turn_completed', at: new Date(3), envelopeId: 'env-with-text', kind: 'discord', responseText: 'an unsent reply' },
+            { type: 'task_started', at: new Date(0), taskId: 'task-named', description: 'Summarize last week' },
+            { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-1', kind: 'discord' },
+            { type: 'turn_completed', at: new Date(3), envelopeId: 'env-1', kind: 'discord', responseText: 'an unsent reply' },
         ]);
         const compactContext = await bootContextOf(h.instances[0], 'compact');
 
-        expect(compactContext?.split('\n\n')).toContain('## Envelopes without a delivered response\nan unsent reply');
-        expect(compactContext).not.toContain('env-no-text');
-    });
-
-    it('a compaction whose recovery read fails renders neither recovery section, and logs the degrade', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor } = await createPerchConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-
-        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
-        const compactContext = await bootContextOf(h.instances[0], 'compact');
-
-        expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
+        expect(compactContext).toEndWith('\n\n## Perch context\nQuiet night.\n\n## Background tasks\nSummarize last week\ntask-unnamed');
         expect(compactContext).not.toContain('Background tasks lost at restart');
         expect(compactContext).not.toContain('Envelopes without a delivered response');
-        expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Perch boot-bundle recovery read failed; continuing with an empty recovery section');
     });
 
     it('R1: loadBootRecovery reads the perch journal from exactly 24h (RECOVERY_WINDOW_MS) before the clock\'s current time, at construction', async () => {
@@ -2017,7 +1874,7 @@ describe('createPerchConductor', () => {
         expect(readSinceSpy).toHaveBeenCalledWith(100_000 - 24 * 60 * 60 * 1000);
     });
 
-    it('the boot bundle takes its recovery from the conductor\'s own read, so a boot open reads the journal only at construction and in open() itself; a compaction reads fresh, from the clock\'s current time at that point', async () => {
+    it('the boot bundle takes its recovery from the conductor\'s own read, so a boot open reads the journal only at construction and in open() itself; a compaction does not read it', async () => {
         const h = buildPerch();
         h.clock.advance(100_000);
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -2034,10 +1891,9 @@ describe('createPerchConductor', () => {
         expect(readSinceSpy).toHaveBeenCalledTimes(2);
         readSinceSpy.mockClear();
 
-        h.clock.advance(5000);
         const compactContext = await bootContextOf(h.instances[0], 'compact');
         expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-        expect(readSinceSpy.mock.calls).toEqual([[105_000 - 24 * 60 * 60 * 1000]]);
+        expect(readSinceSpy).not.toHaveBeenCalled();
     });
 
     it('degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
@@ -2078,7 +1934,7 @@ describe('createPerchConductor', () => {
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
             await flush();
-            // Isolates the SessionStart hooks' own recovery reads from construction's and open()'s.
+            // Leaves out the reads that construction and open() make.
             const readSinceSpy = jest.spyOn(h.journal, 'readSince');
             return { ...result, readSinceSpy };
         }
@@ -2144,22 +2000,7 @@ describe('createPerchConductor', () => {
             expect(readSinceSpy).not.toHaveBeenCalled();
         });
 
-        it('a compaction whose recovery read fails still builds, with an empty recovery section and the perch warning', async () => {
-            const h = buildPerch();
-            const { readSinceSpy } = await openPerchWithOrphan(h, false);
-            h.logger.warn.mockClear();
-            readSinceSpy.mockRejectedValue(new Error('database unavailable'));
-
-            const compactContext = await bootContextOf(h.instances[0], 'compact');
-
-            expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-            expect(compactContext).not.toContain('Summarize last week');
-            expect(h.logger.warn.mock.calls).toEqual([
-                [expect.objectContaining({ err: expect.any(Error) }), 'Perch boot-bundle recovery read failed; continuing with an empty recovery section'],
-            ]);
-        });
-
-        it('a compaction inside a reopened perch session still re-derives recovery from the journal', async () => {
+        it('a compaction inside a reopened perch session renders no recovery and reads no journal', async () => {
             const h = buildPerch();
             const { readSinceSpy } = await openPerchWithOrphan(h, false);
             await reopenForIdentity(h);
@@ -2169,8 +2010,8 @@ describe('createPerchConductor', () => {
             const compactContext = await bootContextOf(h.instances[1], 'compact');
 
             expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-            expect(compactContext).toContain('## Background tasks lost at restart\nSummarize last week');
-            expect(readSinceSpy).toHaveBeenCalledTimes(1);
+            expect(compactContext).not.toContain('Summarize last week');
+            expect(readSinceSpy).not.toHaveBeenCalled();
         });
     });
 
@@ -2185,8 +2026,11 @@ describe('createPerchConductor', () => {
         await openPromise;
 
         const options = h.instances[0].receivedParams?.options;
-        const preCompact = options?.hooks?.PreCompact?.[0]?.hooks[0];
-        const postCompact = options?.hooks?.PostCompact?.[0]?.hooks[0];
+        const hooks = options?.hooks;
+        expect(hooks).not.toHaveProperty('TaskCreated');
+        expect(hooks).not.toHaveProperty('TaskCompleted');
+        const preCompact = hooks?.PreCompact?.[0]?.hooks[0];
+        const postCompact = hooks?.PostCompact?.[0]?.hooks[0];
         expect(preCompact).toBeDefined();
         expect(postCompact).toBeDefined();
 
@@ -2200,7 +2044,7 @@ describe('createPerchConductor', () => {
         expect(h.journal.byKind('compaction_completed')).toHaveLength(1);
     });
 
-    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug — like conversation, perch has no per-open interrupt flag threaded into isInterrupting', async () => {
+    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         mockLogger.error.mockClear();
@@ -2375,36 +2219,39 @@ describe('createPerchConductor', () => {
 });
 
 /**
- * Block 4 (docs/plans/session-peers-and-quota.md): the composition root's ambient-line wiring —
+ * The composition root's ambient-line wiring —
  * ONE quota poller subscribed to both ledgers, and one memoized time-header provider per role
  * that appends the ambient lines composed from its own ledger and the other role's.
  */
 describe('createSessionAmbience', () => {
     const TIMEZONE = 'America/Los_Angeles';
-    /** The shape the poller's parser is built against (block 3's own `unifiedWindows`). */
-    const USAGE_BODY = { five_hour: { utilization: 42 }, seven_day: { utilization: 61 } };
+    /** The quota line without the one-time note, when no SDK frame has carried a quota yet. */
+    const UNKNOWN_QUOTA_LINE = `Quota: \n\`\`\`json\n${JSON.stringify({
+        anthropic: { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } },
+    }, null, 2)}\n\`\`\``;
 
     function okResponse(body: unknown): QuotaFetchResponse {
         return { ok: true, status: 200, json: async () => body };
     }
 
-    function ambienceHarness(overrides: {
-        fetch?:                QuotaFetch
-        anthropicQuotaSource?: 'provider' | 'sdk'
-        preferVendorReport?:   boolean
-        clockAt?:              number
-    } = {}) {
+    /** The SDK's quota reading for the five-hour window; `resetsAt` is in unix seconds. */
+    function fiveHourFrame(utilization: number, resetsAt: number): LedgerEvent {
+        return {
+            type:  'sdk_frame', at:    new Date(0),
+            frame: {
+                type:            'rate_limit_event',
+                rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization, resetsAt },
+                uuid:            '222a99c1-0000-4000-8000-000000000000',
+                session_id:      '9301c9ba-0000-4000-8000-000000000000',
+            },
+        };
+    }
+
+    function ambienceHarness(overrides: { fetch?: QuotaFetch, clockAt?: number } = {}) {
         const clock = new FakeClock(overrides.clockAt ?? 0);
         const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
-        const fetch = jest.fn<QuotaFetch>(overrides.fetch ?? (async () => okResponse(USAGE_BODY)));
-        const ambience = createSessionAmbience({
-            timezone: TIMEZONE, clock, logger,
-            quota:    {
-                fetch,
-                preferVendorReport:   overrides.preferVendorReport ?? false,
-                anthropicQuotaSource: overrides.anthropicQuotaSource,
-            },
-        });
+        const fetch = jest.fn<QuotaFetch>(overrides.fetch ?? (async () => ({ ok: false, status: 503, json: async () => ({}) })));
+        const ambience = createSessionAmbience({ timezone: TIMEZONE, clock, logger, quota: { fetch } });
         const conversation = createLedgerStore('conversation', { logger });
         const perch = createLedgerStore('perch', { logger });
         return { clock, logger, fetch, ambience, conversation, perch };
@@ -2422,20 +2269,6 @@ describe('createSessionAmbience', () => {
         jest.restoreAllMocks();
     });
 
-    it('dispatches one poll\'s quota into every registered ledger, including one registered after construction', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-        h.ambience.register(h.perch);
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.conversation.get().quota).toMatchObject({
-            fiveHour: { utilization: 42, source: 'poll' }, sevenDay: { utilization: 61, source: 'poll' },
-        });
-        expect(h.perch.get().quota).toMatchObject({ fiveHour: { utilization: 42, source: 'poll' } });
-    });
-
     it('requests a debounced follow-up poll only when a registered ledger sees a result frame', async () => {
         const h = ambienceHarness();
         h.ambience.quotaPoller.start();
@@ -2443,7 +2276,7 @@ describe('createSessionAmbience', () => {
         await h.ambience.quotaPoller.poll();
         h.clock.advance(30_000);
 
-        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord', queuedAt: new Date(0) }, at: new Date(0) });
+        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.01 }), at: new Date(0) });
         await flush();
 
@@ -2457,7 +2290,7 @@ describe('createSessionAmbience', () => {
         await h.ambience.quotaPoller.poll();
         h.clock.advance(30_000);
 
-        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord', queuedAt: new Date(0) }, at: new Date(0) });
+        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hello'), at: new Date(0) });
         await flush();
 
@@ -2481,25 +2314,28 @@ describe('createSessionAmbience', () => {
         h.ambience.register(h.conversation);
         h.ambience.register(h.perch);
 
-        expect(h.ambience.timeHeaderFor('conversation')()).toBe(`${formatTimeHeader()}\n- Perch: idle`);
-        expect(h.ambience.timeHeaderFor('perch')()).toBe(`${formatTimeHeader()}\n- Conversation: idle`);
+        // The first header of each role also carries the one-time note, so compare the second one.
+        h.ambience.timeHeaderFor('conversation')();
+        h.ambience.timeHeaderFor('perch')();
+
+        expect(h.ambience.timeHeaderFor('conversation')()).toBe(`${formatTimeHeader()}\n- Perch: idle\n- ${UNKNOWN_QUOTA_LINE}`);
+        expect(h.ambience.timeHeaderFor('perch')()).toBe(`${formatTimeHeader()}\n- Conversation: idle\n- ${UNKNOWN_QUOTA_LINE}`);
     });
 
-    it('appends the quota line, with the shared-subscription note only on the first header that carries one', async () => {
+    it('appends the quota line, with the shared-subscription note only on the first header that carries one', () => {
         const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
+        const provider = h.ambience.timeHeaderFor('conversation');
+        // No ledger yet, so no quota line: this header must not spend the note.
+        expect(provider()).toBe(formatTimeHeader());
         h.ambience.register(h.conversation);
-        await h.ambience.quotaPoller.poll();
 
-        const first = h.ambience.timeHeaderFor('conversation')();
-        const second = h.ambience.timeHeaderFor('conversation')();
+        const first = provider();
+        const second = provider();
 
         expect(first).toContain('- Quota: \n```json');
-        expect(first).toContain('"source": "direct_anthropic"');
-        expect(first).toContain('Subscription quotas are shared; provider balances are separate.');
-        expect(second).toContain('- Quota: \n```json');
-        expect(second).toContain('"source": "direct_anthropic"');
-        expect(second).not.toContain('Subscription quotas are shared; provider balances are separate.');
+        expect(first).toContain('"reason": "no_sdk_quota_reading"');
+        expect(first).toContain('"note": "Anthropic quota is shared with Craig\'s own sessions."');
+        expect(second).toBe(`${formatTimeHeader()}\n- ${UNKNOWN_QUOTA_LINE}`);
     });
 
     it('renders an SDK-only Anthropic estimate from provider history without exposing its skipped lookup', async () => {
@@ -2538,24 +2374,11 @@ describe('createSessionAmbience', () => {
                 },
             }],
         };
-        const h = ambienceHarness({
-            anthropicQuotaSource: 'sdk', preferVendorReport:   true,
-            clockAt:              Date.parse(generated), fetch:                async () => okResponse(report),
-        });
+        const h = ambienceHarness({ clockAt: Date.parse(generated), fetch: async () => okResponse(report) });
         h.ambience.register(h.conversation);
         h.ambience.quotaPoller.start();
         await h.ambience.quotaPoller.poll();
-        h.conversation.dispatch({
-            type:  'sdk_frame', at:    new Date(generated),
-            frame: {
-                type:            'rate_limit_event',
-                rate_limit_info: {
-                    status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.2, resetsAt: Date.parse(reset) / 1000,
-                },
-                uuid:       '222a99c1-0000-4000-8000-000000000000',
-                session_id: '9301c9ba-0000-4000-8000-000000000000',
-            },
-        });
+        h.conversation.dispatch(fiveHourFrame(0.2, Date.parse(reset) / 1000));
 
         const header = h.ambience.timeHeaderFor('conversation')();
         expect(header).toContain('"quota_values": {');
@@ -2568,52 +2391,17 @@ describe('createSessionAmbience', () => {
         expect(header).not.toContain('credential_unavailable');
     });
 
-    it('does not spend the one-time note on a header rendered before any quota is known', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-
-        expect(h.ambience.timeHeaderFor('conversation')()).not.toContain('Subscription quotas are shared; provider balances are separate.');
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.ambience.timeHeaderFor('conversation')()).toContain('Subscription quotas are shared; provider balances are separate.');
-    });
-
-    it('does not spend the one-time note on an ambient line that merely CONTAINS the quota prefix', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-        h.ambience.register(h.perch);
-        // The perch slot label is the only free text that can reach an ambient line, so it is what
-        // distinguishes the quota line's PREFIX from a mere substring: a label that happens to read
-        // 'Quota: ...' mid-line is not a quota reading and must not burn the one-time note.
-        h.perch.dispatch({
-            type:     'turn_submitted',
-            at:       new Date(0),
-            envelope: { id: 'env-perch', kind: 'perch', queuedAt: new Date(0), perch: { slot: 'Quota: reset imminent', endsAt: new Date(0) } },
-        });
-
-        const beforeQuota = h.ambience.timeHeaderFor('conversation')();
-        expect(beforeQuota).toContain('Perch: slot "Quota: reset imminent"');
-        expect(beforeQuota).not.toContain('Subscription quotas are shared; provider balances are separate.');
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.ambience.timeHeaderFor('conversation')()).toContain('Subscription quotas are shared; provider balances are separate.');
-    });
-
     it('renders a window whose reset is still 1ms in the future as open, on the session clock exactly', () => {
-        const h = ambienceHarness({ clockAt: 1000 });
+        const h = ambienceHarness({ clockAt: 1999 });
         h.ambience.register(h.conversation);
         h.ambience.register(h.perch);
         // A reset one millisecond after the session clock: still open. Any offset applied to
         // clock.now() before the render makes this window read as already expired.
-        h.perch.dispatch({ type: 'quota_polled', quota: { fiveHour: { utilization: 42, resetsAt: new Date(1001) } }, at: new Date(0) });
+        h.perch.dispatch(fiveHourFrame(0.42, 2));
 
         const header = h.ambience.timeHeaderFor('conversation')();
 
-        expect(header).toContain('"resets_at": "1970-01-01T00:00:01.001Z"');
+        expect(header).toContain('"resets_at": "1970-01-01T00:00:02.000Z"');
         expect(header).not.toContain('"status": "expired"');
     });
 
@@ -2837,6 +2625,31 @@ describe('ambient-line wiring on the conductors', () => {
     });
 });
 
+describe('#282: each conductor factory passes on that its session is lost', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    it.each(['conversation', 'perch'] as const)('%s', async (role) => {
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        const onSessionLost = jest.fn();
+        const h = role === 'perch' ? buildPerch({ onSessionLost }) : build({ onSessionLost });
+        const { conductor } = role === 'perch' ? await createPerchConductor(h.params) : await createConversationConductor(h.params as CreateConversationConductorParams);
+        const opening = conductor.open();
+        await flush();
+        h.instances[0].emit(frames.init('sess-1'));
+        await opening;
+        for(const attempt of [0, 1, 2]) {
+            expect(onSessionLost).not.toHaveBeenCalled();
+            h.instances[attempt].fail(new Error('the CLI does not start'));
+            // eslint-disable-next-line no-await-in-loop -- each attempt starts only after the one before it has failed
+            await flush();
+        }
+
+        expect(onSessionLost).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('#39: each conductor factory wires its own turn synopsis producer', () => {
     beforeEach(() => {
         // #117: a setup-module mock retains calls from earlier files; counts must start at this test.
@@ -2966,7 +2779,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
 
         const { ledgerStore } = await createConversationConductor(h.params);
         ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), seed: 'find the bug' }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', seed: 'find the bug' }, at: new Date(0),
         });
         await flush();
 

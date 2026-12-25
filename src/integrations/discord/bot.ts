@@ -8,14 +8,13 @@
  * @module integrations/discord/bot
  */
 import { logger } from '@hughescr/logger';
-import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Interaction, type Message, type ModalSubmitInteraction } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Interaction, type Message, type ModalSubmitInteraction, type StringSelectMenuInteraction } from 'discord.js';
 import type { AllowlistCommandHandler } from './allowlist-commands';
 import type { AllowlistInteractionHandler } from './allowlist-interaction-handler';
 import type { ApprovedActionEscalationHandler } from './approvals/escalation-interaction-handler';
 import type { CalendarCommandHandler } from './calendar-commands';
 import type { DiscordCapability } from './capability';
 import { DMTracker, ResponseRouter, type ChannelRegistryManager } from './channel-registry';
-import { createDiscordClient } from './client';
 import type { ContactCommandHandler, ContactApprovalHandler } from './contact-commands';
 import { createReadyHandler, createErrorHandler, dispatchAdmittedMessage, type PerchRoutingDeps } from './handlers';
 import type { InboxManager } from './inbox';
@@ -26,7 +25,6 @@ import {
     createPresenceThrottle,
     type PresenceManager
 } from './presence';
-import { DiscordRateLimiter } from './rate-limiter';
 import type { BskySetupResult } from './setup/bsky-setup';
 import { setupInboxAndCatchUp, submitConductorCatchUp } from './setup/catchup-setup';
 import type { DiscordEnvelopeDeps } from './setup/conductor-processor';
@@ -40,7 +38,7 @@ import { setupReconnectCatchUp } from './setup/reconnect-catchup';
 import { createWakeTurnDelivery } from './setup/wake-delivery';
 import { setupTaskBoard } from './task-board/setup';
 import { createUserId, type ChannelId, type ExchangeSpeaker, type RecentMessage } from './types';
-import { QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type IdentityCache, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type Conductor, type LedgerStore, type ContextPolicy, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type DeliverableEnvelope, type Envelope, type TimeHeaderProvider, type PerchSlotHooks, type TurnResult, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
+import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type IdentityCache, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type Conductor, type LedgerStore, type ContextPolicy, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type DeliverableEnvelope, type Envelope, type TimeHeaderProvider, type PerchSlotHooks, type TurnResult, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
 import {
     DEFAULT_TASK_BOARD_CONFIG,
     BSKY_BUTTON_PREFIXES,
@@ -59,17 +57,6 @@ import { InvariantViolationError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 import { parseCustomId, resolveTimezone } from '@/utils';
 
-/**
- * Global state for Discord client to survive Bun hot reload.
- * During hot reload, the module is re-executed but global state persists.
- * This allows us to reuse the existing client and remove old event handlers
- * before registering new ones, preventing duplicate handler registration.
- */
-declare global {
-
-    var __discordClient: Client | undefined;
-}
-
 /** Rolling window for activity-log signals fed to LiveSignals (2 hours in ms). */
 const ACTIVITY_WINDOW_MS = 2 * 60 * 60 * 1000;
 
@@ -84,7 +71,7 @@ interface ReadyContext {
     responseRouter: ResponseRouter
 }
 
-async function destroyOwnedDiscordClient(client: Client, providedClient: Client | undefined, reportFailure: (error: unknown, phase: string) => void): Promise<void> {
+async function destroyDiscordClient(client: Client, reportFailure: (error: unknown, phase: string) => void): Promise<void> {
     // Listener removal and destruction are independent releases. A failure in one
     // must not skip the other, and the caller retains the first teardown error.
     try {
@@ -92,15 +79,10 @@ async function destroyOwnedDiscordClient(client: Client, providedClient: Client 
     } catch (error) {
         reportFailure(error, 'Listener removal');
     }
-    let destroyed = false;
     try {
         await client.destroy();
-        destroyed = true;
     } catch (error) {
         reportFailure(error, 'Discord client destruction');
-    }
-    if(destroyed && !providedClient && globalThis.__discordClient === client) {
-        globalThis.__discordClient = undefined;
     }
 }
 
@@ -129,19 +111,11 @@ export interface DiscordBotOptions {
      */
     identityContext?: string
 
-    /**
-     * Optional pre-created Discord client.
-     * If provided, this client will be used instead of creating a new one.
-     * Useful when the client needs to be shared with other components.
-     */
-    client?: Client
+    /** The Discord client, shared with other components. The bot logs it in, and destroys it in `stop()`. */
+    client: Client
 
-    /**
-     * Optional question registry for interactive question/answer flows.
-     * If not provided, a new registry will be created internally.
-     * Pass this to share the registry with the Discord MCP server.
-     */
-    questionRegistry?: QuestionRegistry
+    /** Question registry for interactive question/answer flows, shared with the Discord MCP server. */
+    questionRegistry: QuestionRegistry
 
     /**
      * Optional inbox manager for tracking unread messages and channel activity.
@@ -179,6 +153,13 @@ export interface DiscordBotOptions {
      * email is enabled. The composition root always supplies it; optional only for test fixtures.
      */
     adminReviewChannelId?: ChannelId
+
+    /**
+     * The only user whose clicks on approval, contact and allowlist cards count (top-level
+     * `config.adminDiscordUserId`). The composition root always supplies it; optional only for
+     * test fixtures, and without it nobody's do.
+     */
+    adminDiscordUserId?: string
 
     /**
      * Optional Bluesky setup result for approval workflow.
@@ -233,11 +214,10 @@ export interface DiscordBotOptions {
     healthRegistry?: ServiceHealthRegistry
 
     /**
-     * Optional Discord capability facade for outbox fallback.
-     * When provided, send paths (perch, catch-up, agent response) use the facade
-     * so messages are queued to the outbox when Discord is temporarily offline.
+     * Sends every response (perch, catch-up, agent response), or queues it in the outbox when
+     * Discord is temporarily offline.
      */
-    discordCapability?: DiscordCapability
+    discordCapability: DiscordCapability
     /** Register host work before session shutdown and join it with the other producers afterwards. */
     producerDrain?: {
         begin:  (work: Promise<unknown>) => void
@@ -280,7 +260,7 @@ export interface DiscordBotOptions {
     /**
      * R2: late-binds the conversation conductor's background-work wake-turn delivery function
      * (`createConversationConductor`'s own `setWakeTurnDelivery` — see its doc) once `clientReady`
-     * has built the `responseRouter`/`rateLimiter` a delivery function needs. Optional: omitted in
+     * has built the `responseRouter` a delivery function needs. Optional: omitted in
      * conductor-less tests and whenever `conversationConductor` itself is absent.
      */
     setWakeTurnDelivery?: (fn: (envelope: Envelope, result: TurnResult) => Promise<void>) => void
@@ -472,8 +452,7 @@ const noop = (): void => undefined;
  * `startSessions`: wait for {@link DiscordBot.ready}, open the sessions, hand the outcome to
  * {@link DiscordBot.attachSessions}, then run boot recovery through
  * {@link DiscordBot.recoveryAdapter}. The bot's part:
- * 1. Creates (or reuses, across hot reloads) the Discord client and registers its error,
- *    rate-limit, health and interaction handlers
+ * 1. Registers the error, rate-limit, health and interaction handlers of the Discord client
  * 2. On the first `clientReady`, builds the response router, binds the wake-turn delivery, mutes
  *    the admin review channel, starts the channel registry and the message processing (whose
  *    ingress gate holds the messages back), then resolves `ready`
@@ -492,7 +471,7 @@ const noop = (): void => undefined;
  *
  * @example
  * ```typescript
- * const bot = createDiscordBot({ config, channelRegistry, conversationConductor, ledgerStore, contextPolicy });
+ * const bot = createDiscordBot({ config, client, questionRegistry, discordCapability, channelRegistry, conversationConductor, ledgerStore, contextPolicy });
  * const supervisor = createSessionSupervisor({ conversation: { conductor, journal }, stopIngress: () => bot.stopIngress(), ... });
  * void startSessions({ host: bot, supervisor, logger });
  * await bot.start();
@@ -501,28 +480,8 @@ const noop = (): void => undefined;
  * ```
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
-    const { config, identityContext, client: providedClient, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, identityCache, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, bootLostTasks, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
+    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, identityCache, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, bootLostTasks, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
     const clock: Clock = providedClock ?? systemClock;
-
-    // Hot reload protection: Reuse existing client if available in global state
-    // During Bun hot reload, the module is re-executed but global state persists.
-    // This prevents duplicate event handler registration.
-    let client: Client;
-    if(providedClient) {
-        // Use provided client (testing or external management)
-        client = providedClient;
-    } else if(globalThis.__discordClient) {
-        // Reuse existing client from hot reload
-        client = globalThis.__discordClient;
-        // Remove all existing listeners before re-registering
-        // This is critical to prevent duplicate handlers during hot reload
-        client.removeAllListeners();
-    } else {
-        // First initialization - create new client
-        client = createDiscordClient(config);
-        // Store in global state for hot reload survival
-        globalThis.__discordClient = client;
-    }
 
     let presenceManager: PresenceManager | undefined;
     let coordinator: MessageCoordinator | undefined;
@@ -534,8 +493,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // is reachable only from attachSessions, after that assignment — so no initial value is needed.
     let perchConductorOpened: boolean;
     let perchDriver: PerchDriver | undefined;
-    // Use provided registry or create a new one
-    const questionRegistry: QuestionRegistry = options.questionRegistry ?? new QuestionRegistry();
 
     // Torn down (if presence was ever set up) on stop().
     let unsubscribeLedgerPresence: (() => void) | undefined;
@@ -651,12 +608,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         logger,
     });
 
-    // Create rate limiter for Discord message sending
-    const rateLimiter = new DiscordRateLimiter({
-        globalConcurrency: 5,
-        logger,
-    });
-
     // Create answer classifier with Haiku for ambiguous messages
     const answerClassifier = new AnswerClassifier({
         classifyWithLLM: classifyWithHaiku,
@@ -680,21 +631,28 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // This uses `client` (not `readyClient`) so it is registered immediately at bot creation time,
     // not inside the clientReady handler. This allows interactions to be routed even before the
     // first clientReady fires.
+
+    /**
+     * The one check of who clicked. Everything in the route tables, and the select menu, decides
+     * something for the admin; Izzy's ordinary questions, which others may answer, are not there.
+     */
+    async function decideAsAdmin<T extends ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction>(interaction: T, decide: (interaction: T) => Promise<unknown>): Promise<void> {
+        await (interaction.user.id === options.adminDiscordUserId
+            ? decide(interaction)
+            : interaction.reply({ content: 'Only the admin can decide this.', flags: MessageFlags.Ephemeral }));
+    }
+
     async function routeButton(interaction: ButtonInteraction): Promise<void> {
         const parsed = parseCustomId(interaction.customId);
         const handler = parsed && buttonRoutes.get(parsed.prefix);
-        if(handler) {
-            await handler(interaction);
-            return;
-        }
-        await interactionHandler.handleButtonInteraction(interaction);
+        await (handler ? decideAsAdmin(interaction, handler) : interactionHandler.handleButtonInteraction(interaction));
     }
 
     async function routeModal(interaction: ModalSubmitInteraction): Promise<void> {
         const parsed = parseCustomId(interaction.customId);
         const handler = parsed && modalRoutes.get(parsed.prefix);
         if(handler) {
-            await handler(interaction);
+            await decideAsAdmin(interaction, handler);
         }
     }
 
@@ -721,7 +679,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         } else if(interaction.isModalSubmit()) {
             await routeModal(interaction);
         } else if(interaction.isStringSelectMenu() && parseCustomId(interaction.customId)?.prefix === EMAIL_ALLOWLIST_SELECT_PREFIX) {
-            await (emailSetup ? emailSetup.outboundApprovalHandler.handleSelectMenu(interaction) : interaction.reply({ content: 'Email integration is not currently available.', flags: MessageFlags.Ephemeral }));
+            await decideAsAdmin(interaction, async select => (emailSetup ? emailSetup.outboundApprovalHandler.handleSelectMenu(select) : select.reply({ content: 'Email integration is not currently available.', flags: MessageFlags.Ephemeral })));
         } else if(interaction.isChatInputCommand()) {
             await routeCommand(interaction);
         }
@@ -859,8 +817,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 : undefined;
 
             // P11 fix: presence construction happens in attachSessions, after the sessions have
-            // opened (still before setupCoordinatorIntegration, which is all "before
-            // coordinator.setProcessor" ever required) so it can gate on `conductorOpened`
+            // opened (still before setupCoordinatorIntegration) so it can gate on `conductorOpened`
             // — whether open() actually SUCCEEDED — rather than on `ledgerStore`'s mere existence,
             // which only means the conductor was REQUESTED. Gating on `ledgerStore` left presence
             // frozen on the boot-time idle status for the process lifetime whenever open() rejected
@@ -878,7 +835,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                         client, inboxManager, channelRegistry,
                         recovered:     recovered.promise,
                         submitCatchUp: () => submitConductorCatchUp({
-                            inboxManager, conversationConductor, responseRouter, client, rateLimiter, discordCapability,
+                            inboxManager, conversationConductor, responseRouter, discordCapability,
                             timeHeader: options.timeHeader,
                         }),
                     });
@@ -887,7 +844,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             startReconnectCatchUp();
 
             // R2: build the Discord-backed wake-turn delivery function(s) now that
-            // responseRouter/readyClient/rateLimiter exist, and late-bind them into whichever
+            // responseRouter exists, and late-bind them into whichever
             // conductor(s) were actually built — see `DiscordBotOptions.setWakeTurnDelivery`'s own
             // doc for why this cannot happen at conductor-construction time. The conversation
             // conductor's own delivery function doubles as the notification bridge's reply
@@ -896,14 +853,14 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // — see `wake-delivery.ts`'s own module doc).
             if(conversationConductor) {
                 const conversationWakeDelivery = createWakeTurnDelivery({
-                    conductor: conversationConductor, responseRouter, client: readyClient, rateLimiter, discordCapability, logger,
+                    conductor: conversationConductor, responseRouter, discordCapability, logger,
                 });
                 setWakeTurnDelivery?.(conversationWakeDelivery);
                 notificationBridge?.attachReplyDelivery(conversationWakeDelivery);
             }
             if(perchConductor) {
                 const perchWakeDelivery = createWakeTurnDelivery({
-                    conductor: perchConductor, responseRouter, client: readyClient, rateLimiter, discordCapability, logger,
+                    conductor: perchConductor, responseRouter, discordCapability, logger,
                 });
                 setPerchWakeTurnDelivery?.(perchWakeDelivery);
             }
@@ -924,7 +881,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
 
             // Starts to load the channel registry in the background: one slow lookup must not hold back
             // the messages, so nothing waits for it.
-            initializeChannelRegistry(readyClient, channelRegistry, responseRouter, rateLimiter, healthRegistry);
+            initializeChannelRegistry(readyClient, channelRegistry, responseRouter, healthRegistry);
 
             // The perch conductor's own delivery surface for a live perch-channel Discord message
             // — built lazily (read at CALL time, like `onDrain`'s own `coordinator` read below) so
@@ -935,7 +892,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             function perchRoutingDeps(): PerchRoutingDeps | undefined {
                 return conductorOpened && perchConductorOpened && perchConductor
                     ? {
-                        conductor:  perchConductor, responseRouter, client:     readyClient, rateLimiter, discordCapability, contextBuilder,
+                        conductor:  perchConductor, responseRouter, discordCapability, contextBuilder,
                         timeHeader: options.perchTimeHeader,
                     }
                     : undefined;
@@ -1057,7 +1014,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             if(conductorOpened && config.taskBoard?.enabled !== false) {
                 const taskBoard = setupTaskBoard({
                     readyClient,
-                    rateLimiter,
                     ledgers:                  conductorLedgers!,
                     config:                   config.taskBoard ?? DEFAULT_TASK_BOARD_CONFIG,
                     // The bot receives no zone of its own; perch's configured zone is the only one
@@ -1099,8 +1055,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     contextBuilder,
                     activityLogger,
                     responseRouter,
-                    client:        readyClient,
-                    rateLimiter,
                     discordCapability,
                     isPerchPaused: options.isPerchPaused,
                     timeHeader:    options.perchTimeHeader,
@@ -1126,8 +1080,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
 
                 coordinator = setupCoordinatorIntegration({
                     responseRouter,
-                    rateLimiter,
-                    readyClient,
                     setLastSessionId,
                     addRecentMessage,
                     addRecentChannel,
@@ -1188,7 +1140,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     conversationConductor: conversationConductor!,
                     recoveryRuntime:       runtime,
                     responseRouter,
-                    rateLimiter,
                     ingressGate:           ingressGate!,
                     discordCapability,
                     // Stryker disable next-line llm: Set membership deduplicates, so listing perchTimeChannelId twice builds the identical exclusion set.
@@ -1230,9 +1181,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             if(currentCoordinator && await runBotStopStep('Coordinator stop', () => currentCoordinator.stop(), recordFailure)) {
                 logger.info({ msg: 'Coordinator stopped' });
             }
-            // Stop the perch driver's own timers (wrap-up/interrupt/pending) and the scheduler
-            // BEFORE sessionShutdown.run() below waits out the shared turn-wait budget — otherwise an
-            // interrupt or wrap-up timer can still fire while shutdown is politely waiting for the
+            // Stop the perch driver's time limit and pending trigger, and the scheduler,
+            // BEFORE sessionShutdown.run() below waits out the shared turn-wait budget — otherwise the
+            // time limit can still fire while shutdown is politely waiting for the
             // very turn it is about to interrupt anyway, re-submitting a fresh slot envelope
             // (onSlotSettled's `pending` resolution) into a conductor that is mid-shutdown and
             // logs a spurious "shutting down" rejection. A no-op when perch was never enabled or
@@ -1272,7 +1223,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // The shared journal flush also calls finish(), after every conductor has settled.
             // Join here as well for the no-session and failed-shutdown paths.
             await (options.producerDrain?.finish() ?? work);
-            // Stop question registry (always exists now)
             await runBotStopStep('Question registry stop', () => questionRegistry.stop(), recordFailure);
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);
             await runBotStopStep('Task board stop', () => stopTaskBoard?.(), recordFailure);
@@ -1284,11 +1234,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // that comment.
             // Stop presence manager if it exists
             await runBotStopStep('Presence manager stop', () => presenceManager?.stop(), recordFailure);
-            // Stop rate limiter
-            await runBotStopStep('Rate limiter stop', () => rateLimiter.stop(), recordFailure);
             // Stop channel registry hydration loop (safe to call if startHydration was never called)
             await runBotStopStep('Channel registry stop', () => channelRegistry.stop(), recordFailure);
-            await destroyOwnedDiscordClient(client, providedClient, recordFailure);
+            await destroyDiscordClient(client, recordFailure);
             if(primaryError) {
                 throw primaryError;
             }

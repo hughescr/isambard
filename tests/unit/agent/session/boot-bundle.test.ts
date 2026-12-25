@@ -287,18 +287,18 @@ describe('formatBootBundle — perch fresh/compact', () => {
         expect(text).not.toContain('## Background tasks\n');
     });
 
-    test('renders the ambient time header ahead of the body, alongside the perch context\'s own bare header', () => {
+    test('renders the ambient time header ahead of the perch context', () => {
         const text = formatBootBundle({
             ...baseParts,
             timeHeader:   '## Current Time\n- UTC: now\n- Conversation: replying in #general',
-            perchContext: '## Current Time\n- 2026-09-04...',
+            perchContext: '## Recent Focus\nThe state',
         });
 
         expect(text).toBe([
             '[BOOT BUNDLE · perch · fresh]',
             'Working memory was reset (compaction or restart); this bundle re-seeds it.',
             '## Current Time\n- UTC: now\n- Conversation: replying in #general',
-            '## Current Time\n- 2026-09-04...',
+            '## Recent Focus\nThe state',
         ].join('\n\n'));
     });
 
@@ -311,13 +311,17 @@ describe('formatBootBundle — perch fresh/compact', () => {
         ].join('\n\n'));
     });
 
-    test('compact is unchanged from fresh (same sections, different kind label)', () => {
-        const text = formatBootBundle({ ...baseParts, kind: 'compact', taskListSummary: 'Working on: perch task' });
+    test('compact adds the running background tasks to the fresh sections (#289)', () => {
+        const text = formatBootBundle({
+            ...baseParts, kind: 'compact', taskListSummary: 'Working on: perch task', perchContext: '## Current Time\n- 2026-09-04...', activeTasks: ['active-a', 'active-b'],
+        });
 
         expect(text).toBe([
             '[BOOT BUNDLE · perch · compact]',
             'Working memory was reset (compaction or restart); this bundle re-seeds it.',
             '## Task list\nWorking on: perch task',
+            '## Current Time\n- 2026-09-04...',
+            '## Background tasks\nactive-a\nactive-b',
         ].join('\n\n'));
     });
 });

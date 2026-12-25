@@ -122,7 +122,7 @@ export const batchOverflowSummarySchema = z
 
 export type BatchOverflowSummary = z.infer<typeof batchOverflowSummarySchema>;
 
-/** Count-only overflow, used when returning the newest page of recent history. */
+/** Count-only overflow, used for the newest page of recent history and for a search without summaries. */
 const countOnlyOverflowSchema = z
     .object({
         mode:  z.literal('count-only'),
@@ -162,9 +162,9 @@ export const searchResponseSchema = z
         metadata: z.object({
             /** Whether Discord pagination completed the requested channel interval */
             coverage:         z.enum(['complete', 'limitReached']),
-            /** Number of source messages fetched before text-query filtering */
+            /** Number of source messages fetched before text and author filtering */
             fetched:          z.number().int().min(0),
-            /** Number of fetched messages which matched the text query */
+            /** Number of fetched messages which matched the text query and author */
             matchedInFetched: z.number().int().min(0),
             /** Time range of the search results */
             timeRange:        z.object({
@@ -191,11 +191,22 @@ export const searchParamsSchema = z
         channelId: channelIdSchema,
         /** Text query to filter messages (optional) */
         query:     z.string().optional(),
+        /** Keep only messages from the given author IDs or the exact username if there is no ID (optional). */
+        author:    z.union([
+            z.object({ username: z.string(), id: z.string().optional() }),
+            z.object({ ids: z.array(z.string()) }),
+        ]).optional(),
+        /** True to leave out messages with neither text nor a file, such as a card that is only an embed (default: false) */
+        skipEmpty:         z.boolean().optional(),
         /** Start time for the search range (optional) */
-        startTime: z.date().optional(),
+        startTime:         z.date().optional(),
         /** End time for the search range (optional) */
-        endTime:   z.date().optional(),
+        endTime:           z.date().optional(),
         /** Maximum number of messages to return (default: 10, max: 100) */
-        limit:     z.number().int().positive().max(100).default(10),
+        limit:             z.number().int().positive().max(100).default(10),
+        /** Which chronological page of the matches to return (default: oldest); only the oldest page has summaries */
+        keep:              z.enum(['oldest', 'newest']).optional(),
+        /** False when the caller does not use the summaries of newer matches, which cost model calls (default: true) */
+        summarizeOverflow: z.boolean().optional(),
     })
     .describe('Parameters for searching Discord message history');

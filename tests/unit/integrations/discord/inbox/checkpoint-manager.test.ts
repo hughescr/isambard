@@ -672,10 +672,10 @@ describe('CheckpointManager', () => {
     });
 
     describe('listAll', () => {
-        test('lists the discord channels/ prefix with the checkpoint schema', async () => {
+        test('lists the values of the owner discord with the checkpoint schema', async () => {
             await expect(manager.listAll()).resolves.toEqual([]);
-            expect(store.listByPrefix).toHaveBeenCalledTimes(1);
-            expect(store.listByPrefix).toHaveBeenCalledWith({ owner: 'discord', name: 'channels/' }, discordChannelCheckpointSchema);
+            expect(store.listByOwner).toHaveBeenCalledTimes(1);
+            expect(store.listByOwner).toHaveBeenCalledWith('discord', discordChannelCheckpointSchema);
         });
 
         test('returns every checkpoint the store lists', async () => {

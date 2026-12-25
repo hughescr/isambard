@@ -1,8 +1,8 @@
 import { describe, test, expect, afterEach, beforeEach, mock } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { type z } from 'zod';
 import { createCaldavMCPServer as createServer } from '../../../src/agent/caldav-mcp-server';
 import { createContextBuilder } from '../../../src/agent/context-builder';
 import { createUserId, type UserResolveResult } from '../../../src/agent/types';
@@ -11,15 +11,8 @@ import type { CalendarServerEntry } from '../../../src/integrations/caldav/calen
 import { CalDAVClient as RealCalDAVClient, type CalDAVClientDependencies } from '../../../src/integrations/caldav/client';
 import { ServiceHealthRegistryImpl } from '../../../src/services/health-registry';
 import type { MemoryToolBackend } from '../../../src/storage';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: z.ZodRawShape }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 // Existing tool tests use a distinct resolved test ID unless they explicitly exercise resolution.
 const defaultResolveUser: Parameters<typeof createServer>[0]['resolveUser'] = async name => ({
@@ -62,7 +55,6 @@ describe('createCaldavMCPServer', () => {
             getEvents:         mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
             getContextEvents:  mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
             discoverCalendars: mock(async () => []),
-            invalidateCache:   mock(() => undefined),
         } as unknown as CalDAVClient;
 
         mockRegistry = {
@@ -82,20 +74,13 @@ describe('createCaldavMCPServer', () => {
         mockLogger.warn.mockClear();
     });
 
-    // Helper to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createServerWithStubResolver>, toolName: string): ((args: Record<string, unknown>) => Promise<CallToolResult>) => {
-        const registered = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
-        // The SDK parses tool inputs before invoking a handler, including Zod defaults.
-        return async args => registered.handler(z.object(registered.inputSchema.shape).parse(args));
-    };
-
     describe('createCaldavMCPServer function', () => {
         test('should create MCP server with correct properties', () => {
             const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
 
             expect(server.name).toBe('caldav');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('2.0.0');
+            expect(serverVersion(server)).toBe('2.0.0');
         });
 
         test.each([
@@ -104,7 +89,7 @@ describe('createCaldavMCPServer', () => {
             ['listUserCalendars', 'List all calendar labels configured for a user. Shows calendar names grouped by server, without exposing URLs or credentials.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             expect(registeredTool.description).toBe(expectedDescription);
         });
@@ -115,7 +100,7 @@ describe('createCaldavMCPServer', () => {
             ['listUserCalendars', ['user']],
         ])('should have %s tool with correct input schema fields', (toolName, expectedFields) => {
             const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             for(const field of expectedFields) {
                 expect(registeredTool.inputSchema.shape[field]).toBeDefined();
@@ -128,14 +113,14 @@ describe('createCaldavMCPServer', () => {
             ['listUserCalendars'],
         ])('should have %s tool with readOnlyHint and idempotentHint annotations', (toolName) => {
             const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             expect(registeredTool.annotations.readOnlyHint).toBe(true);
             expect(registeredTool.annotations.idempotentHint).toBe(true);
         });
 
         test('accepts one-character user lookups but rejects empty names for every calendar tool', () => {
-            const tools = (createServerWithStubResolver({ client: mockClient, registry: mockRegistry }).instance as unknown as RegisteredToolInstance)._registeredTools;
+            const tools = registeredTools(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }));
 
             for(const toolName of ['getCalendarEvents', 'getUpcomingEvents', 'listUserCalendars']) {
                 const tool = tools[toolName];
@@ -146,7 +131,7 @@ describe('createCaldavMCPServer', () => {
         });
 
         test('accepts a one-day lookahead but rejects zero and negative days', () => {
-            const tools = (createServerWithStubResolver({ client: mockClient, registry: mockRegistry }).instance as unknown as RegisteredToolInstance)._registeredTools;
+            const tools = registeredTools(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }));
             const days  = tools.getUpcomingEvents.inputSchema.shape.days as z.ZodOptional<z.ZodNumber>;
 
             expect(days.safeParse(1).success).toBe(true);

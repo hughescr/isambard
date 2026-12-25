@@ -42,16 +42,13 @@ function stored(overrides: Partial<WildDuckMessage> = {}): WildDuckMessage {
 function full(overrides: Partial<WildDuckEmailMetadata> = {}): WildDuckEmailMetadata {
     return {
         uid:            42,
-        messageId:      '<m@example.com>',
         from:           { name: 'Sam Smith', address: 'sam@example.com' },
         to:             [{ address: 'izzy@example.com' }],
         cc:             [],
         subject:        'Hello',
         date:           new Date('2026-03-04T05:06:07.000Z'),
         bodyText:       'Hello there',
-        hasAttachments: false,
         headers:        {},
-        attachments:    [],
         attachmentMeta: [{ id: 'ATT00001', filename: 'report.pdf', contentType: 'application/pdf', sizeKb: 1 }],
         ...overrides,
     };

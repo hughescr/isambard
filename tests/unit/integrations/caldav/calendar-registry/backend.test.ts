@@ -53,6 +53,18 @@ describe('CalendarRegistryBackend', () => {
         jest.useRealTimers();
     });
 
+    test('leaves a password that an older build stored in a URL out of every read, and out of the row at the next edit (#262)', async () => {
+        await backend.addServer('alice', { ...other, serverUrl: 'https://bob:marker-secret@other.example.com/', calendars: [middle, { ...last, calendarPath: 'https://bob:marker-secret@other.example.com/cal' }] });
+        const clean = { ...other, calendars: [middle, { ...last, calendarPath: 'https://other.example.com/cal' }] };
+        const stored = () => db.query('SELECT server_url, calendar_path FROM calendar_servers JOIN calendar_entries USING (scope) ORDER BY calendar_path DESC LIMIT 1').get();
+
+        expect(await backend.getAllCalendars('alice')).toEqual([clean]);
+        expect(stored()).toEqual({ server_url: 'https://bob:marker-secret@other.example.com/', calendar_path: 'https://bob:marker-secret@other.example.com/cal' });
+
+        expect(await backend.removeCalendar('alice', other.serverId, middle.calendarPath)).toBe(true);
+        expect(stored()).toEqual({ server_url: 'https://other.example.com/', calendar_path: 'https://other.example.com/cal' });
+    });
+
     test('registers a server and its ordered calendars', async () => {
         await backend.addServer('alice', other);
         expect(await backend.getUserRecord('alice')).toStrictEqual({
@@ -176,7 +188,6 @@ describe('CalendarRegistryBackend', () => {
         expect(await backend.getUserRecord('alice')).toStrictEqual({
             scope: { kind: 'personal', userId: 'alice' }, servers: [], createdAt: CREATED, updatedAt: UPDATED,
         });
-        expect(await backend.listRegisteredUserIds()).toStrictEqual(['alice']);
         expect(db.query('SELECT * FROM calendar_entries').all()).toStrictEqual([]);
     });
 
@@ -184,7 +195,7 @@ describe('CalendarRegistryBackend', () => {
         expect(await backend.getUserRecord('alice')).toBeNull();
         expect(await backend.getSharedRecord()).toBeNull();
         expect(await backend.getAllCalendars('alice')).toStrictEqual([]);
-        expect(await backend.listRegisteredUserIds()).toStrictEqual([]);
+        expect(await backend.listAllServers()).toStrictEqual([]);
         expect(await backend.removeServer('alice', server.serverId)).toBe(false);
         expect(await backend.removeCalendar('alice', server.serverId, first.calendarPath)).toBe(false);
         expect(await backend.getUserRecord('alice')).toBeNull();
@@ -201,14 +212,28 @@ describe('CalendarRegistryBackend', () => {
         });
     });
 
-    test('combines personal then shared servers and lists only personal scopes in ascending order', async () => {
+    test('combines the personal servers of a user, or of every user in ascending order, with the shared ones', async () => {
+        const third = { ...server, serverId: createCalendarServerId('550e8400-e29b-41d4-a716-446655440003') };
         await backend.addSharedServer(other);
         expect(await backend.getAllCalendars('alice')).toStrictEqual([other]);
-        expect(await backend.listRegisteredUserIds()).toStrictEqual([]);
-        await backend.addServer('bob', other);
+        expect(await backend.listAllServers()).toStrictEqual([other]);
+        // 'SHARED' sorts between these two.
+        await backend.addServer('alice', third);
+        await backend.addServer('123', server);
+        expect(await backend.getAllCalendars('alice')).toStrictEqual([third, other]);
+        expect(await backend.listAllServers()).toStrictEqual([server, third, other]);
+    });
+
+    test('a listing of every server skips an invalid registration and fails on a password that does not decrypt', async () => {
+        const warn = spyOn(logger, 'warn');
         await backend.addServer('alice', server);
-        expect(await backend.getAllCalendars('alice')).toStrictEqual([server, other]);
-        expect(await backend.listRegisteredUserIds()).toStrictEqual(['alice', 'bob']);
+        await backend.addSharedServer(other);
+        db.run("UPDATE calendar_servers SET server_url = 'not a URL' WHERE scope = 'alice'");
+        expect(await backend.listAllServers()).toStrictEqual([other]);
+        expect(warn).toHaveBeenCalledWith(expect.objectContaining({ scope: 'alice' }), 'CalendarRegistryBackend.getRecord: stored row failed validation');
+
+        db.run("UPDATE calendar_servers SET password = 'enc:v1:damaged' WHERE scope = 'SHARED'");
+        await expect(backend.listAllServers()).rejects.toBeInstanceOf(ColumnDecryptionError);
     });
 
     test('shared edits leave personal registrations alone', async () => {

@@ -50,7 +50,6 @@ describe('buildEmailApprovalCard — pending', () => {
     test('shows From, every recipient list with its count, Subject, the snippet and the draft reference, in order', () => {
         const embed = embedOf(buildEmailApprovalCard({
             uid:     42,
-            edits:   0,
             state:   'pending',
             summary: summary({
                 to:  [{ address: 'a@example.com' }, { address: 'b@example.com', name: 'Bee' }],
@@ -73,7 +72,7 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('shows placeholders for no From, no To, no subject and an empty body, and omits empty Cc and Bcc', () => {
-        const embed = embedOf(buildEmailApprovalCard({ uid: 7, edits: 0, state: 'pending', summary: summary({ from: undefined, to: [], subject: '', snippet: '' }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 7, state: 'pending', summary: summary({ from: undefined, to: [], subject: '', snippet: '' }) }));
 
         expect(embed.description).toBe('(empty body)');
         expect(embed.fields).toEqual([
@@ -87,7 +86,6 @@ describe('buildEmailApprovalCard — pending', () => {
     test('escapes markdown in every draft-derived value', () => {
         const embed = embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({
                 from:        { address: 'first_last@example.com', name: '*Boss*' },
@@ -111,7 +109,6 @@ describe('buildEmailApprovalCard — pending', () => {
         const shown = String.raw`\[x](https://evil.example)`;
         const embed = embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({
                 from:        { address: 'a@example.com', name: link },
@@ -130,24 +127,14 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('cuts a subject longer than a field allows', () => {
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ subject: 's'.repeat(2000) }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ subject: 's'.repeat(2000) }) }));
 
         expect(fieldValue(embed, 'Subject')).toBe(`${'s'.repeat(1023)}…`);
-    });
-
-    test('marks an edited card in its title', () => {
-        expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: 2, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required · Edited (2)');
-        expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: 1, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required · Edited (1)');
-    });
-
-    test('does not mark a card with a negative edit count as edited', () => {
-        expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: -1, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required');
     });
 
     test('lists every attachment with its name, type and size', () => {
         const embed = embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({
                 attachments: [
@@ -166,7 +153,7 @@ describe('buildEmailApprovalCard — pending', () => {
         const line = (i: number): string => `file-${String(i).padStart(2, '0')}.bin — application/octet-stream, 1.0 KB`;
 
         test('points the last line at the preview when the card links one', () => {
-            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
 
             const lines = value.split('\n');
             const shown = lines.length - 1;
@@ -180,7 +167,7 @@ describe('buildEmailApprovalCard — pending', () => {
         });
 
         test('does not mention the preview when the card has no preview link', () => {
-            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }) })), 'Attachments (40)')!;
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ attachments }) })), 'Attachments (40)')!;
 
             const lines = value.split('\n');
             const shown = lines.length - 1;
@@ -194,7 +181,7 @@ describe('buildEmailApprovalCard — pending', () => {
         });
 
         test('does not mention the preview on a deleted card, even when given a preview URL', () => {
-            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'deleted', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, state: 'deleted', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
 
             expect(value.split('\n').at(-1)).toMatch(/^… and \d+ more$/);
         });
@@ -203,7 +190,6 @@ describe('buildEmailApprovalCard — pending', () => {
     test('shows only the count when even the first attachment line cannot fit', () => {
         const valueFor = (previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename: 'n'.repeat(1100), contentType: 'x/y', sizeBytes: 1 }] }),
             previewUrl,
@@ -216,7 +202,6 @@ describe('buildEmailApprovalCard — pending', () => {
     test('keeps a last attachment line that exactly fills the field, and cuts one a character longer', () => {
         const valueFor = (filename: string, previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename, contentType: 'x/y', sizeBytes: 1 }] }),
             previewUrl,
@@ -232,7 +217,6 @@ describe('buildEmailApprovalCard — pending', () => {
     describe('cutting two attachment lines at the field boundary', () => {
         const valueFor = (first: string, previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
-            edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename: first, contentType: 'x/y', sizeBytes: 1 }, { filename: 'b', contentType: 'x/y', sizeBytes: 1 }] }),
             previewUrl,
@@ -257,13 +241,13 @@ describe('buildEmailApprovalCard — pending', () => {
         ['a long name', 'n'.repeat(2000), `${'n'.repeat(1007)}…`],
         ['a name that escaping makes too long', '['.repeat(512), `${String.raw`\[`.repeat(503)}…`],
     ])('cuts %s in From, and keeps the whole address', (_label, name, shown) => {
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ from: { address: 'a@example.com', name } }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ from: { address: 'a@example.com', name } }) }));
 
         expect(fieldValue(embed, 'From')).toBe(`${shown} <a@example.com>`);
     });
 
     describe('fitting astral characters, which Discord counts as two units each', () => {
-        const embedFor = (overrides: Partial<DraftSummary>): APIEmbed => embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary(overrides) }));
+        const embedFor = (overrides: Partial<DraftSummary>): APIEmbed => embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary(overrides) }));
 
         test('keeps a subject of exactly 1024 units, and cuts one a character longer without splitting a pair', () => {
             expect(fieldValue(embedFor({ subject: '😀'.repeat(512) }), 'Subject')).toBe('😀'.repeat(512));
@@ -299,7 +283,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
     test('shows a single address that exactly fills a field', () => {
         const address = `${'z'.repeat(1012)}@example.com`;
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to: [{ address }] }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to: [{ address }] }) }));
 
         expect(fieldValue(embed, 'To (1)')).toBe(address);
         expect(address).toHaveLength(1024);
@@ -307,7 +291,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
     test('splits a long recipient list at address boundaries into cont. fields, never truncating', () => {
         const to = addresses(60);
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to }) }));
 
         const toFields = embed.fields!.filter(field => field.name.startsWith('To (60)'));
         expect(toFields.map(field => field.name)).toEqual(['To (60)', 'To (60) (cont.)', 'To (60) (cont.)']);
@@ -320,7 +304,7 @@ describe('buildEmailApprovalCard — pending', () => {
     test('keeps a list that exactly fills a field in one field', () => {
         // 25 addresses of 39 characters joined by ', ' = 25*39 + 24*2 = 1023; add one character to reach 1024.
         const to = [...addresses(24, 39), { address: `${'y'.repeat(28)}@example.com` }];
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to }) }));
 
         expect(fieldValue(embed, 'To (25)')?.length).toBe(1024);
         expect(fieldValue(embed, 'To (25) (cont.)')).toBeUndefined();
@@ -330,7 +314,7 @@ describe('buildEmailApprovalCard — pending', () => {
         // The same 24 addresses of 39 characters, then a 41-character one: joined they are 1025.
         const last = `${'y'.repeat(29)}@example.com`;
         const to = [...addresses(24, 39), { address: last }];
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to }) }));
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to }) }));
 
         expect(fieldValue(embed, 'To (25)')).toBe(addresses(24, 39).map(a => a.address).join(', '));
         expect(fieldValue(embed, 'To (25) (cont.)')).toBe(last);
@@ -342,13 +326,13 @@ describe('buildEmailApprovalCard — pending', () => {
             { filename: 'n'.repeat(1000), contentType: 'x/y', sizeBytes: 1 },
             ...Array.from({ length: 9 }, () => ({ filename: 'b', contentType: 'x/y', sizeBytes: 1 })),
         ];
-        const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }) })), 'Attachments (10)');
+        const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ attachments }) })), 'Attachments (10)');
 
         expect(value).toBe(`${'n'.repeat(1000)} — x/y, 1 B\n… and 9 more`);
     });
 
     test('keeps the Approve, Approve + Allowlist and Reject buttons keyed to the uid', () => {
-        const buttons = buttonsOf(buildEmailApprovalCard({ uid: 42, edits: 1, state: 'pending', summary: summary() }));
+        const buttons = buttonsOf(buildEmailApprovalCard({ uid: 42, state: 'pending', summary: summary() }));
 
         expect(buttons.map(b => [b.custom_id, b.label, b.style])).toEqual([
             ['email-send-approve:42', 'Approve', ButtonStyle.Success],
@@ -358,7 +342,7 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('adds an "Open full preview" link button after the decision buttons when given a preview URL', () => {
-        const card = buildEmailApprovalCard({ uid: 42, edits: 0, state: 'pending', summary: summary(), previewUrl: 'https://mac.ts.net/d/42/tok' });
+        const card = buildEmailApprovalCard({ uid: 42, state: 'pending', summary: summary(), previewUrl: 'https://mac.ts.net/d/42/tok' });
         const components = card.components.flatMap(row => row.toJSON().components);
 
         expect(components).toHaveLength(4);
@@ -366,14 +350,14 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('keeps the preview link on a card whose recipients cannot fit, beside the lone Reject button', () => {
-        const card = buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to: addresses(160) }), previewUrl: 'https://mac.ts.net/d/9/tok' });
+        const card = buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to: addresses(160) }), previewUrl: 'https://mac.ts.net/d/9/tok' });
         const components = card.components.flatMap(row => row.toJSON().components);
 
         expect(components.map(c => ('custom_id' in c ? c.custom_id : (c as { url: string }).url))).toEqual(['email-send-reject:9', 'https://mac.ts.net/d/9/tok']);
     });
 
     test('has no link button without a preview URL', () => {
-        const components = buildEmailApprovalCard({ uid: 42, edits: 0, state: 'pending', summary: summary() }).components.flatMap(row => row.toJSON().components);
+        const components = buildEmailApprovalCard({ uid: 42, state: 'pending', summary: summary() }).components.flatMap(row => row.toJSON().components);
 
         expect(components.every(c => 'custom_id' in c)).toBe(true);
     });
@@ -381,7 +365,7 @@ describe('buildEmailApprovalCard — pending', () => {
     test('drops the snippet and attachment lines first when the card would exceed Discord\'s size limit', () => {
         const to = addresses(136);
         const attachments = [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }];
-        const card = buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }) });
+        const card = buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }) });
         const embed = embedOf(card);
 
         expect(embed.description).toBe('(body omitted to fit)');
@@ -394,7 +378,7 @@ describe('buildEmailApprovalCard — pending', () => {
     test('points the omitted body and attachments at the preview when the card links one', () => {
         const to = addresses(136);
         const attachments = [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }];
-        const card = buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW });
+        const card = buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW });
         const embed = embedOf(card);
 
         expect(embed.description).toBe('(body omitted to fit — see preview)');
@@ -405,7 +389,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
     test('fits the omission text it actually renders: shorter without a preview link, so a card can fit that would not with one', () => {
         const to = addresses(137);
-        const input = { uid: 1, edits: 0, state: 'pending', summary: summary({ to, subject: 'x'.repeat(20), snippet: 'x'.repeat(400), attachments: [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }] }) } as const;
+        const input = { uid: 1, state: 'pending', summary: summary({ to, subject: 'x'.repeat(20), snippet: 'x'.repeat(400), attachments: [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }] }) } as const;
 
         const without = embedOf(buildEmailApprovalCard(input));
         const withLink = embedOf(buildEmailApprovalCard({ ...input, previewUrl: PREVIEW }));
@@ -418,13 +402,13 @@ describe('buildEmailApprovalCard — pending', () => {
 
     test('keeps the snippet while the whole card is at most 6000 characters, and drops it one character later', () => {
         const to = addresses(131);
-        const base = embedLength(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, snippet: '' }) }))) - '(empty body)'.length;
+        const base = embedLength(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, snippet: '' }) }))) - '(empty body)'.length;
         const room = 6000 - base;
         expect(room).toBeGreaterThan(0);
         expect(room).toBeLessThan(400);
 
-        const exact = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, snippet: 'x'.repeat(room) }) }));
-        const over = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, snippet: 'x'.repeat(room + 1) }) }));
+        const exact = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, snippet: 'x'.repeat(room) }) }));
+        const over = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, snippet: 'x'.repeat(room + 1) }) }));
 
         expect(exact.description).toBe('x'.repeat(room));
         expect(embedLength(exact)).toBe(6000);
@@ -434,7 +418,7 @@ describe('buildEmailApprovalCard — pending', () => {
     test('shows counts, a warning and only Reject when the recipients cannot fit', () => {
         const to = addresses(160);
         const cc = [{ address: 'c@example.com' }];
-        const card = buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to, cc, attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }) });
+        const card = buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to, cc, attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }) });
         const embed = embedOf(card);
 
         expect(embed.description).toBe('Too many recipients to display — approve disabled');
@@ -450,7 +434,7 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('lists an empty To and every non-empty Cc and Bcc by count, however many addresses each has, when the recipients cannot fit', () => {
-        const card = buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to: [], cc: addresses(160), bcc: addresses(2) }) });
+        const card = buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to: [], cc: addresses(160), bcc: addresses(2) }) });
 
         expect(embedOf(card).fields!.map(field => [field.name, field.value])).toEqual([
             ['From', 'Izzy <izzy@example.com>'],
@@ -465,7 +449,6 @@ describe('buildEmailApprovalCard — pending', () => {
     test('points the omitted attachments at the preview when the card links one and the recipients cannot fit', () => {
         const card = buildEmailApprovalCard({
             uid:        9,
-            edits:      0,
             state:      'pending',
             summary:    summary({ to: addresses(160), attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }),
             previewUrl: PREVIEW,
@@ -481,7 +464,7 @@ describe('buildEmailApprovalCard — pending', () => {
             ['an HTML version that does not verify', 'unverified', PREVIEW, 'HTML version could not be verified'],
             ['an HTML version that does not verify, without a preview link', 'unverified', undefined, 'HTML version could not be verified'],
         ] as const)('shows one fixed line after the Subject for %s, keeping the text snippet', (_label, html, previewUrl, line) => {
-            const embed = embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'pending', summary: summary({ html, attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }), previewUrl }));
+            const embed = embedOf(buildEmailApprovalCard({ uid: 42, state: 'pending', summary: summary({ html, attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }), previewUrl }));
 
             expect(embed.description).toBe('The body');
             expect(embed.fields?.map(field => field.name)).toEqual(['From', 'To (1)', 'Subject', 'Body', 'Attachments (1)', 'Draft']);
@@ -489,12 +472,12 @@ describe('buildEmailApprovalCard — pending', () => {
         });
 
         test('shows no line for a draft without an HTML version', () => {
-            expect(fieldValue(embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'pending', summary: summary(), previewUrl: PREVIEW })), 'Body')).toBeUndefined();
+            expect(fieldValue(embedOf(buildEmailApprovalCard({ uid: 42, state: 'pending', summary: summary(), previewUrl: PREVIEW })), 'Body')).toBeUndefined();
         });
 
         test('keeps the line on a card whose recipients cannot fit, and on a deleted card', () => {
-            const overflow = embedOf(buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to: addresses(160), html: 'unverified' }) }));
-            const deleted = embedOf(buildEmailApprovalCard({ uid: 9, edits: 0, state: 'deleted', summary: summary({ html: 'verified' }), previewUrl: PREVIEW }));
+            const overflow = embedOf(buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to: addresses(160), html: 'unverified' }) }));
+            const deleted = embedOf(buildEmailApprovalCard({ uid: 9, state: 'deleted', summary: summary({ html: 'verified' }), previewUrl: PREVIEW }));
 
             expect(fieldValue(overflow, 'Body')).toBe('HTML version could not be verified');
             expect(fieldValue(deleted, 'Body')).toBe('Has an HTML version (not shown here)');
@@ -503,13 +486,13 @@ describe('buildEmailApprovalCard — pending', () => {
         test('counts the line toward the size limit: the snippet stays at exactly 6000 characters and goes one character later', () => {
             const to = addresses(131);
             const withLine = summary({ to, snippet: '', html: 'verified' });
-            const base = embedLength(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: withLine, previewUrl: PREVIEW }))) - '(empty body)'.length;
+            const base = embedLength(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: withLine, previewUrl: PREVIEW }))) - '(empty body)'.length;
             const room = 6000 - base;
 
-            const exact = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: { ...withLine, snippet: 'x'.repeat(room) }, previewUrl: PREVIEW }));
-            const over = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: { ...withLine, snippet: 'x'.repeat(room + 1) }, previewUrl: PREVIEW }));
+            const exact = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: { ...withLine, snippet: 'x'.repeat(room) }, previewUrl: PREVIEW }));
+            const over = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: { ...withLine, snippet: 'x'.repeat(room + 1) }, previewUrl: PREVIEW }));
 
-            expect(room).toBe(6000 - embedLength(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, snippet: '' }) }))) + '(empty body)'.length - 'Body'.length - 'Has an HTML version — open the preview to see it'.length);
+            expect(room).toBe(6000 - embedLength(embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to, snippet: '' }) }))) + '(empty body)'.length - 'Body'.length - 'Has an HTML version — open the preview to see it'.length);
             expect(embedLength(exact)).toBe(6000);
             expect(exact.description).toBe('x'.repeat(room));
             expect(over.description).toBe('(body omitted to fit — see preview)');
@@ -518,7 +501,7 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test('shows counts when a single address is too long for a field', () => {
-        const card = buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to: [{ address: `${'z'.repeat(1100)}@example.com` }] }) });
+        const card = buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to: [{ address: `${'z'.repeat(1100)}@example.com` }] }) });
 
         expect(fieldValue(embedOf(card), 'To (1)')).toBe('(too many to display)');
         expect(buttonsOf(card).map(b => b.custom_id)).toEqual(['email-send-reject:9']);
@@ -527,7 +510,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
 describe('buildEmailApprovalCard — deleted', () => {
     test('is grey, titled as deleted, keeps the summary and has no buttons', () => {
-        const card = buildEmailApprovalCard({ uid: 42, edits: 3, state: 'deleted', summary: summary() });
+        const card = buildEmailApprovalCard({ uid: 42, state: 'deleted', summary: summary() });
         const embed = embedOf(card);
 
         expect(embed.title).toBe('Draft deleted — nothing will be sent');
@@ -539,13 +522,13 @@ describe('buildEmailApprovalCard — deleted', () => {
     });
 
     test('has no preview link even when given a preview URL', () => {
-        expect(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary(), previewUrl: 'https://mac.ts.net/d/42/tok' }).components).toEqual([]);
+        expect(buildEmailApprovalCard({ uid: 42, state: 'deleted', summary: summary(), previewUrl: 'https://mac.ts.net/d/42/tok' }).components).toEqual([]);
     });
 
     test('never points at a preview, even when given a preview URL, for what it leaves out', () => {
         const attachments = [{ filename: 'a', contentType: 'b', sizeBytes: 1 }];
-        const overflow = embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(160), attachments }), previewUrl: PREVIEW }));
-        const bodyOmitted = embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(136), attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW }));
+        const overflow = embedOf(buildEmailApprovalCard({ uid: 42, state: 'deleted', summary: summary({ to: addresses(160), attachments }), previewUrl: PREVIEW }));
+        const bodyOmitted = embedOf(buildEmailApprovalCard({ uid: 42, state: 'deleted', summary: summary({ to: addresses(136), attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW }));
 
         expect(fieldValue(overflow, 'Attachments (1)')).toBe('(omitted to fit)');
         expect(bodyOmitted.description).toBe('(body omitted to fit)');
@@ -553,18 +536,9 @@ describe('buildEmailApprovalCard — deleted', () => {
     });
 
     test('shows the plain warning, no buttons, when the recipients cannot fit', () => {
-        const card = buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(160) }) });
+        const card = buildEmailApprovalCard({ uid: 42, state: 'deleted', summary: summary({ to: addresses(160) }) });
 
         expect(embedOf(card).description).toBe('Too many recipients to display');
-        expect(card.components).toEqual([]);
-    });
-});
-
-describe('buildEmailApprovalCard — retired', () => {
-    test('shows a neutral grey card with no controls', () => {
-        const card = buildEmailApprovalCard({ state: 'retired' });
-
-        expect(embedOf(card)).toEqual({ title: 'Approval no longer active', color: DRAFT_GONE_GREY });
         expect(card.components).toEqual([]);
     });
 });
@@ -583,8 +557,8 @@ describe('buildEmailApprovalCard — superseded', () => {
 });
 
 describe('buildDraftGoneEmbed', () => {
-    test('is a grey "no longer exists" embed', () => {
-        expect(buildDraftGoneEmbed().toJSON()).toEqual({ title: 'Draft no longer exists — nothing was sent', color: 0x99_AA_B5 });
+    test('is a grey "no longer exists" embed, which does not say that nothing was sent: a newer version may have been', () => {
+        expect(buildDraftGoneEmbed().toJSON()).toEqual({ title: 'Draft no longer exists — nothing was approved or rejected', color: 0x99_AA_B5 });
     });
 });
 
@@ -634,7 +608,7 @@ describe('currentCardDraftUid', () => {
     });
 
     test('reads the controls of a card it built', () => {
-        const card = buildEmailApprovalCard({ uid: 77, edits: 0, state: 'pending', summary: summary() });
+        const card = buildEmailApprovalCard({ uid: 77, state: 'pending', summary: summary() });
         const rows = card.components.map(row => ({ components: row.toJSON().components.map(c => ({ customId: (c as APIButtonComponentWithCustomId).custom_id })) }));
 
         expect(currentCardDraftUid({ components: rows })).toBe(77);

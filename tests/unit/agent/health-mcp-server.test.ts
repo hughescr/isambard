@@ -1,22 +1,9 @@
 import { describe, test, expect } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createHealthMCPServer } from '../../../src/agent/health-mcp-server';
 import type { ServiceHealthRegistry } from '../../../src/services/health-registry';
 import { makeHealthEntry, makeHealthRegistry } from '../../helpers/fake-health-registry';
+import { getTool, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, unknown> }
-    annotations: Record<string, boolean | string>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
-
-function getTool(server: ReturnType<typeof createHealthMCPServer>, name: string): RegisteredTool {
-    const instance = server.instance as unknown as RegisteredToolInstance;
-    return instance._registeredTools[name];
-}
 
 describe('createHealthMCPServer', () => {
     test('creates a server named health', () => {
@@ -27,7 +14,7 @@ describe('createHealthMCPServer', () => {
 
     test('creates a server at version 1.0.0', () => {
         const server = createHealthMCPServer({ healthRegistry: makeHealthRegistry() });
-        expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+        expect(serverVersion(server)).toBe('1.0.0');
     });
 
     test('registers a getServiceHealth tool with the documented description', () => {

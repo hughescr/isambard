@@ -8,8 +8,7 @@ import { EmailReviewHandler } from '@/integrations/discord/approvals/email-revie
 import type { EmailMetadata } from '@/integrations/email/types';
 import type { WildDuckClient } from '@/integrations/email/wildduck-client';
 import { encodeCustomId } from '@/utils';
-// Craig's Discord user ID used in tests
-const CRAIG_ID = '111111111111111111';
+
 const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
 
 // ---------------------------------------------------------------------------
@@ -25,17 +24,14 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
-        uid:            42,
-        messageId:      '<test@example.com>',
-        from:           { name: 'Alice Sender', address: 'alice@example.com' },
-        to:             [{ address: 'me@rungie.com' }],
-        cc:             [],
-        subject:        'Hello there',
-        date:           new Date('2025-01-15T10:00:00Z'),
-        bodyText:       'Test body.',
-        hasAttachments: false,
-        headers:        {},
-        attachments:    [],
+        uid:      42,
+        from:     { name: 'Alice Sender', address: 'alice@example.com' },
+        to:       [{ address: 'me@rungie.com' }],
+        cc:       [],
+        subject:  'Hello there',
+        date:     new Date('2025-01-15T10:00:00Z'),
+        bodyText: 'Test body.',
+        headers:  {},
         ...overrides,
     };
 }
@@ -44,7 +40,7 @@ function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
 // Mock factories
 // ---------------------------------------------------------------------------
 
-function makeInteraction(customId: string, userId: string = CRAIG_ID): {
+function makeInteraction(customId: string): {
     interaction: ButtonInteraction
     deferUpdate: ReturnType<typeof mock>
     editReply:   ReturnType<typeof mock>
@@ -57,7 +53,6 @@ function makeInteraction(customId: string, userId: string = CRAIG_ID): {
     const reply       = mock(async () => ({}));
     const interaction = {
         customId,
-        user: { id: userId },
         deferUpdate,
         editReply,
         followUp,
@@ -99,66 +94,13 @@ describe('EmailReviewHandler.handleButton()', () => {
     });
 
     // -------------------------------------------------------------------------
-    // M4 - Auth check
-    // -------------------------------------------------------------------------
-
-    describe('auth check', () => {
-        test('rejects non-Craig user with ephemeral reply and no WildDuck calls', async () => {
-            const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const { interaction, reply, editReply, deferUpdate } = makeInteraction('email-trash:42:Review', 'other-user-id');
-
-            await handler.handleButton(interaction);
-
-            expect(reply).toHaveBeenCalledTimes(1);
-            const replyArg = reply.mock.calls[0]?.[0] as { content: string, flags: MessageFlags };
-            expect(replyArg.content).toBe('Only the admin can review emails.');
-            expect(replyArg.flags).toBe(MessageFlags.Ephemeral);
-            expect(wildDuck.moveMessage).not.toHaveBeenCalled();
-            expect(deferUpdate).not.toHaveBeenCalled();
-            expect(editReply).not.toHaveBeenCalled();
-        });
-
-        test('allows Craig user to proceed normally', async () => {
-            const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const { interaction, reply, deferUpdate } = makeInteraction('email-trash:42:Review', CRAIG_ID);
-
-            await handler.handleButton(interaction);
-
-            expect(reply).not.toHaveBeenCalled();
-            expect(deferUpdate).toHaveBeenCalledTimes(1);
-            expect(wildDuck.moveMessage).toHaveBeenCalled();
-        });
-
-        test('uses the configured adminDiscordUserId, not a hardcoded constant', async () => {
-            const customUserId = 'custom-user-id-99999';
-            const wildDuck     = makeWildDuck();
-            const handler      = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: customUserId, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-
-            // Custom configured user should be allowed
-            const { interaction: allowedInteraction, reply: allowedReply } = makeInteraction('email-trash:42:Review', customUserId);
-            await handler.handleButton(allowedInteraction);
-            expect(allowedReply).not.toHaveBeenCalled();
-            expect(wildDuck.moveMessage).toHaveBeenCalled();
-
-            // Default CRAIG_ID should be rejected since different user configured
-            wildDuck.moveMessage.mockClear();
-            const { interaction: rejectedInteraction, reply: rejectedReply } = makeInteraction('email-trash:42:Review', CRAIG_ID);
-            await handler.handleButton(rejectedInteraction);
-            expect(rejectedReply).toHaveBeenCalledTimes(1);
-            expect(wildDuck.moveMessage).not.toHaveBeenCalled();
-        });
-    });
-
-    // -------------------------------------------------------------------------
     // email-trash button
     // -------------------------------------------------------------------------
 
     describe('email-trash button', () => {
         test('moves email from Review to Trash', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
@@ -168,7 +110,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('moves email from Quarantine to Trash', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-trash:42:Quarantine');
 
             await handler.handleButton(interaction);
@@ -178,7 +120,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('calls deferUpdate immediately and updates embed with red color and Trashed title', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, deferUpdate, editReply } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
@@ -195,7 +137,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
@@ -211,7 +153,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('email-junk button', () => {
         test('moves email from Review to Junk', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-junk:42:Review');
 
             await handler.handleButton(interaction);
@@ -221,7 +163,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('calls deferUpdate immediately and updates embed with red color and Junked title', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, deferUpdate, editReply } = makeInteraction('email-junk:42:Review');
 
             await handler.handleButton(interaction);
@@ -238,7 +180,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-junk:42:Review');
 
             await handler.handleButton(interaction);
@@ -254,7 +196,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('email-allow button', () => {
         test('moves email from Review to CleanInbox', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-allow:42:Review');
 
             await handler.handleButton(interaction);
@@ -264,7 +206,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('moves email from Quarantine to CleanInbox', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-allow:42:Quarantine');
 
             await handler.handleButton(interaction);
@@ -274,7 +216,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('calls deferUpdate immediately and updates embed with green color and Allowed title', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, deferUpdate, editReply } = makeInteraction('email-allow:42:Review');
 
             await handler.handleButton(interaction);
@@ -291,7 +233,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allow:42:Review');
 
             await handler.handleButton(interaction);
@@ -307,7 +249,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('email-allowlist button', () => {
         test('fetches email to get sender address from Review folder', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -317,7 +259,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('moves email from Review to CleanInbox', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -328,7 +270,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('moves message to CleanInbox and shows success embed', async () => {
             const email     = makeEmail({ from: { name: 'Alice Sender', address: 'alice@example.com' } });
             const wildDuck  = makeWildDuck(email);
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -341,7 +283,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const email     = makeEmail({ from: { address: 'alice@example.com' } });
             const wildDuck  = makeWildDuck(email);
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -352,7 +294,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('calls deferUpdate immediately and updates embed with green color and allowlist title', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, deferUpdate, editReply } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -369,7 +311,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('allowlist handler moves message and shows success embed (allowlist addition is a separate saga flow)', async () => {
             const email    = makeEmail({ from: { name: 'Alice Sender', address: 'alice@example.com' } });
             const wildDuck = makeWildDuck(email);
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -387,7 +329,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const email     = makeEmail({ from: { name: 'Alice Sender', address: 'alice@example.com' } });
             const wildDuck  = makeWildDuck(email);
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -401,7 +343,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const email     = makeEmail({ from: { name: '', address: 'alice@example.com' } });
             const wildDuck  = makeWildDuck(email);
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -419,7 +361,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('invalid folder in customId', () => {
         test('replies with error for invalid folder and no WildDuck calls', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, reply, editReply, deferUpdate } = makeInteraction('email-trash:42:InvalidFolder');
 
             await handler.handleButton(interaction);
@@ -435,7 +377,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('replies with error when folder part is missing', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, reply, editReply, deferUpdate } = makeInteraction('email-trash:42');
 
             await handler.handleButton(interaction);
@@ -457,7 +399,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('folder value with a space', () => {
         test('allows a customId built through encodeCustomId with the "Sent Mail" folder value', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const customId  = encodeCustomId({ prefix: 'email-allow', id: '42', value: EmailFolder.Sent });
             const { interaction } = makeInteraction(customId);
 
@@ -474,7 +416,7 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('invalid UID in customId', () => {
         test('ignores email-trash button with missing UID part', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction('email-trash');
 
             await handler.handleButton(interaction);
@@ -485,7 +427,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('ignores email-allow button with non-numeric UID', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction('email-allow:notanumber:Review');
 
             await handler.handleButton(interaction);
@@ -496,7 +438,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('parses UID with explicit base-10 radix (hex-looking UID is not auto-detected as hex)', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-trash:0x10:Review');
 
             await handler.handleButton(interaction);
@@ -515,7 +457,7 @@ describe('EmailReviewHandler.handleButton()', () => {
         test('ignores buttons that do not match email-* pattern', async () => {
             const wildDuck  = makeWildDuck();
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction, editReply } = makeInteraction('question:abc:opt1');
 
             await handler.handleButton(interaction);
@@ -527,7 +469,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('ignores email-unknown button', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction('email-unknown:42:Review');
 
             await handler.handleButton(interaction);
@@ -537,15 +479,12 @@ describe('EmailReviewHandler.handleButton()', () => {
     });
 
     describe('public completion and ordering boundaries', () => {
-        test.each([
-            ['non-admin rejection', 'email-trash:42:Review', 'other-user-id'],
-            ['invalid-folder rejection', 'email-trash:42:InvalidFolder', CRAIG_ID],
-        ])('waits for the %s reply before completing', async (_label, customId, userId) => {
+        test('waits for the invalid-folder rejection reply before completing', async () => {
             const replyStarted = Promise.withResolvers<void>();
             const replyGate    = Promise.withResolvers<object>();
             const wildDuck     = makeWildDuck();
-            const handler      = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const { interaction } = makeInteraction(customId, userId);
+            const handler      = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const { interaction } = makeInteraction('email-trash:42:InvalidFolder');
             // eslint-disable-next-line typescript/no-deprecated -- discord.js marks the fetchReply overload deprecated; this test gates the method mock without using fetchReply
             interaction.reply = mock(() => {
                 replyStarted.resolve();
@@ -571,7 +510,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const deferStarted = Promise.withResolvers<void>();
             const deferGate    = Promise.withResolvers<object>();
             const wildDuck     = makeWildDuck();
-            const handler      = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler      = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction('email-trash:42:Review');
             // eslint-disable-next-line typescript/no-deprecated -- discord.js marks the fetchReply overload deprecated; this test gates the method mock without using fetchReply
             interaction.deferUpdate = mock(() => {
@@ -600,7 +539,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 moveStarted.resolve();
                 return moveGate.promise;
             });
-            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction(customId);
             let completed = false;
             const operation = handler.handleButton(interaction).then((): void => {
@@ -628,7 +567,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const editStarted = Promise.withResolvers<void>();
             const editGate    = Promise.withResolvers<object>();
             const wildDuck    = makeWildDuck();
-            const handler     = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler     = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction } = makeInteraction(customId);
             interaction.editReply = mock(() => {
                 editStarted.resolve();
@@ -659,7 +598,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 return moveGate.promise;
             });
             const allowlistHandler = makeAllowlistInteractionHandler();
-            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allowlist:42:Review');
             const operation = handler.handleButton(interaction);
 
@@ -681,7 +620,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 approvalStarted.resolve();
                 return approvalGate.promise;
             });
-            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
+            const handler = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, allowlistInteractionHandler: allowlistHandler });
             const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
             const operation = handler.handleButton(interaction);
 
@@ -712,7 +651,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 getFullMessage: mock(async () => makeEmail()),
             } as unknown as WildDuckClient;
             return {
-                handler:           new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler }),
+                handler:           new EmailReviewHandler({ wildDuckClient, allowlistInteractionHandler }),
                 startFromApproval: allowlistInteractionHandler.startFromApproval as unknown as ReturnType<typeof mock>,
             };
         }
@@ -755,7 +694,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             const moveMessage = mock(async () => undefined);
             const allowlistInteractionHandler = makeAllowlistInteractionHandler();
             const wildDuckClient = { moveMessage, getFullMessage: mock(async () => null) } as unknown as WildDuckClient;
-            const handler = new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler });
+            const handler = new EmailReviewHandler({ wildDuckClient, allowlistInteractionHandler });
             const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
 
             await handler.handleButton(interaction);
@@ -774,7 +713,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 }),
                 getFullMessage: mock(async () => null),
             } as unknown as WildDuckClient;
-            const handler = new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler = new EmailReviewHandler({ wildDuckClient, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply } = makeInteraction(action === 'move' ? 'email-trash:42:Review' : 'email-allowlist:42:Review');
             const editGate = Promise.withResolvers<object>();
             editReply.mockReturnValue(editGate.promise);
@@ -831,7 +770,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             });
             const getFullMessage = mock(async () => makeEmail());
             const wildDuckConn   = { moveMessage, getFullMessage } as unknown as WildDuckClient;
-            const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, editReply, followUp, deferUpdate } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
@@ -852,7 +791,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 throw new Error('WildDuck failure');
             });
             const wildDuckConn   = { moveMessage, getFullMessage: mock(async () => makeEmail()) } as unknown as WildDuckClient;
-            const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
             const { interaction, followUp } = makeInteraction('email-trash:42:Review');
             const gate = Promise.withResolvers<object>();
             followUp.mockReturnValue(gate.promise);

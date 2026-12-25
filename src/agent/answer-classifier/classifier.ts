@@ -34,9 +34,8 @@ export class AnswerClassifier {
         // Layer 2: Heuristics
         const text = message.content.trim().toLowerCase();
 
-        // Answer patterns - short affirmative/negative responses, direct answers
-        // Longer alternatives first to avoid substring matches
-        const answerPatterns = /^(?:yes|nope|yep|okay|sure|i think|because|it's|they're|that's|maybe|probably|definitely|of course|no|ok|\d+(?:\.\d+)?$)/i;
+        // Answer phrases end at a word boundary; numeric answers must match the whole message.
+        const answerPatterns = /^(?:(?:yes|nope|yep|okay|sure|i think|because|it's|they're|that's|maybe|probably|definitely|of course|not really|no|ok)\b|\d+(?:\.\d+)?$)/i;
 
         // Interruption patterns - topic changes, new questions
         const interruptPatterns = /^(?:by the way|also|new topic|different question|hey|@|unrelated|actually|wait|hold on|sorry to interrupt)/i;

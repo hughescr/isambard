@@ -9,11 +9,11 @@ import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { Client } from 'discord.js';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
+import { networkGuard } from '../helpers/network-guard';
 import * as frames from '../helpers/sdk-frames';
 import { callSdkTool } from '../helpers/sdk-mcp-client';
 import { mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger, mockQuery, textContent } from '../setup';
-import * as pluginLoader from '@/agent/plugin-loader';
 import { createChannelId, type ChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
 import { sessionConfigSchema, type Config } from '@/config/schemas';
@@ -203,47 +203,25 @@ function preserveEnvironment(): () => void {
     };
 }
 
-/** Saves the database key that `withholdDatabaseKey` keeps on the global object, and returns what puts it back. */
-function preserveDatabaseKey(): () => void {
-    const host = globalThis as { __isambardDatabaseEncryptionKey?: string };
-    const saved = host.__isambardDatabaseEncryptionKey;
-    return () => {
-        if(saved === undefined) {
-            delete host.__isambardDatabaseEncryptionKey;
-        } else {
-            host.__isambardDatabaseEncryptionKey = saved;
-        }
-    };
-}
-
 describe('an application whose bot becomes ready', () => {
     let app: App | undefined;
     let db: Database;
     let discord: ReturnType<typeof fakeDiscord>;
     let sessions: FakeQuery[];
     let restore: (() => void)[] = [];
-    /** Every request that the application made; the fake refuses them all. */
-    let requests: string[];
     /** What the database held when it was closed: the last moment at which anything could be saved. */
     let savedAtClose: { journal: Row[], outbox: Row[], resume: Row[], sessionsClosed: number } | undefined;
 
     beforeEach(() => {
         app = undefined;
         savedAtClose = undefined;
-        requests = [];
         const query = mockQuery.getMockImplementation()!;
         restore = [
             preserveEnvironment(),
-            preserveDatabaseKey(),
             // Put back by hand, because a reset leaves the shared mock without its default generator.
             () => mockQuery.mockReset().mockImplementation(query),
         ];
         jest.useFakeTimers();
-        // The application takes `fetch` when it is built, so this comes first.
-        jest.spyOn(globalThis, 'fetch').mockImplementation((async (request: string | URL | Request) => {
-            requests.push(request instanceof Request ? request.url : String(request));
-            throw new Error('this test has no network');
-        }) as unknown as typeof fetch); // boundary cast: the type of fetch has more members
     });
 
     afterEach(async () => {
@@ -257,9 +235,6 @@ describe('an application whose bot becomes ready', () => {
         }
         if(stopped.status === 'rejected') {
             throw stopped.reason;
-        }
-        if(requests.length > 0) {
-            throw new Error(`unexpected requests: ${requests.join(', ')}`);
         }
     });
 
@@ -289,7 +264,6 @@ describe('an application whose bot becomes ready', () => {
         mockQuery.mockImplementation(queryFn as unknown as Parameters<typeof mockQuery.mockImplementation>[0]); // boundary cast: the shared mock has the type of its default generator
         jest.spyOn(discordClientModule, 'createDiscordClient').mockReturnValue(discord.client);
         jest.spyOn(registerCommandsModule, 'registerAllCommands').mockResolvedValue(undefined);
-        jest.spyOn(pluginLoader, 'loadPlugins').mockResolvedValue([]);
         jest.spyOn(configLoader, 'loadConfig').mockReturnValue(config);
         app = await createApp();
     }
@@ -434,6 +408,31 @@ describe('an application whose bot becomes ready', () => {
         expect(savedAtClose!.journal.map(entry => entry.type)).toEqual(['session_opened', 'session_ended', 'shutdown']);
     });
 
+    test('a stop cuts short a start that is still under way: a bot that becomes ready later opens no session', async () => {
+        await build();
+        const commands = Promise.withResolvers<undefined>();
+        const registering = jest.spyOn(registerCommandsModule, 'registerAllCommands').mockReturnValue(commands.promise);
+        const starting = app!.start();
+        await until('the start registers the commands', () => registering.mock.calls.length > 0);
+
+        const stopping = stop();
+        discord.events.emit('clientReady', discord.client);
+        await settle();
+        const whileStarting = [stopping.done, savedAtClose, sessions.length];
+
+        // A session that opened by mistake gets its answer, and nothing is checked before the stop has
+        // finished: an open that is never answered would end the whole test run at its time limit.
+        for(const session of sessions) {
+            session.emit(frames.init(SESSION));
+        }
+        commands.resolve(undefined);
+        await starting;
+        await finish(stopping);
+        expect(whileStarting).toEqual([false, undefined, 0]);
+        expect(savedAtClose).toEqual({ journal: [], outbox: [], resume: [], sessionsClosed: 0 });
+        expect(sessions).toEqual([]);
+    });
+
     test('a message that a tool is still sending at the stop, and that then fails, is in the outbox before the database closes', async () => {
         await build();
         const session = await becomeReady();
@@ -542,7 +541,7 @@ describe('an application whose bot becomes ready', () => {
 
         // The download fails, because the test has no network; Izzy is told of the attachment.
         expect(prompts(session)).toEqual([expect.stringContaining('photo.png')]);
-        expect(requests.splice(0)).toEqual(['https://cdn.discordapp.com/photo.png']);
+        expect(networkGuard.takeRequests()).toEqual(['https://cdn.discordapp.com/photo.png']);
     });
 
     test.each([['is not stored yet', false], ['is stored as not muted', true]])('ordinary messages in the admin review channel, sent while the session still opens, never reach Izzy when the channel %s; a mention there does', async (_state, isStored) => {
@@ -945,6 +944,117 @@ describe('an application whose bot becomes ready', () => {
         });
     });
 
+    /** The process of the open session number `index` dies and cannot be resumed. Returns the last attempt to replace it, still opening. */
+    async function loseAllButTheLastAttempt(index: number): Promise<FakeQuery> {
+        const next = sessions.length;
+        sessions[index].fail(new Error('the CLI crashed'));
+        const resumed = await opening(next);
+        resumed.fail(new Error('the CLI does not start'));
+        return opening(next + 1);
+    }
+
+    /** The process of the open session number `index` dies, and neither attempt to replace it starts. */
+    async function lose(index: number): Promise<void> {
+        const fresh = await loseAllButTheLastAttempt(index);
+        fresh.fail(new Error('the CLI does not start'));
+    }
+
+    test('a conversation session that cannot be reopened is reported to Craig, and the application stops and exits with code 1', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        await becomeReady();
+        await lose(0);
+        await until('the process ends', () => exit.mock.calls.length > 0);
+
+        expect(exit.mock.calls).toEqual([[1]]);
+        expect(discord.posts).toEqual([{ channel: ADMIN, content: expect.stringMatching(new RegExp(`^<@${CRAIG}> Izzy's conversation session ended at <t:\\d+:f> and could not be reopened, so Izzy shut down\\.`)) }]);
+        expect(savedAtClose!.journal.map(entry => entry.type)).toEqual(['session_opened', 'session_ended', 'shutdown']);
+        expect(sessions).toHaveLength(3);
+    });
+
+    test('a perch session that cannot be reopened is reported to Craig and starts no more slots, and Izzy still answers', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
+        const conversation = await startOpening();
+        conversation.emit(frames.init(SESSION));
+        const perch = await opening(1);
+        perch.emit(frames.init(PERCH_SESSION));
+        await sessionsAttached();
+        await lose(1);
+        await until('Craig is told', () => discord.posts.length > 0);
+
+        expect(discord.posts).toEqual([{ channel: ADMIN, content: expect.stringMatching(new RegExp(`^<@${CRAIG}> Izzy's perch session ended at <t:\\d+:f> and could not be reopened\\.`)) }]);
+        mockLogger.info.mockClear();
+        jest.advanceTimersByTime(3 * 3_600_000);
+        await settle();
+        expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Starting perch slot');
+
+        await ask(conversation, 'Hello Izzy');
+        conversation.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+        await until('the answer is posted', () => discord.posts.length === 2);
+        expect(discord.posts[1]).toEqual({ channel: DM, content: 'Hello Craig' });
+        expect(exit).not.toHaveBeenCalled();
+    });
+
+    test('a report of a lost session that the admin channel cannot take is logged as an error', async () => {
+        jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        await becomeReady();
+        jest.spyOn(discord.client.channels, 'fetch').mockResolvedValue(null);
+        await lose(0);
+        await until('the process ends', () => jest.mocked(process.exit).mock.calls.length > 0);
+
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+        expect(mockLogger.error).toHaveBeenCalledWith({ error: expect.stringContaining(ADMIN), msg: 'Could not tell the owner that a session was lost' });
+    });
+
+    // The stop that is under way closes the sessions and the database, so an exit here would cut it short.
+    test.each([['conversation', 0], ['perch', 1]] as const)('a %s session that is lost after a stop has begun is not reported and does not end the process', async (_name, index) => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
+        const conversation = await startOpening();
+        conversation.emit(frames.init(SESSION));
+        const perch = await opening(1);
+        perch.emit(frames.init(PERCH_SESSION));
+        await sessionsAttached();
+        const lastAttempt = await loseAllButTheLastAttempt(index);
+
+        const stopping = stop();
+        lastAttempt.fail(new Error('the CLI does not start'));
+        await finish(stopping);
+
+        expect(exit).not.toHaveBeenCalled();
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+    });
+
+    test('a session that is lost while a stop waits for the start to finish does not end the process', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        const commands = Promise.withResolvers<undefined>();
+        jest.spyOn(registerCommandsModule, 'registerAllCommands').mockReturnValue(commands.promise);
+        const starting = app!.start();
+        await until('the application registers its commands', () => jest.mocked(registerCommandsModule.registerAllCommands).mock.calls.length > 0);
+        discord.events.emit('clientReady', discord.client);
+        const session = await opening(0);
+        session.emit(frames.init(SESSION));
+        await sessionsAttached();
+        const lastAttempt = await loseAllButTheLastAttempt(0);
+
+        const stopping = stop();
+        lastAttempt.fail(new Error('the CLI does not start'));
+        await settle();
+        expect([stopping.done, savedAtClose]).toEqual([false, undefined]);
+        commands.resolve(undefined);
+        await starting;
+        await finish(stopping);
+
+        expect(exit).not.toHaveBeenCalled();
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+    });
+
     test('a message queued while Discord was away is posted once Discord comes online', async () => {
         await build();
         await new OutboxBackend(db).enqueue({
@@ -954,10 +1064,8 @@ describe('an application whose bot becomes ready', () => {
             service:     'discord',
             destination: DM,
             payload:     { text: 'Sent while you were away' },
-            priority:    'high',
             dedupeKey:   'waiting',
             progress:    { attemptCount: 0, deliveryToken: 'waiting' },
-            epoch:       0,
         });
         await settle();
         expect(discord.posts).toEqual([]);

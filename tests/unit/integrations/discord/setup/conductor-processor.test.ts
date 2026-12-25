@@ -7,14 +7,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { Message } from 'discord.js';
-import { DateTime } from 'luxon';
 import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import * as agentModule from '@/agent';
 import {
-    type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
+    type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type EventsDelta, type StateTopSetDelta, type StateTopSetRead, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
 } from '@/agent';
 import type { Envelope } from '@/agent/session/types';
-import { createLocalDate, createLocalDateTime, formatCalendarContext, type CalendarEvent } from '@/integrations/caldav';
+import type { CalendarEvent } from '@/integrations/caldav';
 import { MessageCoordinator } from '@/integrations/discord/message-coordinator';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from '@/integrations/discord/setup/conductor-processor';
 import type { ResolvedDiscordNames } from '@/integrations/discord/setup/discord-envelope-provider';
@@ -61,6 +60,12 @@ class FakeConductor implements Conductor {
         }));
     }
 
+    /** Completes the newest still-pending `submit()` call before the older ones. */
+    settleNewest(): Envelope {
+        this.pending.unshift(...this.pending.splice(-1));
+        return this.settleOldest();
+    }
+
     /** Resolves the oldest still-pending `submit()` call with the result `build` makes for its envelope id. */
     settleOldestWith(build: (envelopeId: string) => TurnResult): Envelope {
         const next = this.pending.shift();
@@ -98,11 +103,21 @@ class FakeConductor implements Conductor {
 
     shutdown = (): Promise<void> => Promise.resolve();
 
-    private thresholdPercent = 60;
-    getCompactionThresholdPercent = (): number => this.thresholdPercent;
-    setCompactionThresholdPercent = (percent: number): void => { this.thresholdPercent = percent; };
     compactionStarted = (): void => { throw new Error('FakeConductor.compactionStarted is unused by conductor-processor.ts'); };
     compactionCompleted = (): void => { throw new Error('FakeConductor.compactionCompleted is unused by conductor-processor.ts'); };
+}
+
+/** When {@link makeContextPolicy}'s `eventsDelta` read the events. */
+const EVENTS_READ_AT_MS = 777;
+
+/** What `eventsDelta()` resolves with for `events`. */
+function eventsDeltaOf(events: string[]): EventsDelta {
+    return { events, readAtMs: EVENTS_READ_AT_MS };
+}
+
+/** What `stateTopSetDelta()` resolves with for `delta`. */
+function stateReadOf(delta: StateTopSetDelta): StateTopSetRead {
+    return { delta, sequence: 1, fingerprints: new Map([['state/a', 'fp-a']]) };
 }
 
 function makeContextPolicy(overrides: Partial<ContextPolicy> = {}): ContextPolicy {
@@ -110,13 +125,14 @@ function makeContextPolicy(overrides: Partial<ContextPolicy> = {}): ContextPolic
         shouldInjectUserMemory: jest.fn(() => true),
         markInjected:           jest.fn(),
         resetAll:               jest.fn(),
-        eventsDelta:            jest.fn(() => Promise.resolve([])),
+        eventsDelta:            jest.fn(() => Promise.resolve(eventsDeltaOf([]))),
         markEventsSeen:         jest.fn(),
         eventsSinceMs:          jest.fn(() => undefined),
         markEventsSeenAt:       jest.fn(),
-        stateTopSetDelta:       jest.fn(() => Promise.resolve({ added: [], removed: [], changed: [] })),
-        markStateTopSetSeen:    jest.fn(() => Promise.resolve()),
-        calendarDelta:          jest.fn(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false })),
+        stateTopSetDelta:       jest.fn(() => Promise.resolve(stateReadOf({ added: [], removed: [], changed: [] }))),
+        markStateTopSetSeen:    jest.fn(),
+        markStateReseeded:      jest.fn(),
+        calendarAgenda:         jest.fn(() => Promise.resolve(undefined)),
         markCalendarSeen:       jest.fn(),
         healthNote:             jest.fn(() => undefined),
         markHealthSeen:         jest.fn(),
@@ -210,8 +226,7 @@ describe('createConductorProcessor', () => {
         processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator = new MessageCoordinator({ debounceMs: 100 });
-        coordinator.setProcessor(processor);
+        coordinator = new MessageCoordinator({ debounceMs: 100, processor: (...args) => processor(...args) });
     });
 
     afterEach(() => {
@@ -423,7 +438,7 @@ describe('createConductorProcessor', () => {
         const noInjectProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(noInjectProcessor);
+        processor = noInjectProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -450,7 +465,7 @@ describe('createConductorProcessor', () => {
         const statefulProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(statefulProcessor);
+        processor = statefulProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -496,11 +511,11 @@ describe('createConductorProcessor', () => {
     it('passes newEvents through to buildDiscordEnvelope verbatim when eventsDelta() resolves a non-empty array', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const events = ['- event one', '- event two'];
-        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(events)) });
+        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(eventsDeltaOf(events))) });
         const eventsProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(eventsProcessor);
+        processor = eventsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -511,10 +526,10 @@ describe('createConductorProcessor', () => {
     it('passes a singleton event delta through to the envelope', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const events = ['- one new event'];
-        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(events)) });
-        coordinator.setProcessor(createConductorProcessor({
+        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(eventsDeltaOf(events))) });
+        processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        }));
+        });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -528,7 +543,7 @@ describe('createConductorProcessor', () => {
         const emptyChannelsProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(emptyChannelsProcessor);
+        processor = emptyChannelsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -549,9 +564,9 @@ describe('createConductorProcessor', () => {
     it('includes a singleton resolved channel list in the envelope', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         envelopeProvider = makeEnvelopeProvider({ channelList: jest.fn(() => Promise.resolve(['general'])) });
-        coordinator.setProcessor(createConductorProcessor({
+        processor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        }));
+        });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -562,11 +577,11 @@ describe('createConductorProcessor', () => {
     it('fetches stateTopSetDelta() alongside eventsDelta() and passes its resolved value through to buildDiscordEnvelope\'s stateChanged param', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: ['state/one'], removed: ['state/two'], changed: ['state/three'] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const stateChangedProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(stateChangedProcessor);
+        processor = stateChangedProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -584,23 +599,130 @@ describe('createConductorProcessor', () => {
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: undefined }));
     });
 
-    it('marks the state top set seen for a completed (non-withdrawn) turn', async () => {
+    it('marks exactly what the envelope\'s reads covered as seen for a completed (non-withdrawn) turn', async () => {
+        const stateRead = stateReadOf({ added: [], removed: [], changed: [] });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateRead)) });
+        processor = createConductorProcessor({
+            conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
+        });
+
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
+        expect(contextPolicy.markStateTopSetSeen).not.toHaveBeenCalled();
         conductor.settleOldest();
         await flush();
 
+        expect(contextPolicy.markEventsSeen).toHaveBeenCalledWith(EVENTS_READ_AT_MS);
         expect(contextPolicy.markStateTopSetSeen).toHaveBeenCalledTimes(1);
+        expect((contextPolicy.markStateTopSetSeen as ReturnType<typeof jest.fn>).mock.calls[0][0]).toBe(stateRead);
+    });
+
+    describe('notes that the other session writes during a turn (#270)', () => {
+        let events: { path: string, content: string, updatedAt: string }[];
+        let state: { path: string, contentFingerprint: string }[];
+
+        function writeEvent(path: string): void {
+            events.push({ path, content: `content of ${path}`, updatedAt: new Date(Date.now()).toISOString() });
+        }
+
+        /** Starts a turn for `messageId` and returns the text of its envelope with the promise that settles with the turn. */
+        async function startTurn(messageId: string, signal: AbortSignal = new AbortController().signal) {
+            const settled = processor([makeContext({ messageId })], null, signal);
+            await flush();
+            return { settled, text: conductor.submitCalls.at(-1)!.envelope.text };
+        }
+
+        beforeEach(async () => {
+            events = [];
+            state = [{ path: '/state/plan', contentFingerprint: 'v1' }];
+            const policy = createContextPolicy({
+                now:            () => Date.now(),
+                contextBuilder: {
+                    loadRecentEventsSince: (windowMs, _limit, now) => Promise.resolve(
+                        events.filter(event => Date.parse(event.updatedAt) >= now!.getTime() - windowMs) as never
+                    ),
+                    loadStateTopSet:    () => Promise.resolve([...state] as never),
+                    loadCalendarAgenda: () => Promise.resolve({ events: [], failed: [], unread: [] }),
+                },
+            });
+            processor = createConductorProcessor({
+                conductor, contextPolicy: policy, envelopeProvider, contextBuilder, resolveTimezone, logger,
+            });
+            // A first turn, so that both marks exist.
+            const { settled } = await startTurn('msg-first');
+            conductor.settleOldest();
+            await settled;
+            jest.setSystemTime(2000);
+        });
+
+        it('shows an event and a state change that were written during a turn in the next turn, once', async () => {
+            const during = await startTurn('msg-1');
+            jest.setSystemTime(3000);
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            jest.setSystemTime(4000);
+            conductor.settleOldest();
+            await during.settled;
+
+            const next = await startTurn('msg-2');
+            conductor.settleOldest();
+            await next.settled;
+            jest.setSystemTime(5000);
+            const last = await startTurn('msg-3');
+
+            expect(during.text).not.toContain('/events/perch-note');
+            expect(next.text).toContain('content of /events/perch-note');
+            expect(next.text).toContain('/state/plan');
+            expect(last.text).not.toContain('/events/perch-note');
+            expect(last.text).not.toContain('/state/plan');
+        });
+
+        it('shows them again after a withdrawn turn', async () => {
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            const abort = new AbortController();
+            const withdrawn = await startTurn('msg-1', abort.signal);
+            jest.setSystemTime(3000);
+            abort.abort();
+            await withdrawn.settled;
+
+            const next = await startTurn('msg-2');
+
+            expect(withdrawn.text).toContain('/events/perch-note');
+            expect(next.text).toContain('/events/perch-note');
+            expect(next.text).toContain('/state/plan');
+        });
+
+        it('keeps the marks of the newer turn when an older one ends after it', async () => {
+            const older = await startTurn('msg-1');
+            jest.setSystemTime(3000);
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            jest.setSystemTime(4000);
+            const newer = await startTurn('msg-2');
+            conductor.settleNewest();
+            await newer.settled;
+            conductor.settleOldest();
+            await older.settled;
+            jest.setSystemTime(5000);
+
+            const next = await startTurn('msg-3');
+
+            expect(newer.text).toContain('/events/perch-note');
+            expect(newer.text).toContain('/state/plan');
+            expect(next.text).not.toContain('/events/perch-note');
+            expect(next.text).not.toContain('/state/plan');
+        });
     });
 
     it('passes stateChanged through to buildDiscordEnvelope when only added is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: ['state/x'], removed: [], changed: [] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const addedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(addedOnlyProcessor);
+        processor = addedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -611,11 +733,11 @@ describe('createConductorProcessor', () => {
     it('passes stateChanged through to buildDiscordEnvelope when only removed is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: [], removed: ['state/y'], changed: [] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const removedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(removedOnlyProcessor);
+        processor = removedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -636,11 +758,11 @@ describe('createConductorProcessor', () => {
     it('passes stateChanged through to buildDiscordEnvelope when only one of the three delta lists is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: [], removed: [], changed: ['state/x'] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const singleChangeProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(singleChangeProcessor);
+        processor = singleChangeProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -648,53 +770,7 @@ describe('createConductorProcessor', () => {
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
     });
 
-    it('does not drop a completed turn\'s response when markStateTopSetSeen rejects; logs a warning and still marks the memory injection instead', async () => {
-        const markStateTopSetSeenError = new Error('database throttled');
-        contextPolicy = makeContextPolicy({ markStateTopSetSeen: jest.fn(() => Promise.reject(markStateTopSetSeenError)) });
-        const flakyProcessor = createConductorProcessor({
-            conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        });
-
-        const resultPromise = flakyProcessor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
-        await flush();
-        conductor.settleOldest({ response: 'the answer' });
-
-        const result = await resultPromise;
-
-        expect(result.response).toBe('the answer');
-        expect(contextPolicy.markInjected).toHaveBeenCalledWith('user-1', '');
-        expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: markStateTopSetSeenError }), 'markStateTopSetSeen failed; state top-set baseline not updated this turn');
-    });
-
-    describe('Q12: calendar delta and health note wiring', () => {
-        function makeAgendaEntry(overrides: Partial<AgendaEntry> & { isAllDay?: boolean } = {}): AgendaEntry {
-            const { isAllDay, ...fields } = overrides;
-            return {
-                uid:     'evt-1',
-                summary: 'Team sync',
-                time:    isAllDay
-                    ? { kind: 'all_day', start: createLocalDate('2026-09-04'), endExclusive: createLocalDate('2026-09-05') }
-                    : { kind: 'timed', start: new Date('2026-09-04T16:00:00.000Z'), end: new Date('2026-09-04T17:00:00.000Z') },
-                ...fields,
-            };
-        }
-
-        function expectedAgendaLine(entry: AgendaEntry): string {
-            switch(entry.time.kind) {
-                case 'all_day': {
-                    return `All day: ${entry.summary}`;
-                }
-                case 'floating': {
-                    return `${entry.time.start.slice(11, 16)}–${entry.time.end.slice(11, 16)} ${entry.summary}`;
-                }
-                case 'timed': {
-                    const start = DateTime.fromJSDate(entry.time.start, { zone: 'America/Los_Angeles' }).toFormat('HH:mm');
-                    const end = DateTime.fromJSDate(entry.time.end, { zone: 'America/Los_Angeles' }).toFormat('HH:mm');
-                    return `${start}–${end} ${entry.summary}`;
-                }
-            }
-        }
-
+    describe('Q12: calendar agenda and health note wiring', () => {
         function makeCalendarEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
             return {
                 uid:           'evt-1',
@@ -705,262 +781,40 @@ describe('createConductorProcessor', () => {
             };
         }
 
-        it('resolves the author\'s own timezone before calling calendarDelta, not the server fallback', async () => {
+        it('resolves the author\'s own timezone before calling calendarAgenda, not the server fallback', async () => {
             contextBuilder = makeContextBuilder({ loadUserTimezone: jest.fn(() => Promise.resolve('Europe/London')) });
-            const calendarDeltaSpy = jest.fn(() => Promise.resolve({
-                agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false,
-            }));
-            contextPolicy = makeContextPolicy({ calendarDelta: calendarDeltaSpy });
+            const calendarAgendaSpy = jest.fn(() => Promise.resolve(undefined));
+            contextPolicy = makeContextPolicy({ calendarAgenda: calendarAgendaSpy });
             const londonCalendarProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
-            coordinator.setProcessor(londonCalendarProcessor);
+            processor = londonCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
 
-            expect(calendarDeltaSpy).toHaveBeenCalledWith('user-42', 'Europe/London');
+            expect(calendarAgendaSpy).toHaveBeenCalledWith('user-42', 'Europe/London');
         });
 
-        it('passes calendarChanged (agenda text via formatCalendarContext, +/-/~ lines from the AgendaEntry lists) and healthNote through to buildDiscordEnvelope', async () => {
+        it('passes the agenda text and the health note through to buildDiscordEnvelope, or undefined when there are none', async () => {
             const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const event = makeCalendarEvent();
-            const addedEntry = makeAgendaEntry();
-            const removedEntry = makeAgendaEntry({ uid: 'evt-2', summary: 'Old meeting' });
-            const changedEntry = makeAgendaEntry({ uid: 'evt-3', summary: 'Moved lunch', isAllDay: true });
-            const floatingEntry = makeAgendaEntry({ uid: 'evt-4', summary: 'Floating meeting', time: { kind: 'floating', start: createLocalDateTime('2026-09-04T09:00:00'), end: createLocalDateTime('2026-09-04T09:30:00') } });
-            const delta = {
-                agenda: [addedEntry, floatingEntry], events: [event], added: [addedEntry, floatingEntry], removed: [removedEntry], changed: [changedEntry], isFirst: false, polled: true,
-            };
+            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
+            await flush();
+            expect(buildDiscordEnvelopeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ calendarAgenda: undefined, healthNote: undefined }));
+            conductor.settleOldest();
+            await flush();
+
             contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve(delta)),
-                healthNote:    jest.fn(() => ({ text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 })),
+                calendarAgenda: jest.fn(() => Promise.resolve({ text: 'the whole agenda', resetCount: 0 })),
+                healthNote:     jest.fn(() => ({ text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 })),
             });
-            const calendarProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(calendarProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
+            coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'hello'));
             await flush();
-
-            const expectedAgendaText = formatCalendarContext([event], new Date(1000), 'America/Los_Angeles');
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: {
-                    agenda:  expectedAgendaText,
-                    added:   ['08:00–09:00 Team sync', '09:00–09:30 Floating meeting'],
-                    removed: ['08:00–09:00 Old meeting'],
-                    changed: ['All day: Moved lunch'],
-                    isFirst: false,
-                },
-                healthNote: 'Email is offline.',
-            }));
-        });
-
-        it('renders afternoon change-list times on a 24-hour clock', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const afternoon = makeAgendaEntry({
-                summary: 'Afternoon review',
-                time:    { kind: 'timed', start: new Date('2026-09-04T21:00:00.000Z'), end: new Date('2026-09-04T22:30:00.000Z') },
-            });
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [afternoon], events: [makeCalendarEvent()], added: [afternoon], removed: [], changed: [], isFirst: false, polled: true,
-                })),
-            });
-            coordinator.setProcessor(createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            }));
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: expect.objectContaining({ added: ['13:00–14:30 Afternoon review'] }) as unknown,
-            }));
-        });
-
-        it('passes calendarChanged and healthNote as undefined with no calendar service and an all-online registry (byte-identical to Q9 output)', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            // makeContextPolicy's defaults already model "no calendar service, all-online
-            // registry": calendarDelta resolves an empty, non-first delta and healthNote()
-            // resolves undefined.
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarChanged: undefined, healthNote: undefined }));
-        });
-
-        it('passes calendarChanged as undefined when isFirst is false, nothing changed, and the agenda is non-empty (must not re-inject an unchanged agenda every turn)', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const event = makeCalendarEvent();
-            const entry = makeAgendaEntry();
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [entry], events: [event], added: [], removed: [], changed: [], isFirst: false, polled: true,
-                })),
-            });
-            const unchangedNonFirstProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(unchangedNonFirstProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarChanged: undefined }));
-        });
-
-        it('passes calendarChanged through when only added is non-empty', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const event = makeCalendarEvent();
-            const addedEntry = makeAgendaEntry();
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [addedEntry], events: [event], added: [addedEntry], removed: [], changed: [], isFirst: false, polled: true,
-                })),
-            });
-            const onlyAddedProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(onlyAddedProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: expect.objectContaining({ added: [expectedAgendaLine(addedEntry)], removed: [], changed: [] }),
-            }));
-        });
-
-        it('passes calendarChanged through when only removed is non-empty', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const removedEntry = makeAgendaEntry({ uid: 'evt-2', summary: 'Old meeting' });
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [], events: [], added: [], removed: [removedEntry], changed: [], isFirst: false, polled: true,
-                })),
-            });
-            const onlyRemovedProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(onlyRemovedProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: expect.objectContaining({ added: [], removed: [expectedAgendaLine(removedEntry)], changed: [] }),
-            }));
-        });
-
-        it('passes calendarChanged through when only changed is non-empty', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const changedEntry = makeAgendaEntry({ uid: 'evt-3', summary: 'Moved lunch', isAllDay: true });
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [], events: [], added: [], removed: [], changed: [changedEntry], isFirst: false, polled: true,
-                })),
-            });
-            const onlyChangedProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(onlyChangedProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: expect.objectContaining({ added: [], removed: [], changed: [expectedAgendaLine(changedEntry)] }),
-            }));
-        });
-
-        it('passes calendarChanged as undefined on a genuine first poll with an empty agenda (nothing worth showing)', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [], events: [], added: [], removed: [], changed: [], isFirst: true, polled: true,
-                })),
-            });
-            const firstPollProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(firstPollProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarChanged: undefined }));
-        });
-
-        it('passes calendarChanged through on a genuine first poll with a non-empty agenda', async () => {
-            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            const event = makeCalendarEvent();
-            const entry = makeAgendaEntry();
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({
-                    agenda: [entry], events: [event], added: [], removed: [], changed: [], isFirst: true, polled: true,
-                })),
-            });
-            const firstPollProcessor = createConductorProcessor({
-                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-            });
-            coordinator.setProcessor(firstPollProcessor);
-
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-
-            const expectedAgendaText = formatCalendarContext([event], new Date(1000), 'America/Los_Angeles');
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: {
-                    agenda: expectedAgendaText, added: [], removed: [], changed: [], isFirst: true,
-                },
-            }));
+            expect(buildDiscordEnvelopeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ calendarAgenda: 'the whole agenda', healthNote: 'Email is offline.' }));
         });
 
         const HOME_NOTE = '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).';
-
-        /** Sends one message with `delta` as the calendar delta and returns the submitted envelope's text. */
-        async function envelopeTextFor(delta: Partial<CalendarDelta>): Promise<string> {
-            contextPolicy = makeContextPolicy({
-                calendarDelta: jest.fn(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: true, ...delta })),
-            });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
-            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
-            return conductor.submitCalls[0].envelope.text;
-        }
-
-        it('shows a new unread-calendars note by itself when there are no events and no changes', async () => {
-            expect(await envelopeTextFor({ unread: { note: HOME_NOTE, isNew: true } })).toContain(`[Calendar]\n${HOME_NOTE}\n\n`);
-        });
-
-        it('shows a new unread-calendars note by itself on a first poll that read no events', async () => {
-            expect(await envelopeTextFor({ isFirst: true, unread: { note: HOME_NOTE, isNew: true } })).toContain(`[Calendar]\n${HOME_NOTE}\n\n`);
-        });
-
-        it('does not repeat an unread-calendars note that was already shown when nothing else changed', async () => {
-            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unread: { note: HOME_NOTE, isNew: false } })).not.toContain('[Calendar]');
-        });
-
-        it('repeats an already shown unread-calendars note when the section is rendered for a change', async () => {
-            const event = makeCalendarEvent();
-            const agendaText = formatCalendarContext([event], new Date(1000), 'America/Los_Angeles');
-            expect(await envelopeTextFor({ events: [event], added: [makeAgendaEntry()], unread: { note: HOME_NOTE, isNew: false } }))
-                .toContain(`[Calendar]\n+08:00–09:00 Team sync\n${agendaText}\n\n${HOME_NOTE}\n\n`);
-        });
-
-        const UNPARSED_NOTE = "⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.";
-
-        it('shows a new unparsed-events note, before the note of the unread calendars', async () => {
-            expect(await envelopeTextFor({ unparsed: { note: UNPARSED_NOTE, isNew: true, keys: ['a|'] }, unread: { note: HOME_NOTE, isNew: false } }))
-                .toContain(`[Calendar]\n${UNPARSED_NOTE}\n\n${HOME_NOTE}\n\n`);
-        });
-
-        it('does not repeat an unparsed-events note that was already shown when nothing else changed', async () => {
-            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unparsed: { note: UNPARSED_NOTE, isNew: false, keys: ['a|'] } })).not.toContain('[Calendar]');
-        });
 
         it('shows the events of the server that was read and names the calendars of the server that failed (#243)', async () => {
             const event = makeCalendarEvent({ time: { kind: 'timed', start: new Date(0), end: new Date(3_600_000) } });
@@ -972,8 +826,8 @@ describe('createConductorProcessor', () => {
             const realPolicy = createContextPolicy({
                 now: () => Date.now(), contextBuilder: calendarBuilder,
             });
-            contextPolicy = makeContextPolicy({ calendarDelta: realPolicy.calendarDelta, markCalendarSeen: realPolicy.markCalendarSeen });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            contextPolicy = makeContextPolicy({ calendarAgenda: realPolicy.calendarAgenda, markCalendarSeen: realPolicy.markCalendarSeen });
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             // The real calendar path takes more microtask turns than one flush() drains.
@@ -992,21 +846,21 @@ describe('createConductorProcessor', () => {
             expect(secondText).not.toContain('[Calendar]');
         });
 
-        it('logs a warning and still sends the envelope without a calendar section when calendarDelta rejects', async () => {
-            const calendarDeltaError = new Error('CalDAV timeout');
-            contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.reject(calendarDeltaError)) });
+        it('logs a warning and still sends the envelope without a calendar section when calendarAgenda rejects', async () => {
+            const calendarAgendaError = new Error('CalDAV timeout');
+            contextPolicy = makeContextPolicy({ calendarAgenda: jest.fn(() => Promise.reject(calendarAgendaError)) });
             const flakyCalendarProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
             });
             const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
-            coordinator.setProcessor(flakyCalendarProcessor);
+            processor = flakyCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
 
             expect(conductor.submitCalls).toHaveLength(1);
-            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarChanged: undefined }));
-            expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: calendarDeltaError }), expect.stringContaining('calendarDelta'));
+            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarAgenda: undefined }));
+            expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: calendarAgendaError }), expect.stringContaining('calendarAgenda'));
         });
 
         describe('with the real calendar gate', () => {
@@ -1020,11 +874,11 @@ describe('createConductorProcessor', () => {
                 for(const read of reads) {
                     loadCalendarAgenda.mockImplementationOnce(read);
                 }
-                const { calendarDelta, markCalendarSeen } = createContextPolicy({
+                const { calendarAgenda, markCalendarSeen } = createContextPolicy({
                     now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda },
                 });
-                contextPolicy = makeContextPolicy({ calendarDelta, markCalendarSeen });
-                coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+                contextPolicy = makeContextPolicy({ calendarAgenda, markCalendarSeen });
+                processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             }
 
             /** Sends one message from the same user in `channel` and returns the text of the envelope it submits. */
@@ -1048,53 +902,41 @@ describe('createConductorProcessor', () => {
                 await flush();
             }
 
-            it('settling a turn does not mark an incomplete poll that only a withdrawn turn in another channel carried', async () => {
+            it('settling a turn does not mark an agenda that only a withdrawn turn in another channel carried', async () => {
                 installCalendar(async () => complete('work'), async () => incomplete('work', 'new'));
                 await send('chan-a');
                 jest.advanceTimersByTime(3_600_000);
-                expect(await send('chan-b')).toContain(HOME_NOTE);
+                const withNew = await send('chan-b');
+                expect(withNew).toContain('new [Work]');
+                expect(withNew).toContain(HOME_NOTE);
                 await settleOldest();
                 await withdrawOldest();
 
                 const next = await send('chan-c');
-
-                expect(next).toContain('+16:00–17:00 new');
+                expect(next).toContain('new [Work]');
                 expect(next).toContain(HOME_NOTE);
             });
 
-            it('settling an incomplete turn does not replace the baseline with a complete poll that only a withdrawn turn in another channel carried', async () => {
-                installCalendar(async () => complete('work', 'home'), async () => incomplete('work'), async () => complete('work'));
-                await send('chan-a');
-                await settleOldest();
-                jest.advanceTimersByTime(3_600_000);
-                await send('chan-a');
-                jest.advanceTimersByTime(300_000);
-                expect(await send('chan-b')).toContain('-16:00–17:00 home');
-                await settleOldest();
-                await withdrawOldest();
-
-                expect(await send('chan-c')).toContain('-16:00–17:00 home');
-            });
-
-            it('mentions an event that stops parsing once, without reporting it as removed, or as added when it parses again (#245)', async () => {
-                const failing = { ...complete('home'), failed: [{ uid: 'work', reason: 'bad time' }] };
-                installCalendar(async () => complete('work', 'home'), async () => failing, async () => failing, async () => complete('work', 'home'));
+            it('shows the whole new agenda once after a change, also when the day has become empty', async () => {
+                installCalendar(async () => complete('work', 'home'), async () => complete('work'), async () => complete());
                 const sendAndSettle = async (): Promise<string> => {
                     const text = await send('chan-a');
                     await settleOldest();
-                    jest.advanceTimersByTime(3_600_000);
                     return text;
                 };
-                await sendAndSettle();
+                expect(await sendAndSettle()).toContain('home [Work]');
+                expect(await sendAndSettle()).not.toContain('[Calendar]');
 
-                const whenItFails = await sendAndSettle();
-                expect(whenItFails).toContain('[Calendar]\n## Calendar\n');
-                expect(whenItFails).toContain(`home [Work]\n\n${UNPARSED_NOTE}\n\n`);
-                expect(await sendAndSettle()).not.toContain('[Calendar]');
-                expect(await sendAndSettle()).not.toContain('[Calendar]');
+                jest.advanceTimersByTime(3_600_000);
+                const afterChange = await sendAndSettle();
+                expect(afterChange).toMatch(/\[Calendar\]\n## Calendar\n### [^\n]+\n- [^\n]+: work \[Work\]\n\n/);
+                expect(afterChange).not.toContain('home');
+
+                jest.advanceTimersByTime(3_600_000);
+                expect(await sendAndSettle()).toContain('[Calendar]\nNo calendar events today.\n\n');
             });
 
-            it('does not mark the empty fallback of a failed calendarDelta, so the next poll is still the first', async () => {
+            it('sends no calendar section after a failed calendarAgenda, and the whole agenda on the next turn', async () => {
                 installCalendar(() => Promise.reject(new Error('unexpected')), async () => complete('work'));
                 expect(await send('chan-a')).not.toContain('[Calendar]');
                 await settleOldest();
@@ -1104,16 +946,16 @@ describe('createConductorProcessor', () => {
         });
 
         it('marks the calendar and health seen for a completed (non-withdrawn) turn', async () => {
-            const delta: CalendarDelta = { agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false };
+            const agenda = { text: 'the whole agenda', resetCount: 0 };
             const note = { text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 };
-            contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.resolve(delta)), healthNote: jest.fn(() => note) });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            contextPolicy = makeContextPolicy({ calendarAgenda: jest.fn(() => Promise.resolve(agenda)), healthNote: jest.fn(() => note) });
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
             conductor.settleOldest();
             await flush();
 
-            expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1', delta);
+            expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1', agenda);
             expect(contextPolicy.healthNote).toHaveBeenCalledTimes(1);
             expect(contextPolicy.markHealthSeen).toHaveBeenCalledTimes(1);
             expect(contextPolicy.markHealthSeen).toHaveBeenCalledWith(note);
@@ -1142,7 +984,7 @@ describe('createConductorProcessor', () => {
                 now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() }, healthRegistry,
             });
             contextPolicy = makeContextPolicy({ healthNote, markHealthSeen });
-            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            processor = createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
             const send = async (channel: string): Promise<string> => {
                 const messageId = `msg-${channel}`;
                 coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
@@ -1170,7 +1012,7 @@ describe('createConductorProcessor', () => {
         const londonProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(londonProcessor);
+        processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1184,7 +1026,7 @@ describe('createConductorProcessor', () => {
         const londonProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(londonProcessor);
+        processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1205,7 +1047,7 @@ describe('createConductorProcessor', () => {
         const ambientProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger, timeHeader,
         });
-        coordinator.setProcessor(ambientProcessor);
+        processor = ambientProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1220,7 +1062,7 @@ describe('createConductorProcessor', () => {
         const processorWithMemories = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(processorWithMemories);
+        processor = processorWithMemories;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
@@ -1234,7 +1076,7 @@ describe('createConductorProcessor', () => {
         const processorEmptyMemory = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
-        coordinator.setProcessor(processorEmptyMemory);
+        processor = processorEmptyMemory;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();

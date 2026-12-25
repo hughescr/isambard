@@ -83,22 +83,10 @@ export const draftsMailboxMessageRefSchema = mailboxMessageRefSchema.refine(
     'Must be in Drafts:UID format (e.g., Drafts:42)'
 );
 
-// Fetched email attachment data
-export interface AttachmentData {
-    /** Original filename from Content-Disposition */
-    filename:    string
-    /** MIME content type */
-    contentType: string
-    /** Raw attachment bytes */
-    data:        Buffer
-}
-
 // Email metadata (from WildDuck API)
 export interface EmailMetadata {
     /** Message UID */
     uid:                  number
-    /** Message-ID header */
-    messageId:            string
     /** From header (parsed) */
     from:                 EmailAddress
     /** To header (parsed) */
@@ -111,14 +99,10 @@ export interface EmailMetadata {
     date:                 Date
     /** Body text, cut at maxBodySizeBytes with a last line saying how much is shown */
     bodyText:             string
-    /** Whether message has attachments */
-    hasAttachments:       boolean
     /** Selected headers map */
     headers:              EmailHeaders
     /** WildDuck pre-parsed email verification results */
     verificationResults?: VerificationResults
-    /** Fetched attachment data (present when fetched via fetchMessage) */
-    attachments:          AttachmentData[]
 }
 
 // Parsed email address
@@ -150,8 +134,6 @@ export function formatAddressForDisplay(address: SearchEmailAddress): string {
 // Selected headers we expose
 export interface EmailHeaders {
     messageId?:             string
-    inReplyTo?:             string
-    replyTo?:               string
     authenticationResults?: string
     xRspamdReport?:         string
     xRspamdScore?:          string

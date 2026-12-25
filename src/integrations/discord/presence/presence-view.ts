@@ -158,50 +158,25 @@ export function composePresence(ledgers: readonly Ledger[], perchPaused = false)
 }
 
 /**
- * The rendered `name` (`prefix [• compacting] [• digest]`) plus, when the digest was not dropped
- * for lack of budget, the `digestText` actually shown (word-boundary-truncated) — a caller that
- * needs to persist "the text last shown" (the idle generator's anti-rut block) reads this instead
- * of re-deriving it from `name`.
- */
-export interface RenderedPrefixedText {
-    readonly name:        string
-    readonly digestText?: string
-}
-
-/**
- * Renders a prefix (session indicators + task counts) plus an optional digest into Discord
- * custom-status text: `prefix [• compacting] [• digest]`, capped at Discord's 128-code-unit
- * limit. The prefix (including the compacting marker) is never truncated; the digest is
- * truncated to a word boundary to fit whatever budget remains, and dropped entirely when fewer
- * than {@link MIN_DIGEST_LENGTH} code units remain for it. Shared by {@link renderPresenceText}
- * (the active-phase path) and `status-generator-idle.ts`'s composed-prefix idle path — both apply
- * the exact same budget/separator/compacting-marker/truncation rules over the exact same 3 inputs.
- */
-export function renderPrefixedText(prefix: string, compacting: boolean, digest: string | undefined): RenderedPrefixedText {
-    const base = compacting ? `${prefix}${SEPARATOR}${COMPACTING_MARKER}` : prefix;
-
-    if(digest === undefined) {
-        return { name: base };
-    }
-
-    const remaining = PRESENCE_BUDGET - base.length - SEPARATOR.length;
-    if(remaining < MIN_DIGEST_LENGTH) {
-        return { name: base };
-    }
-
-    const digestText = truncateToWordBoundary(digest, remaining);
-    return { name: `${base}${SEPARATOR}${digestText}`, digestText };
-}
-
-/**
  * Renders a {@link PresenceView} plus an optional digest into Discord custom-status text:
  * `prefix [• compacting] [• digest]`, capped at Discord's 128-code-unit limit. The prefix
  * (including the compacting marker) is never truncated; the digest is truncated to a word
  * boundary to fit whatever budget remains, and dropped entirely when fewer than
  * {@link MIN_DIGEST_LENGTH} code units remain for it.
  */
-export function renderPresenceText(view: PresenceView, digest: string | undefined): string {
-    return renderPrefixedText(view.prefix, view.compacting, digest).name;
+export function renderPresenceText({ prefix, compacting }: PresenceView, digest: string | undefined): string {
+    const base = compacting ? `${prefix}${SEPARATOR}${COMPACTING_MARKER}` : prefix;
+
+    if(digest === undefined) {
+        return base;
+    }
+
+    const remaining = PRESENCE_BUDGET - base.length - SEPARATOR.length;
+    if(remaining < MIN_DIGEST_LENGTH) {
+        return base;
+    }
+
+    return `${base}${SEPARATOR}${truncateToWordBoundary(digest, remaining)}`;
 }
 
 /** A leading-edge throttle gate: `shouldUpdate()` peeks, `record()` commits. */

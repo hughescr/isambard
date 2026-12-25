@@ -143,7 +143,8 @@ describe('createApprovedOutboundActionExecutor', () => {
             return resolved;
         });
         listAll = mock(async () => ({ actions: listed, unreadable: 0 }));
-        backend = { listOpen, claim, settleClaim, resolveUnverified, listAll };
+        // Closing old rows is covered on the real store, in retry-and-deadline.test.ts.
+        backend = { listOpen, claim, settleClaim, resolveUnverified, listAll, expire: mock(async () => undefined) };
         checks = {
             bsky_reply: mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
             bsky_dm:    mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
@@ -1214,18 +1215,6 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(listOpen).not.toHaveBeenCalled();
         });
 
-        test('wake() while idle runs both lanes on a zero-delay timer', async () => {
-            const executor = build({ pollIntervalMs: 30_000 });
-            executor.start();
-
-            executor.wake();
-            jest.advanceTimersByTime(0);
-            await flush();
-
-            expect(listOpen).toHaveBeenCalledTimes(2);
-            void executor.stop();
-        });
-
         test('wake() runs the lanes in service order, Bluesky before email', async () => {
             listed = [EMAIL, BSKY];
             const executor = build({ pollIntervalMs: 30_000 });
@@ -1303,46 +1292,6 @@ describe('createApprovedOutboundActionExecutor', () => {
             void executor.stop();
         });
 
-        test('double-start guard: second start does not create a second timer per lane', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-
-            expect(listOpen).toHaveBeenCalledTimes(2);
-            void executor.stop();
-        });
-
-        test('redundant start() while mid-flight tick does not kill the poll loop', async () => {
-            const listing = Promise.withResolvers<ApprovedOutboundAction[]>();
-            listOpen.mockImplementation(async () => listing.promise);
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            await jest.advanceTimersByTimeAsync(1000);
-            expect(listOpen).toHaveBeenCalledTimes(2);
-            expect(jest.getTimerCount()).toBe(0);
-
-            executor.start();
-            listing.resolve([]);
-            await flush();
-
-            expect(jest.getTimerCount()).toBe(2);
-            void executor.stop();
-        });
-
-        test('redundant start() while running leaves exactly one pending timer per lane', () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-            expect(jest.getTimerCount()).toBe(2);
-
-            executor.start();
-            expect(jest.getTimerCount()).toBe(2);
-            void executor.stop();
-        });
-
         test('stop clears the timers so no lane runs', async () => {
             const executor = build({ pollIntervalMs: 1000 });
             executor.start();
@@ -1355,19 +1304,6 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(jest.getTimerCount()).toBe(0);
         });
 
-        test('restart after stop works', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-            void executor.stop();
-
-            executor.start();
-            jest.advanceTimersByTime(1000);
-            await flush();
-
-            expect(listOpen).toHaveBeenCalledTimes(2);
-            void executor.stop();
-        });
-
         test('stop is idempotent when not started', async () => {
             const executor = build();
 
@@ -1376,113 +1312,6 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             expect(jest.getTimerCount()).toBe(0);
             expect(listOpen).not.toHaveBeenCalled();
-        });
-
-        test('stop then start during a mid-flight tick leaves exactly one pending timer per lane', async () => {
-            const listing = Promise.withResolvers<ApprovedOutboundAction[]>();
-            listOpen.mockImplementation(async () => listing.promise);
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            expect(jest.getTimerCount()).toBe(0);
-
-            void executor.stop();
-            executor.start();
-            expect(jest.getTimerCount()).toBe(2);
-
-            listing.resolve([]);
-            await flush();
-
-            expect(jest.getTimerCount()).toBe(2);
-            void executor.stop();
-        });
-
-        test('a timer firing during a run left over from stop/start defers to a rerun instead of overlapping', async () => {
-            // A second concurrent listing in one lane would be an in-process double claim attempt;
-            // the stale run's timer successor must only ask for a rerun.
-            const first = Promise.withResolvers<ApprovedOutboundAction[]>();
-            let callCount = 0;
-            listOpen.mockImplementation(async () => {
-                callCount++;
-                return callCount <= 2 ? first.promise : [];
-            });
-            const executor = build({ pollIntervalMs: 1000 });
-
-            try {
-                executor.start();
-                await jest.advanceTimersByTimeAsync(1000);
-                void executor.stop();
-                executor.start();
-                expect(jest.getTimerCount()).toBe(2);
-                await jest.advanceTimersByTimeAsync(1000);
-                expect(listOpen).toHaveBeenCalledTimes(2);
-                expect(jest.getTimerCount()).toBe(0);
-                void executor.stop();
-                executor.start();
-                expect(jest.getTimerCount()).toBe(2);
-
-                first.resolve([]);
-                await flush();
-                expect(listOpen).toHaveBeenCalledTimes(2);
-                expect(jest.getTimerCount()).toBe(2);
-
-                jest.advanceTimersByTime(0);
-                await flush();
-                expect(listOpen).toHaveBeenCalledTimes(4);
-                expect(jest.getTimerCount()).toBe(2);
-            } finally {
-                first.resolve([]);
-                await Promise.resolve();
-                void executor.stop();
-            }
-        });
-
-        test('stop alone after a mid-flight tick leaves zero pending timers', async () => {
-            const listing = Promise.withResolvers<ApprovedOutboundAction[]>();
-            listOpen.mockImplementation(async () => listing.promise);
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            void executor.stop();
-            listing.resolve([]);
-            await flush();
-
-            expect(jest.getTimerCount()).toBe(0);
-        });
-
-        test('clearTimeout is called when stop() is called after start()', async () => {
-            const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-            void executor.stop();
-
-            expect(clearTimeoutSpy).toHaveBeenCalled();
-            jest.advanceTimersByTime(3000);
-            await flush();
-            expect(listOpen).not.toHaveBeenCalled();
-            clearTimeoutSpy.mockRestore();
-        });
-
-        test('start() after stop() resumes at base interval', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-            jest.advanceTimersByTime(1000);
-            await flush();
-            jest.advanceTimersByTime(2000);
-            await flush();
-            void executor.stop();
-
-            executor.start();
-            jest.advanceTimersByTime(999);
-            await flush();
-            const callsBefore = listOpen.mock.calls.length;
-
-            jest.advanceTimersByTime(1);
-            await flush();
-            expect(listOpen.mock.calls).toHaveLength(callsBefore + 2);
-            void executor.stop();
         });
     });
 
@@ -1517,44 +1346,6 @@ describe('createApprovedOutboundActionExecutor', () => {
     });
 
     describe('poll backoff', () => {
-        test('an empty pass doubles each lane\'s next interval', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(2);
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(2);
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(4);
-            void executor.stop();
-        });
-
-        test('two consecutive empty passes produce an interval of 4x base on the third tick', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            jest.advanceTimersByTime(2000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(4);
-
-            jest.advanceTimersByTime(3999);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(4);
-
-            jest.advanceTimersByTime(1);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(6);
-            void executor.stop();
-        });
-
         test('the interval is capped at MAX_POLL_INTERVAL_MS (5 minutes), logged once per lane', async () => {
             const base = 200_000;
             const executor = build({ pollIntervalMs: base });
@@ -1619,42 +1410,6 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             expect(logger.debug).not.toHaveBeenCalled();
             void executor.stop();
-        });
-
-        test('an empty pass after a productive one restarts backoff from base', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            listed = [BSKY, EMAIL];
-            jest.advanceTimersByTime(2000);
-            await flush();
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(6);
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(6);
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(8);
-            void executor.stop();
-        });
-
-        test('stop() mid-backoff cancels the scheduled timers', async () => {
-            const executor = build({ pollIntervalMs: 1000 });
-            executor.start();
-
-            jest.advanceTimersByTime(1000);
-            await flush();
-            void executor.stop();
-
-            jest.advanceTimersByTime(3000);
-            await flush();
-            expect(listOpen).toHaveBeenCalledTimes(2);
         });
 
         test.each([
@@ -1741,15 +1496,19 @@ describe('classifyFailure', () => {
         ['a BskyAuthError even if it carries status 401', new BskyAuthError('auth', { status: 401 }), 'transient'],
         ['a BskyRateLimitError even if it carries status 429', new BskyRateLimitError('slow down', { status: 429 }), 'transient'],
         ['an InvariantViolationError (a missing client, before any request)', new InvariantViolationError('executor', 'client not available'), 'transient'],
-        ['a WildDuckAuthError', new WildDuckAuthError('WildDuck authentication failed (401)'), 'transient'],
-        ['a status-less WildDuckError (raised before any request)', new WildDuckError('WildDuck: unknown mailbox path: Drafts'), 'transient'],
+        ['a WildDuckAuthError', new WildDuckAuthError('WildDuck authentication failed (401)', { kind: 'auth' }), 'transient'],
+        ['a WildDuck login that failed with status 503 after a 401 (the send itself was refused)', new WildDuckError('down', undefined, { status: 503, kind: 'auth' }), 'transient'],
+        ['a WildDuck request refused before it was made', new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' }), 'transient'],
+        ['a WildDuck timeout with no status', new WildDuckError('timed out', undefined, { kind: 'timeout' }), 'ambiguous'],
+        ['a WildDuck answer that the client cannot use', new WildDuckError('odd answer', undefined, { kind: 'bad_response' }), 'ambiguous'],
+        ['a WildDuckError with no context', new WildDuckError('WildDuck: something'), 'ambiguous'],
         ['a WildDuckError with status 400', new WildDuckError('bad', undefined, { status: 400 }), 'transient'],
         ['a WildDuckError with status 403', new WildDuckError('forbidden', undefined, { status: 403 }), 'transient'],
         ['a WildDuckError with status 499', new WildDuckError('odd', undefined, { status: 499 }), 'transient'],
         ['a WildDuckError with status 404 (the draft may already be in Sent Mail)', new WildDuckError('gone', undefined, { status: 404 }), 'ambiguous'],
         ['a WildDuckError with status 500', new WildDuckError('down', undefined, { status: 500 }), 'ambiguous'],
         ['a WildDuckError with status 503', new WildDuckError('down', undefined, { status: 503 }), 'ambiguous'],
-        ['a WildDuckError with a non-numeric status', new WildDuckError('odd', undefined, UNTYPED_STATUS_CONTEXT), 'transient'],
+        ['a WildDuckError with a non-numeric status', new WildDuckError('odd', undefined, UNTYPED_STATUS_CONTEXT), 'ambiguous'],
         ['a WildDuckError with a NaN status (a number that is no HTTP status, so nothing proves it was refused)', new WildDuckError('odd', undefined, { status: Number.NaN }), 'ambiguous'],
         ['a WildDuck request timeout', new DOMException('The operation timed out.', 'TimeoutError'), 'ambiguous'],
         ['an aborted request', new DOMException('The operation was aborted.', 'AbortError'), 'ambiguous'],

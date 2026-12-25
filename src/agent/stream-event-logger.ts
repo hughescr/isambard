@@ -1,10 +1,6 @@
 /**
- * Per-instance stream-event logger, lifted verbatim out of agent.ts (formerly module-level
- * `pendingToolRequests` state plus the `log*` helpers) so that two concurrent long-lived
- * sessions never share tool-correlation state. agent.ts keeps its exported `logStreamEvent`/
- * `resetLogStreamState` as thin delegates to one module-level instance created here, so the
- * one-shot path and its existing tests are unchanged; `openSession` (./session/session.ts)
- * creates its own instance per session.
+ * Each long-lived session has its own stream-event logger so concurrent sessions never
+ * share tool-correlation state.
  *
  * Also exports {@link createRoleLogger}, a tiny wrapper that stamps a `role` field onto every
  * field object passed to `debug`/`info`/`warn`/`error` — used so every log line the long-lived
@@ -13,10 +9,10 @@
  *
  * @module agent/stream-event-logger
  */
-import type { SDKCompactBoundaryMessage, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKCompactBoundaryMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { SessionRole } from './session/types';
-import { extractToolUses, parseToolName, redactSensitiveArgs, type ToolUseBlock } from './stream-extractors';
+import { parseToolName, type ToolUseBlock } from './stream-extractors';
 import type { AgentStreamEvent, AssistantEvent } from './types';
 
 /** Older SDK compact-boundary frames can omit metadata required by current SDK types. */
@@ -59,53 +55,6 @@ export function createRoleLogger(role: SessionRole, base: FieldLogger = logger):
             base.error({ role, ...fields });
         },
     };
-}
-
-/**
- * Logs error details from result events in the stream. Stateless — used only by the one-shot
- * path (src/agent/agent.ts), which is the sole caller of `processSingleStreamMessage`.
- * @param message Stream message to check for errors
- */
-export function logResultErrors(message: { type: string, is_error?: boolean, subtype?: string, errors?: unknown[] }): void {
-    if(message.type === 'result' && message.is_error) {
-        logger.error({
-            // Stryker disable next-line llm: type is a required field so 'type' in message always holds, and both branches then yield the same optional subtype value.
-            subtype: 'subtype' in message ? message.subtype : undefined,
-            errors:  'errors' in message ? message.errors : [],
-            msg:     'Agent SDK returned error result',
-        });
-    }
-}
-
-/**
- * Logs error details from assistant events in the stream. Stateless — used only by the one-shot
- * path (src/agent/agent.ts).
- * @param message Stream message to check for errors
- */
-export function logAssistantErrors(message: { type: string, error?: unknown }): void {
-    if(message.type === 'assistant' && message.error) {
-        logger.error({
-            error: message.error,
-            msg:   'Agent SDK assistant message error',
-        });
-    }
-}
-
-/**
- * Logs tool usage from assistant messages with redacted sensitive args. Stateless — used only
- * by the one-shot path (src/agent/agent.ts).
- * @param message Stream message to extract tool uses from
- */
-export function logToolUsage(message: SDKMessage): void {
-    const toolUses = extractToolUses(message);
-    for(const toolUse of toolUses) {
-        const parsed = parseToolName(toolUse.name);
-        logger.debug({
-            module: parsed.module,
-            tool:   parsed.tool,
-            args:   redactSensitiveArgs(toolUse.input),
-        });
-    }
 }
 
 function toolUsesFromAssistant(message: AssistantEvent): ToolUseBlock[] {

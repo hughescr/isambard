@@ -1,5 +1,6 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { afterEach, describe, test, expect, beforeEach, jest, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { ApprovedActionEscalationHandler } from '@/integrations/discord/approvals/escalation-interaction-handler';
@@ -7,7 +8,6 @@ import type { ApprovedOutboundAction } from '@/services';
 
 const ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const REVISION = '2026-09-24T12:00:00.000Z';
-const ADMIN = '1234567890';
 
 const ESCALATED: ApprovedOutboundAction = {
     id:           ID,
@@ -45,8 +45,7 @@ function makeHarness(): Harness {
     const wakeExecutor = mock(() => undefined);
     const cardEdits = new ApprovalCardEditGate();
     const handler = new ApprovedActionEscalationHandler({
-        backend:     { get, resolveUnverified: resolve },
-        adminUserId: ADMIN,
+        backend: { get, resolveUnverified: resolve },
         wakeReporter,
         wakeExecutor,
         cardEdits,
@@ -60,10 +59,10 @@ interface FakeInteraction {
     update:      ReturnType<typeof mock<(options: unknown) => Promise<unknown>>>
 }
 
-function click(customId: string, userId = ADMIN, messageId = 'card-msg'): FakeInteraction {
+function click(customId: string, messageId = 'card-msg'): FakeInteraction {
     const reply = mock(async (_options: unknown): Promise<unknown> => ({}));
     const update = mock(async (_options: unknown): Promise<unknown> => ({}));
-    const interaction = { customId, user: { id: userId }, message: { id: messageId }, reply, update } as unknown as ButtonInteraction;
+    const interaction = { customId, message: { id: messageId }, reply, update } as unknown as ButtonInteraction;
     return { interaction, reply, update };
 }
 
@@ -96,27 +95,50 @@ async function expectWaitsForPrivateReply(h: Harness, fake: FakeInteraction): Pr
 }
 
 describe('ApprovedActionEscalationHandler', () => {
+    /** 3 days after the row's approval: from this instant on, it is not sent again. */
+    const WINDOW_END = '2026-09-26T11:00:00.000Z';
+
     beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-09-26T10:59:59.999Z'));
         mockLogger.warn.mockClear();
         mockLogger.error.mockClear();
     });
 
-    test('refuses anyone but the admin privately, before reading or writing anything', async () => {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    test('from 3 days after the approval, Resend is refused privately and changes nothing', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
         const h = makeHarness();
-        const fake = click(RESEND, '999');
+        const fake = click(RESEND);
 
         await h.handler.handleButton(fake.interaction);
 
-        expect(fake.reply.mock.calls).toEqual([[{ content: 'Only the admin can resolve this action.', flags: MessageFlags.Ephemeral }]]);
-        expect(h.get).not.toHaveBeenCalled();
+        expect(fake.reply.mock.calls).toEqual([[{ content: 'This was approved more than 3 days ago, so it is not sent again — nothing was changed.', flags: MessageFlags.Ephemeral }]]);
+        expect(fake.update).not.toHaveBeenCalled();
         expect(h.resolve).not.toHaveBeenCalled();
         expect(h.wakeExecutor).not.toHaveBeenCalled();
+        expect(h.wakeReporter).not.toHaveBeenCalled();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
-    test('waits for the non-admin private reply before finishing the click', async () => {
+    test('waits for the too-late private reply before finishing the click', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
         const h = makeHarness();
-        await expectWaitsForPrivateReply(h, click(RESEND, '999'));
-        expect(h.get).not.toHaveBeenCalled();
+        await expectWaitsForPrivateReply(h, click(RESEND));
+        expect(h.resolve).not.toHaveBeenCalled();
+    });
+
+    test('from 3 days after the approval, Mark sent still records what the admin saw', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
+        const h = makeHarness();
+
+        await h.handler.handleButton(click(MARK_SENT).interaction);
+
+        expect(h.resolve.mock.calls).toEqual([[ESCALATED, 'executed', 'admin']]);
+        expect(h.wakeReporter).toHaveBeenCalledTimes(1);
     });
 
     test('refuses a malformed button id privately, without reading the row', async () => {
@@ -149,7 +171,7 @@ describe('ApprovedActionEscalationHandler', () => {
         ['Mark sent', MARK_SENT],
         ['Resend', RESEND],
     ])('%s clears the alert when the buttons are on the admin ping, and leaves a card\'s own content alone', async (_label, customId) => {
-        const onPing = click(customId, ADMIN, 'ping-msg');
+        const onPing = click(customId, 'ping-msg');
         const onCard = click(customId);
 
         await makeHarness().handler.handleButton(onPing.interaction);
@@ -267,14 +289,14 @@ describe('ApprovedActionEscalationHandler', () => {
             throw new Error('throughput exceeded');
         });
         await expectWaitsForPrivateReply(h, click(RESEND));
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('waits for the stale-action private reply before finishing the click', async () => {
         const h = makeHarness();
         h.get.mockImplementation(async () => undefined);
         await expectWaitsForPrivateReply(h, click(RESEND));
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('a failed card update after the decision is recorded is only logged, and the decision still takes effect', async () => {
@@ -300,16 +322,16 @@ describe('ApprovedActionEscalationHandler', () => {
 
         const handled = h.handler.handleButton(fake.interaction);
         await Promise.resolve();
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeDefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(ESCALATED);
         await handled;
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('waits for an outcome edit already holding the card before reading the row, so its decision is drawn last', async () => {
         const h = makeHarness();
-        const releaseOutcomeEdit = h.cardEdits.hold('card-msg');
+        const releaseOutcomeEdit = inspectCardEditGate(h.cardEdits).hold('card-msg');
         const fake = click(RESEND);
 
         const handled = h.handler.handleButton(fake.interaction);
@@ -330,18 +352,17 @@ describe('ApprovedActionEscalationHandler', () => {
         const read = Promise.withResolvers<ApprovedOutboundAction | undefined>();
         const handler = new ApprovedActionEscalationHandler({
             backend:      { get: async () => read.promise, resolveUnverified: async () => undefined },
-            adminUserId:  ADMIN,
             wakeReporter: () => undefined,
             wakeExecutor: () => undefined,
         });
 
         const handled = handler.handleButton(click(RESEND).interaction);
         await Promise.resolve();
-        expect(approvalCardEditGate.pendingEdit('card-msg')).toBeDefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(undefined);
         await handled;
-        expect(approvalCardEditGate.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('releases the card when the click turns out stale', async () => {
@@ -350,6 +371,6 @@ describe('ApprovedActionEscalationHandler', () => {
 
         await h.handler.handleButton(click(RESEND).interaction);
 
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 });

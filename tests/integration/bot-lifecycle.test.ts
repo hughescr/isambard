@@ -1,9 +1,8 @@
-import type { Database } from 'bun:sqlite';
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Client } from 'discord.js';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import '../setup'; // the shared test mocks are applied via side effects
-import type { CompactionTelemetry, Conductor, ContextPolicy, LedgerStore } from '@/agent';
+import type {  Conductor, ContextPolicy, LedgerStore } from '@/agent';
 import * as agentIndexModule from '@/agent';
 import * as contextBuilder from '@/agent/context-builder';
 import type { ContextBuilder } from '@/agent/context-builder';
@@ -122,6 +121,8 @@ describe('Bot Lifecycle Integration', () => {
             oauthToken:    'test-oauth-token-1234567890',
             mainModel:     'sonnet',
             fallbackModel: 'sonnet',
+            // Off, because the default gateway is a real server on this computer that is asked for the quota at the start.
+            gateway:       { enabled: false, baseUrl: 'http://gateway.test', reportRequestTimeoutMs: 1000 },
             // Session-peers block 5: the quotaConfigSchema defaults, verbatim.
             quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
         };
@@ -351,95 +352,14 @@ describe('Bot Lifecycle Integration', () => {
         });
     });
 
-    describe('Conductor mode component wiring (P9, P13b: the only path)', () => {
-        it('builds (but never opens) the conversation conductor and hands it to createDiscordBot, unopened', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const fakeOpen = mock(async () => ({ sessionId: 'sess-1', resumed: false }));
-            const fakeConductor = { open: fakeOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
-            expect(fakeOpen).not.toHaveBeenCalled();
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { conversationConductor?: unknown };
-            expect(botOptions.conversationConductor).toBe(fakeConductor);
-        });
-    });
-
     describe('Perch conductor component wiring (P12, P13b: the only path)', () => {
         const mockPerchConfig = {
-            enabled: true, timezone: 'UTC', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2,
+            enabled: true, timezone: 'UTC', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2,
         };
 
         function fakeConductor(sessionId: string): Conductor {
             return { open: mock(async () => ({ sessionId, resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
         }
-
-        it('perch enabled: builds both conductors (after identity loading) and hands both to createDiscordBot, both unopened', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const conversationOpen = mock(async () => ({ sessionId: 'conv-sess', resumed: false }));
-            const perchOpen = mock(async () => ({ sessionId: 'perch-sess', resumed: false }));
-            const fakeConversationConductor = { open: conversationOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-            const fakePerchConductor = { open: perchOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConversationConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakePerchConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
-            expect(createPerchConductorSpy).toHaveBeenCalledTimes(1);
-            expect(conversationOpen).not.toHaveBeenCalled();
-            expect(perchOpen).not.toHaveBeenCalled();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { conversationConductor?: unknown, perchConductor?: unknown };
-            expect(botOptions.conversationConductor).toBe(fakeConversationConductor);
-            expect(botOptions.perchConductor).toBe(fakePerchConductor);
-
-            // The perch conductor is built strictly after the conversation conductor.
-            const conversationOrder = createConversationConductorSpy.mock.invocationCallOrder[0];
-            const perchOrder = createPerchConductorSpy.mock.invocationCallOrder[0];
-            expect(conversationOrder).toBeLessThan(perchOrder);
-        });
 
         it('two distinct role-keyed journals and two distinct resume-store roles are passed to the two conductor factories', async () => {
             const db = createTestDatabase();
@@ -464,10 +384,10 @@ describe('Bot Lifecycle Integration', () => {
                 spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
             );
             const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
             const createSessionSupervisorSpy = spyOn(runtimeModule, 'createSessionSupervisor');
@@ -502,98 +422,6 @@ describe('Bot Lifecycle Integration', () => {
             const supervisorParams = createSessionSupervisorSpy.mock.calls[0][0];
             expect(supervisorParams.conversation?.journal).toBe(conversationJournal);
             expect(supervisorParams.perch?.journal).toBe(perchJournal);
-        });
-
-        it('passes a working isPerchPaused function into createDiscordBot (Q3 / B4)', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: { ...mockSessionConfig, dailyCostCeilingUsd: 1 },
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-            expect(typeof botOptions.isPerchPaused).toBe('function');
-            expect(botOptions.isPerchPaused!()).toBe(false);
-        });
-
-        it('passes a working notify function into createDiscordBot, reaching the real conductor once attached (Q5 / B1)', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const conductor = { open: mock(async () => ({ sessionId: 'conv-sess', resumed: false })), submit: mock(async () => ({})), appendWithoutTurn: mock(() => undefined), status: mock(() => ({ sessionId: undefined, lifecycle: 'open' })) } as unknown as Conductor & { submit: ReturnType<typeof mock>, appendWithoutTurn: ReturnType<typeof mock> };
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { notify?: (params: { source: string, text: string, wake: boolean, key: string }) => void };
-            expect(typeof botOptions.notify).toBe('function');
-
-            botOptions.notify!({ source: 'test', text: 'hello', wake: true, key: 'bot-lifecycle-key' });
-            expect(conductor.submit).toHaveBeenCalledTimes(1);
-            expect(conductor.submit.mock.calls[0]?.[1]).toEqual({ priority: 'normal' });
-        });
-
-        it('config.perch.enabled: false — opens no perch conductor', async () => {
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   { ...mockPerchConfig, enabled: false },
-                } as unknown as Config),
-                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor');
-            spies.push(createConversationConductorSpy, createPerchConductorSpy);
-
-            await createApp();
-
-            expect(createPerchConductorSpy).not.toHaveBeenCalled();
         });
     });
 
@@ -826,73 +654,44 @@ describe('Bot Lifecycle Integration', () => {
             expect(() => db.query('SELECT 1').get()).toThrow('closed');
         });
 
-        it('cleans a failed second construction and can rebuild again without reclosing old owners', async () => {
-            const constructionFailure = new Error('second bot construction failed');
-            const dbs: Database[] = [];
-            const dbCloses: ReturnType<typeof spyOn<Database, 'close'>>[] = [];
-            openAppDatabase.mockImplementation((path) => {
-                expect(path).toBe(TEST_APP_DB_PATH);
-                const db = createTestDatabase();
-                dbs.push(db);
-                const close = spyOn(db, 'close');
-                dbCloses.push(close);
-                spies.push(close);
-                return db;
-            });
-
-            const bots: DiscordBot[] = [];
-            let botBuilds = 0;
+        it.each([
+            { failedConstruction: true },
+            { failedConstruction: false },
+        ])('releases every owner exactly once (%j)', async ({ failedConstruction }) => {
+            const constructionFailure = new Error('bot construction failed');
+            const db = createTestDatabase();
+            const dbClose = spyOn(db, 'close');
+            openAppDatabase.mockImplementationOnce(() => db);
             const createBot = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
-                botBuilds += 1;
-                if(botBuilds === 2) {
+                if(failedConstruction) {
                     throw constructionFailure;
                 }
-                const bot: DiscordBot = {
-                    start: mock(async () => undefined),
-                    stop:  mock(async () => undefined),
-                    ...pendingSessionHost(),
-                };
-                bots.push(bot);
-                return bot;
+                return mockDiscordBot;
             });
             const healthStop = spyOn(servicesModule.ServiceHealthRegistryImpl.prototype, 'stop');
-            const outboxOwners: { stop: ReturnType<typeof mock> }[] = [];
-            const sagaOwners: { stop: ReturnType<typeof mock> }[] = [];
-            const createOutbox = spyOn(servicesModule, 'createOutboxDrainer').mockImplementation(() => {
-                const owner = {
-                    drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
-                    stop:  mock(async () => undefined),
-                };
-                outboxOwners.push(owner);
-                return owner;
-            });
-            const createSaga = spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockImplementation(() => {
-                const owner = {
-                    start:       mock(() => undefined),
-                    stop:        mock(async () => undefined),
-                    wake:        mock(() => undefined),
-                    executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
-                };
-                sagaOwners.push(owner);
-                return owner;
-            });
-            const reporterOwners: { start: ReturnType<typeof mock>, stop: ReturnType<typeof mock> }[] = [];
-            const createReporter = spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockImplementation(() => {
-                const owner = {
-                    start:      mock(() => undefined),
-                    stop:       mock(async () => undefined),
-                    wake:       mock(() => undefined),
-                    reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
-                };
-                reporterOwners.push(owner);
-                return owner;
-            });
+            const drainer = {
+                drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
+                stop:  mock(async () => undefined),
+            };
+            const executor = {
+                start:       mock(() => undefined),
+                stop:        mock(async () => undefined),
+                wake:        mock(() => undefined),
+                executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
+            };
+            const reporter = {
+                start:      mock(() => undefined),
+                stop:       mock(async () => undefined),
+                wake:       mock(() => undefined),
+                reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
+            };
             spies.push(
                 createBot,
+                dbClose,
                 healthStop,
-                createOutbox,
-                createSaga,
-                createReporter,
+                spyOn(servicesModule, 'createOutboxDrainer').mockReturnValue(drainer),
+                spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockReturnValue(executor),
+                spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockReturnValue(reporter),
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
@@ -901,34 +700,20 @@ describe('Bot Lifecycle Integration', () => {
                 } as unknown as Config)
             );
 
-            const app = await createApp();
-            await app.start();
-            await app.stop();
-            expect(reporterOwners[0].start).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1]);
-            expect(() => dbs[0].query('SELECT 1').get()).toThrow('closed');
+            if(failedConstruction) {
+                await expect(createApp()).rejects.toBe(constructionFailure);
+            } else {
+                const app = await createApp();
+                await app.start();
+                await app.stop();
+            }
 
-            await expect(app.start()).rejects.toBe(constructionFailure);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1]);
-            expect(() => dbs[1].query('SELECT 1').get()).toThrow('closed');
-            expect(healthStop).toHaveBeenCalledTimes(2);
-            expect(outboxOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(outboxOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(bots[0].stop).toHaveBeenCalledTimes(1);
-
-            await app.start();
-            await app.stop();
-            expect(createBot).toHaveBeenCalledTimes(3);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1, 1]);
-            expect(outboxOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(bots[0].stop).toHaveBeenCalledTimes(1);
-            expect(bots[1].stop).toHaveBeenCalledTimes(1);
+            for(const release of [dbClose, healthStop, drainer.stop, executor.stop, reporter.stop]) {
+                expect(release).toHaveBeenCalledTimes(1);
+            }
+            expect(mockDiscordBot.stop).toHaveBeenCalledTimes(failedConstruction ? 0 : 1);
+            expect(reporter.start).toHaveBeenCalledTimes(failedConstruction ? 0 : 1);
+            expect(() => db.query('SELECT 1').get()).toThrow('closed');
         });
 
         it('releases later owners after bot.stop rejects without repeating teardown', async () => {
@@ -969,7 +754,7 @@ describe('Bot Lifecycle Integration', () => {
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
             expect(dbClose).toHaveBeenCalledTimes(1);
             expect(healthStop).toHaveBeenCalledTimes(1);
-            await expect(app.start()).rejects.toBe(stopFailure);
+            await expect(app.start()).rejects.toThrow('a start after a stop');
             expect(app.stop()).toBe(firstStop);
             expect(createBot).toHaveBeenCalledTimes(1);
         });
@@ -1090,7 +875,7 @@ describe('Bot Lifecycle Integration', () => {
             const starting = app.start();
             const early = stopBeforeStartSettles ? app.stop() : undefined;
             await expect(starting).rejects.toBe(startFailure);
-            // The hot-reload guard's path: the start transition has settled before its stop.
+            // launchApp's path: the start has settled before its stop.
             const stopping = early ?? app.stop();
             await stopping;
 
@@ -1117,54 +902,31 @@ describe('Bot Lifecycle Integration', () => {
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });
 
-        it('should allow multiple start/stop cycles', async () => {
-            const bots: DiscordBot[] = [];
-            const firstConfig = {
+        it('starts once and stops once: a repeated start or stop joins the first, and a start after the stop is an error', async () => {
+            const config = {
                 discord: mockDiscordConfig,
                 agent:   mockAgentConfig,
                 session: mockSessionConfig,
                 storage: { dbPath: TEST_APP_DB_PATH },
             } as unknown as Config;
-            const nextConfig = {
-                ...firstConfig,
-                session: { ...mockSessionConfig, shutdownDeadlineMs: mockSessionConfig.shutdownDeadlineMs + 1000 },
-            };
-            let configLoads = 0;
-            const createBot = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
-                const bot: DiscordBot = {
-                    start: mock(async () => undefined),
-                    stop:  mock(async () => undefined),
-                    ...pendingSessionHost(),
-                };
-                bots.push(bot);
-                return bot;
-            });
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockImplementation(() => {
-                    configLoads += 1;
-                    return configLoads === 1 ? firstConfig : nextConfig;
-                }),
-                createBot
-            );
+            const createBot = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
+            spies.push(spyOn(configLoader, 'loadConfig').mockReturnValue(config), createBot);
 
             const app = await createApp();
-            expect(app.config).toBe(firstConfig);
+            expect(app.config).toBe(config);
 
-            await app.start();
-            await app.stop();
-            const secondStart = app.start();
-            expect(app.start()).toBe(secondStart);
-            const secondStop = app.stop();
-            await secondStart;
-            expect(app.config).toBe(nextConfig);
-            await secondStop;
+            const starting = app.start();
+            expect(app.start()).toBe(starting);
+            await starting;
+            expect(app.start()).toBe(starting);
+            const stopping = app.stop();
+            expect(app.stop()).toBe(stopping);
+            await stopping;
+            await expect(app.start()).rejects.toThrow('a start after a stop');
 
-            expect(createBot).toHaveBeenCalledTimes(2);
-            expect(bots[0]).not.toBe(bots[1]);
-            for(const bot of bots) {
-                expect(bot.start).toHaveBeenCalledTimes(1);
-                expect(bot.stop).toHaveBeenCalledTimes(1);
-            }
+            expect(createBot).toHaveBeenCalledTimes(1);
+            expect(mockDiscordBot.start).toHaveBeenCalledTimes(1);
+            expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });
     });
 

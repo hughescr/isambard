@@ -43,7 +43,6 @@ import {
     toSynopsisSeed
 } from './envelope';
 import { InputQueue } from './input-queue';
-import { createInterruptFlag } from './interrupt-flag';
 import { finishedTaskStatus, type Ledger, type LedgerEvent, type LedgerStore, type LedgerTask } from './ledger';
 import type { SessionJournal, ResumeStore } from './ports';
 import { computeRecovery } from './recovery';
@@ -128,7 +127,7 @@ const PENDING_WAKE_TTL_MS = 5 * 60 * 1000;
 /**
  * How long a requested reopen keeps waiting after the last sign that a background task's result is
  * still on its way to the model (#97): a `task_notification` frame, a background task leaving the
- * running set for any reason other than loss, or a turn ending after either. The real SDK delivers
+ * running set, or a turn ending after either. The real SDK delivers
  * a finished task's result as a wake — the `task_notification` frame, then the
  * `<task-notification>` UserPromptSubmit hook, then `system/init`, then the woken turn's assistant
  * frames — and a task that finished mid-turn is only woken once that turn has ended. Closing the
@@ -221,6 +220,11 @@ export interface SubmitOptions {
      * so it is withdrawn like any other held envelope.
      */
     signal?:              AbortSignal
+    /**
+     * Asked each time this envelope is about to leave the queue and start a turn. `false`
+     * withdraws it, exactly as an abort of {@link signal} at that moment would.
+     */
+    canStart?:            () => boolean
 }
 
 /** Options accepted by {@link Conductor.interruptCurrent}. */
@@ -284,8 +288,8 @@ type TurnResultArm
  *   {@link Conductor.shutdown} closed its session before its result frame arrived (#120), or when
  *   the session crashed after its caller had aborted it; `cancellationSource` says who asked.
  *   An interrupted turn never carries a reply.
- * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, so no
- *   further attempt is sent. No partial work is returned, but an envelope held for a retry or a
+ * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, or its
+ *   {@link SubmitOptions.canStart} refused the start, so no further attempt is sent. No partial work is returned, but an envelope held for a retry or a
  *   crash reopen had already been attempted, and that attempt may have done some.
  *
  * Every arm keeps `response`, so a reader that only wants "the reply, if any" can read it
@@ -351,8 +355,6 @@ export interface CreateConductorParams {
      */
     buildOptions:              (resume: string | undefined, cause: SessionOpenCause) => Options
     clock:                     Clock
-    /** Reads the process's current resident set size, in bytes. */
-    readRss:                   () => number
     ledgerStore:               LedgerStore
     config:                    SessionConfig
     /** `config.retry.claude` — drives `is_error` resubmission, on the injected `clock`. */
@@ -405,6 +407,12 @@ export interface CreateConductorParams {
      * logged; it never affects the conductor or any other caller.
      */
     onWakeTurnSettled?:        (envelope: TaskQueryEnvelope, result: TurnResult) => void | Promise<void>
+    /**
+     * Called once when an open session has gone away and neither a resume nor a fresh open could
+     * replace it (#282): every later submit is refused. Not called for a failed {@link Conductor.open},
+     * which rejects, nor once {@link Conductor.shutdown} has begun. It may call `shutdown`. Must not throw.
+     */
+    onSessionLost?:            () => void
 }
 
 /** A caller's delivery result, distinguishing durable delivery from intentional non-delivery. */
@@ -421,9 +429,9 @@ export interface DeliverResult {
 
 /** The long-lived session conductor returned by {@link createConductor}. */
 export interface Conductor {
-    open:                          () => Promise<{ sessionId: string, resumed: boolean }>
+    open:                () => Promise<{ sessionId: string, resumed: boolean }>
     /** Opens a turn, so it takes only a {@link QueryEnvelope}: an {@link AccumulationEnvelope} belongs on {@link Conductor.appendWithoutTurn}, and an {@link AdoptedPeerEnvelope} on {@link Conductor.adoptPeerTurn} — the SDK already started that turn. */
-    submit:                        (envelope: QueryEnvelope, options: SubmitOptions) => Promise<TurnResult>
+    submit:              (envelope: QueryEnvelope, options: SubmitOptions) => Promise<TurnResult>
     /**
      * Pushes `envelope` onto the live SDK queue without opening a turn — mirrors the private
      * boot-bundle push (`pushBootBundle`). Returns `true` once the envelope is the conductor's
@@ -441,7 +449,7 @@ export interface Conductor {
      * instead would open a turn that bare result settles with an empty reply — which is why the
      * two seams take disjoint envelope contracts.
      */
-    appendWithoutTurn:             (envelope: AccumulationEnvelope, onConsumed?: () => void) => boolean
+    appendWithoutTurn:   (envelope: AccumulationEnvelope, onConsumed?: () => void) => boolean
     /**
      * Asks for a controlled close-and-resume of the live session.
      *
@@ -472,7 +480,7 @@ export interface Conductor {
      * @param reason Short human phrase for the journal, log and boot handshake (e.g. `'an
      *   identity change'`).
      */
-    requestReopen:                 (reason: string) => void
+    requestReopen:       (reason: string) => void
     /**
      * Adopts a pending wake turn synthesized from background work finishing (R2): the NEXT
      * spontaneous assistant frame — the one the SDK's own `<task-notification>` wake produces —
@@ -488,7 +496,7 @@ export interface Conductor {
      * notification): it settles as failed — so the wake delivery sends nothing — and the reopen
      * handshake tells the model the turn was cut off (#99).
      */
-    adoptWakeTurn:                 (input: { taskId: string, toolUseId: string, summary: string }) => void
+    adoptWakeTurn:       (input: { taskId: string, toolUseId: string, summary: string }) => void
     /**
      * Adopts a pending peer-message turn (session-peers block 2): the NEXT spontaneous assistant
      * frame — the one the SDK's own `<cross-session-message>` delivery produces — opens a real
@@ -514,7 +522,7 @@ export interface Conductor {
      * {@link Conductor.appendWithoutTurn} pushes. A second call before the first pending peer
      * message is consumed overwrites it and logs a warning.
      */
-    adoptPeerTurn:                 (envelope: AdoptedPeerEnvelope) => void
+    adoptPeerTurn:       (envelope: AdoptedPeerEnvelope) => void
     /**
      * Delivers `envelopeId`'s response, deduplicated against confirmed prior deliveries (P8): if
      * the delivery guard already knows this id, `send` is skipped entirely. A committed outcome
@@ -524,11 +532,11 @@ export interface Conductor {
      * append/flush that marks delivery, so a crash in that window can still cause a redelivery on
      * the next restart (see "Session journal" in `docs/architecture.md`).
      */
-    deliver:                       (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
-    interruptCurrent:              (options?: InterruptCurrentOptions) => Promise<void>
-    subscribeTurn:                 (handler: (turnId: string, frame: SDKMessage) => void) => () => void
+    deliver:             (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
+    interruptCurrent:    (options?: InterruptCurrentOptions) => Promise<void>
+    subscribeTurn:       (handler: (turnId: string, frame: SDKMessage) => void) => () => void
     /** A snapshot of the conductor's state; its `lifecycle` is a projection with a fixed precedence (see `currentLifecycle` in `createConductor`). */
-    status:                        () => ConductorStatus
+    status:              () => ConductorStatus
     /**
      * Ends the conductor for good; a second call while one is running is a no-op. Rejects every
      * submit still queued, waits up to `turnWaitMs` for a running turn to finish and then
@@ -537,24 +545,20 @@ export interface Conductor {
      * at the close resolves `status: 'interrupted'` with the source that first asked for an
      * interrupt, or `'shutdown'` (#120); frames the closed handle still forwards are ignored.
      */
-    shutdown:                      (options: ShutdownOptions) => Promise<void>
-    /** The compaction guard's live threshold percentage — see {@link CompactionGuard.getThresholdPercent}. */
-    getCompactionThresholdPercent: () => number
-    /** Changes the compaction guard's live threshold percentage — see {@link CompactionGuard.setThresholdPercent}. */
-    setCompactionThresholdPercent: (percent: number) => void
+    shutdown:            (options: ShutdownOptions) => Promise<void>
     /**
      * The PreCompact hook announced a compaction. Moves the ledger to `'compacting'` (holding the
      * queue until it ends); a no-op while one is already in progress — the conductor is the
      * single producer of `compaction_started`, whichever of the guard or the hook reports first.
      */
-    compactionStarted:             (trigger?: 'manual' | 'auto') => void
+    compactionStarted:   (trigger?: 'manual' | 'auto') => void
     /**
      * The PostCompact hook reported a compaction finished. Releases the compaction guard as a
      * success and ends the compaction on the ledger (journaling `compaction_completed` and
      * releasing held submits). Idempotent with the conductor's own `compact_boundary`
      * observation: whichever arrives second is a no-op.
      */
-    compactionCompleted:           () => void
+    compactionCompleted: () => void
 }
 
 /** How a caller's `submit()` promise is settled once its turn is resolved one way or another. */
@@ -577,6 +581,8 @@ interface QueuedItem {
     requestingChannelId?:   ChannelId
     attempts:               number
     deferred:               Deferred
+    /** The caller's {@link SubmitOptions.canStart}, asked by `processQueue`. */
+    canStart?:              () => boolean
     /** Removes this item's `abort` listener from the caller's {@link SubmitOptions.signal}, when one was given. Set by `submit()`, cleared once run so it fires at most once per item — including across retries, which reuse the same `QueuedItem`. */
     abortCleanup?:          () => void
     /**
@@ -735,8 +741,8 @@ function isLaterRunOf(before: LedgerTask | undefined, after: LedgerTask): before
  */
 export function createConductor(params: CreateConductorParams): Conductor {
     const {
-        role, queryFn, buildOptions, clock, readRss, ledgerStore, config, retryPolicy,
-        journal, resumeStore, buildBootBundle, renderBootBundleFallback, logger, onTurnFrame, taskLaunches, onWakeTurnSettled,
+        role, queryFn, buildOptions, clock, ledgerStore, config, retryPolicy,
+        journal, resumeStore, buildBootBundle, renderBootBundleFallback, logger, onTurnFrame, taskLaunches, onWakeTurnSettled, onSessionLost,
     } = params;
     const classifyError = params.classifyError ?? classifyClaudeError;
 
@@ -805,6 +811,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * is a no-op, so holding the last one costs nothing.
      */
     let reopenInFlight: Promise<void> = Promise.resolve();
+    /** True once {@link trackReopen} has reported the session as lost. */
+    let lossReported = false;
     let currentSessionId: string | undefined;
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
@@ -872,9 +880,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Journals task lifecycle facts by diffing `previousTasks` against `ledger.tasks`. Reads the
      * causing {@link LedgerEvent} (not just the resulting snapshot) to tell WHY a task left
-     * `ledger.tasks` — an explicit `task_lost` event, or `session_opened` resetting the task list
-     * wholesale on a fallback reopen, both journal `task_lost`; anything else (normally a
-     * `task_notification` frame) journals `task_finished` carrying the terminal status the ledger
+     * `ledger.tasks` — `session_opened` resetting the task list wholesale on a reopen journals
+     * `task_lost`; anything else (normally a `task_notification` frame) journals `task_finished` carrying the terminal status the ledger
      * gave the task on its way to `ledger.finishedTasks`. A task that had ALREADY finished before
      * this event but whose finished status the event changed — a `task_notification` landing after
      * `background_tasks_changed` dropped the task as `'stopped'`, or after a loss — journals another
@@ -898,12 +905,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
             }
         }
         const isReopen = event.type === 'session_opened';
-        const explicitlyLostTaskId = event.type === 'task_lost' ? event.taskId : undefined;
         for(const [id, task] of previousTasks) {
             if(!currentTaskIds.has(id)) {
-                // Stryker disable next-line llm: both operands are string | undefined, where == and === agree (an undefined taskId is falsy against a string key either way)
-                const lost = isReopen || id === explicitlyLostTaskId;
-                journal.append(lost
+                journal.append(isReopen
                     ? { type: 'task_lost', at: now(), taskId: id, description: task.description }
                     : { type: 'task_finished', at: now(), taskId: id, description: task.description, outcome: finishedOutcomeOf(ledger, id) });
             }
@@ -927,7 +931,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function journalFinishedCorrections(ledger: Ledger): void {
         for(const after of ledger.finishedTasks) {
-            // Stryker disable next-line LlmArgument: isCorrectionOf (conductor.ts:710-712) compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
+            // Stryker disable next-line LlmArgument: isCorrectionOf compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
             const before = previousFinishedTasks.find(task => isCorrectionOf(after, task));
             if(before !== undefined && before.status !== after.status) {
                 journal.append({ type: 'task_finished', at: now(), taskId: after.id, description: after.description, outcome: finishedOutcomeOf(ledger, after.id, after.runId) });
@@ -981,9 +985,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Feeds a held requested reopen (#97) from ledger changes; must run BEFORE
      * {@link journalTaskLifecycle}, which moves `previousTasks` on. A background task leaving the
-     * running set other than by an explicit `task_lost` (a `background_tasks_changed` drop, or its
-     * `task_notification`) starts (or restarts) the {@link REOPEN_WAKE_SETTLE_MS} window; a lost
-     * task has no result to wait for. A `task_notification` frame restarts the window too, but
+     * running set (a `background_tasks_changed` drop, or its `task_notification`) starts (or
+     * restarts) the {@link REOPEN_WAKE_SETTLE_MS} window. A `task_notification` frame restarts the window too, but
      * {@link onFrame} sees to that directly, since a ledger subscriber never hears of a notification
      * the ledger ignores. A `session_opened` reset also lands here, but {@link finishOpen} clears
      * the window straight after it.
@@ -994,25 +997,25 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * removes nothing needs no re-arm: it can only extend a hold, and the armed timer re-evaluates
      * at the boundary it already holds.
      */
-    function noteBackgroundWorkChange(ledger: Ledger, event: LedgerEvent): void {
+    function noteBackgroundWorkChange(ledger: Ledger): void {
         const runningIds = new Set(ledger.tasks.map(task => task.id));
         const backgroundLeft = [...previousTasks.values()].some(task => task.background && !runningIds.has(task.id));
-        if(backgroundLeft && event.type !== 'task_lost') {
-            wakeSettleFrom = clock.now();
+        if(!backgroundLeft) {
+            return;
         }
-        if(backgroundLeft && pendingReopen !== undefined && !shuttingDown) {
+        wakeSettleFrom = clock.now();
+        if(pendingReopen !== undefined && !shuttingDown) {
             armReopenRecheck(0);
         }
     }
 
     ledgerStore.subscribe((ledger, event) => {
         // Advance previousCompaction BEFORE any side effect: the store notifies synchronously and
-        // reentrantly, and both side effects below can dispatch — processQueue's beginTurn
-        // (turn_submitted) and a timeout's interrupt (interrupt_requested). A nested notification
-        // that still saw 'compacting' here would journal the same transition a second time.
+        // reentrantly, and processQueue's beginTurn below dispatches (turn_submitted). A nested
+        // notification that still saw 'compacting' here would journal the same transition twice.
         const compactionEnded = previousCompaction === 'compacting' && ledger.compaction === 'none';
         previousCompaction = ledger.compaction;
-        noteBackgroundWorkChange(ledger, event);
+        noteBackgroundWorkChange(ledger);
         journalTaskLifecycle(ledger, event);
 
         if(compactionEnded) {
@@ -1051,7 +1054,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * Each reducer is idempotent and the store notifies nobody on an unchanged ledger, so a second
      * start (the guard's `/compact` then the PreCompact hook) or a second completion (the
      * `compact_boundary` frame and the PostCompact hook, in either order) is invisible to every
-     * subscriber — the journal, the queue gate, telemetry and the tuner hear each fact once.
+     * subscriber — the journal and the queue gate hear each fact once.
      */
     function compactionStarted(trigger?: 'manual' | 'auto'): void {
         ledgerStore.dispatch({ type: 'compaction_started', trigger, at: now() });
@@ -1089,7 +1092,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
         } else {
             pendingQueue.push(item);
         }
-        ledgerStore.dispatch({ type: 'envelope_queued', kind: item.envelope.kind, origin: item.envelope.origin, at: now() });
     }
 
     function beginTurn(item: QueuedItem): void {
@@ -1102,7 +1104,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: item.envelope.id, item, kind: item.envelope.kind, channelId: item.envelope.channelId, authorId: item.envelope.authorId, origin: item.envelope.origin, tracker: new StreamTracker(), escalationArmed: false,
         };
         const meta: EnvelopeMeta = {
-            id: item.envelope.id, kind: item.envelope.kind, queuedAt: at, channelId: item.envelope.channelId, seed: item.envelope.synopsisSeed, origin: item.envelope.origin,
+            id: item.envelope.id, kind: item.envelope.kind, channelId: item.envelope.channelId, seed: item.envelope.synopsisSeed,
         };
         ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
         journal.append({
@@ -1145,6 +1147,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(next === undefined) {
             return;
         }
+        if(next.canStart?.() === false) {
+            clearAbortListener(next);
+            next.deferred.resolve(withdrawnResult(next));
+            processQueue();
+            return;
+        }
         beginTurn(next);
     }
 
@@ -1155,7 +1163,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         currentTurn.interruptSource = source;
-        ledgerStore.dispatch({ type: 'interrupt_requested', at: now() });
         logger.debug({ reason, source }, 'Conductor requesting interrupt');
         try {
             await handle.interrupt();
@@ -1334,9 +1341,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             settleTurn(turn, frame);
         }
         // Stryker restore llm
-        // Stryker disable llm: readRss is backed by process.memoryUsage().rss, a non-negative integer, so `|| 0` cannot change the dispatched value
-        ledgerStore.dispatch({ type: 'tick', rssBytes: readRss(), at: now() });
-        // Stryker restore llm
         // Between here and guard.onTurnEnd() resolving, currentTurn is null but a `/compact` turn
         // may be about to begin (submitCompact -> beginTurn, driven from inside onTurnEnd itself).
         // awaitingTurnEnd blocks onFrame's spontaneous-notification-turn branch for exactly this
@@ -1465,7 +1469,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: envelope.id, item, kind: 'task', channelId: envelope.channelId, authorId: envelope.authorId, tracker: new StreamTracker(), escalationArmed: false,
         };
         const meta: EnvelopeMeta = {
-            id: envelope.id, kind: envelope.kind, queuedAt: at, channelId: envelope.channelId, seed: envelope.synopsisSeed,
+            id: envelope.id, kind: envelope.kind, channelId: envelope.channelId, seed: envelope.synopsisSeed,
         };
         ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
         journal.append({
@@ -1508,7 +1512,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: envelope.id, item, kind: 'peer', tracker: new StreamTracker(), escalationArmed: false,
         };
         ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: envelope.id, kind: 'peer', queuedAt: at, seed: envelope.synopsisSeed }, at,
+            type: 'turn_submitted', envelope: { id: envelope.id, kind: 'peer', seed: envelope.synopsisSeed }, at,
         });
         journal.append({ type: 'envelope_submitted', at, envelopeId: envelope.id, kind: 'peer' });
     }
@@ -1637,7 +1641,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         ledgerStore.dispatch({ type: 'sdk_frame', frame, at: now() });
         if(frame.type === 'system' && frame.subtype === 'compact_boundary') {
             // After the frame's own fold, so everything that hears of the completion (the journal,
-            // processQueue, telemetry, the tuner) sees the ledger with this frame applied. The
+            // processQueue) sees the ledger with this frame applied. The
             // guard has already released through guard.onFrame above, so compactionCompleted's
             // own guard release is a no-op here.
             compactionCompleted();
@@ -1683,7 +1687,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise((resolve, reject) => {
             let settled = false;
             const queue = new InputQueue();
-            const interrupting = createInterruptFlag();
             const options = buildOptions(resumeId, cause);
             // Counted here, at the single point where a query's options are actually built, so
             // `maybeStartRequestedReopen` can tell "a query already captured the new prompt" from
@@ -1696,7 +1699,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 queryFn,
                 options,
                 queue,
-                interrupting,
                 onFrame: (frame) => {
                     if(!settled && frame.type === 'result') {
                         logger.warn({ subtype: frame.subtype }, 'Session emitted a result before system/init; not a turn result');
@@ -1939,10 +1941,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return false;
         }
         // Stryker restore llm
-        // Deliberately does NOT dispatch `envelope_queued`: that ledger event is only ever
-        // balanced by `turn_submitted` (see `enqueue`/`beginTurn`), and this seam by construction
-        // never opens a turn — dispatching it here would permanently inflate `ledger.queued.other`
-        // for the life of the process (see Q5 review finding).
         pushQuiet(currentQueue, toSdkUserMessage(envelope), onConsumed);
         return true;
     }
@@ -2249,9 +2247,22 @@ export function createConductor(params: CreateConductorParams): Conductor {
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
-        reopenInFlight = reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen');
-        // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the separately assigned reopenInFlight promise directly.
-        await reopenInFlight;
+        // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the reopenInFlight promise that trackReopen assigns.
+        await trackReopen(reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen'));
+    }
+
+    /**
+     * Makes `reopen` the one {@link shutdown} waits for, and reports the session as lost if it
+     * leaves none (#282). The report comes only after the reopen has settled, because it can start
+     * a shutdown. Overlapping reopens can each give up, but the loss is reported once.
+     */
+    async function trackReopen(reopen: Promise<void>): Promise<void> {
+        reopenInFlight = reopen;
+        await reopen;
+        if(currentLifecycle() === 'failed' && !lossReported) {
+            lossReported = true;
+            onSessionLost?.();
+        }
     }
 
     /**
@@ -2408,8 +2419,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         warnIfReopenCutsWorkShort(pending);
         pendingReopen = undefined;
-        reopenInFlight = startRequestedReopen(pending.reason, handle);
-        void reopenInFlight;
+        void trackReopen(startRequestedReopen(pending.reason, handle));
     }
 
     function requestReopen(reason: string): void {
@@ -2486,7 +2496,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope whose `signal` aborted while it was held: no further attempt is sent, and only the caller's signal can have withdrawn it. */
+    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope whose `signal` aborted while it was held, or whose `canStart` returned `false`: no further attempt is sent, and only the caller can have withdrawn it. */
     function withdrawnResult(item: QueuedItem): TurnResult {
         return {
             status:              'withdrawn',
@@ -2544,7 +2554,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise<TurnResult>((resolve, reject) => {
             const item: QueuedItem = {
                 // Stryker disable next-line llm: priority is a required SubmitPriority and is only ever compared with 'urgent', which 0 (like undefined) never matches
-                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject },
+                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject }, canStart: options.canStart,
             };
             const { signal } = options;
             if(signal !== undefined) {
@@ -2757,7 +2767,5 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     return {
         open, submit, appendWithoutTurn, requestReopen, adoptWakeTurn, adoptPeerTurn, deliver, interruptCurrent, subscribeTurn, status, shutdown, compactionStarted, compactionCompleted,
-        getCompactionThresholdPercent: () => guard.getThresholdPercent(),
-        setCompactionThresholdPercent: (percent: number) => { guard.setThresholdPercent(percent); },
     };
 }

@@ -5,12 +5,40 @@ import {
     calendarRegistryRecordSchema,
     calendarRegistryScopeSchema,
     createCalendarServerId,
-    isCalendarServerId
+    isAcceptableServerUrl,
+    isCalendarServerId,
+    withoutUrlCredentials
 } from '@/integrations/caldav/calendar-registry/types';
 
 const VALID_UUID_STRING = '550e8400-e29b-41d4-a716-446655440000';
 const VALID_UUID        = createCalendarServerId(VALID_UUID_STRING);
 const VALID_URL         = 'https://caldav.example.com/';
+
+describe('withoutUrlCredentials', () => {
+    test.each([
+        ['a user name and password', 'https://alice:secret@cal.example.com/dav?x=1', 'https://cal.example.com/dav?x=1'],
+        ['a user name', 'https://alice@cal.example.com/', 'https://cal.example.com/'],
+        ['a password', 'https://:secret@cal.example.com/', 'https://cal.example.com/'],
+    ])('removes %s', (_name, url, expected) => {
+        expect(withoutUrlCredentials(url)).toBe(expected);
+    });
+
+    test.each(['HTTPS://Cal.example.com', '/calendars/alice@example.com/work', ''])('returns %p as it is', (text) => {
+        expect(withoutUrlCredentials(text)).toBe(text);
+    });
+});
+
+describe('isAcceptableServerUrl', () => {
+    test.each([
+        ['https://cal.example.com', true],
+        ['http://localhost:5232/alice@example.com/', true],
+        ['https://alice:secret@cal.example.com/', false],
+        ['ftp://cal.example.com/', false],
+        ['cal.example.com', false],
+    ])('%s: %p', (url, expected) => {
+        expect(isAcceptableServerUrl(url)).toBe(expected);
+    });
+});
 
 describe('calendarEntrySchema', () => {
     test('should parse valid CalendarEntry', () => {

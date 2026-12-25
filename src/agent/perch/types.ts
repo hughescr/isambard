@@ -5,93 +5,21 @@
  * scheduling inspired by Strix's Daily Rhythm system.
  */
 
-import { z } from 'zod';
-
-// ============================================================================
-// Time Slot Types
-// ============================================================================
+import type { PerchSlotName } from '@/config';
 
 /**
- * Perch time slots with graduated suggestion levels.
- * - pre-dawn: 5-7am Pacific - STRONGLY SUGGESTIVE (digest prep)
- * - mid-morning: 9-11am - MODERATE
- * - wikipedia: 12pm-2pm - MODERATE (random Wikipedia exploration)
- * - afternoon: 2-4pm - OPEN
- * - evening: 6-8pm - LIGHT TOUCH
- * - late-night: 11pm-1am - MODERATE/PREP
- * - unscheduled: Outside defined windows - base prompt only
+ * A perch time slot: one of the slots in `SLOT_CONFIGS` (`@/config/perch-slots`), or
+ * `'unscheduled'` for the hours outside all of them, which get the base prompt only.
  */
-export type PerchSlot
-    = | 'pre-dawn'
-      | 'mid-morning'
-      | 'wikipedia'
-      | 'afternoon'
-      | 'evening'
-      | 'late-night'
-      | 'unscheduled';
-
-/**
- * Zod schema for PerchSlot validation.
- */
-export const PerchSlotSchema = z.enum([
-    'pre-dawn',
-    'mid-morning',
-    'wikipedia',
-    'afternoon',
-    'evening',
-    'late-night',
-    'unscheduled',
-]);
-
-/**
- * Suggestion level determines how strongly to recommend time-specific activities.
- */
-export type SuggestionLevel = 'strongly_suggestive' | 'moderate' | 'open' | 'light_touch';
-
-/**
- * Zod schema for SuggestionLevel validation.
- */
-export const SuggestionLevelSchema = z.enum([
-    'strongly_suggestive',
-    'moderate',
-    'open',
-    'light_touch',
-]);
-
-/**
- * Configuration for a single perch time slot.
- */
-export interface PerchSlotConfig {
-    /** Slot identifier */
-    slot:      PerchSlot
-    /** Start hour in 24-hour format (Pacific time) */
-    startHour: number
-    /** End hour in 24-hour format (Pacific time) */
-    endHour:   number
-    /** How strongly to suggest time-specific activities */
-    level:     SuggestionLevel
-    /** Time-specific hint/guidance text */
-    hint:      string
-}
-
-/**
- * Zod schema for PerchSlotConfig validation.
- */
-export const PerchSlotConfigSchema = z.object({
-    slot:      PerchSlotSchema,
-    startHour: z.number().int().min(0).max(23),
-    endHour:   z.number().int().min(0).max(23),
-    level:     SuggestionLevelSchema,
-    hint:      z.string().min(1),
-});
+export type PerchSlot = PerchSlotName | 'unscheduled';
 
 /**
  * Test mode configuration for perch time.
  */
 interface PerchTestModeConfig {
-    /** Whether to trigger perch immediately on startup (enables test mode) */
+    /** Whether to trigger perch once at startup instead of every hour (enables test mode) */
     triggerOnStartup?: boolean
-    /** Force a specific slot instead of calculating from time */
+    /** The slot to trigger at startup (default: pre-dawn) */
     forceSlot?:        PerchSlot
 }
 
@@ -107,11 +35,9 @@ export interface PerchConfig {
     intervalMinutes:        number
     /** Scheduled slot duration in minutes (default: 45) */
     slotWindowMinutes:      number
-    /** Lead time before a slot ends for its wrap-up turn, in minutes (default: 5) */
-    wrapUpLeadMinutes:      number
     /**
-     * Grace period after a slot's `endsAt` before the perch driver interrupts a still-running
-     * slot turn, in minutes (default: 2, see `perchConfigSchema`/`loadConfig` in `@/config`).
+     * Grace period after a slot's `endsAt` before the perch driver stops the slot, in minutes
+     * (default: 2, see `perchConfigSchema`/`loadConfig` in `@/config`).
      * Optional here (unlike the other perch timing fields) so existing `PerchConfig` literals
      * built before this field existed keep type-checking; `createPerchDriver` falls back to the
      * schema's own default of 2 when it is omitted.
@@ -119,16 +45,4 @@ export interface PerchConfig {
     interruptGraceMinutes?: number
     /** Test mode configuration for manual testing */
     testMode?:              PerchTestModeConfig
-}
-
-/**
- * Scheduler state for tracking pending perch triggers.
- */
-export interface PerchSchedulerState {
-    /** True if a trigger fired while bot was busy */
-    perchPending:        boolean
-    /** The slot that was deferred */
-    pendingSlot?:        PerchSlot
-    /** When the deferred trigger fired */
-    pendingTriggerTime?: Date
 }

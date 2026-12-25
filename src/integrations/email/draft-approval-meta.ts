@@ -9,13 +9,6 @@ import { z } from 'zod';
  * `EmailOutboundApprovals`.
  */
 
-/** Where the draft's #admin approval card lives, and how many times it has been edited in place. */
-export interface DraftApprovalCardLink {
-    channelId: string
-    messageId: string
-    edits:     number
-}
-
 /** The admin's approval, written BEFORE the `email_send` row whose id is `actionId`. */
 export interface DraftApprovalMarker {
     actionId: string
@@ -24,7 +17,6 @@ export interface DraftApprovalMarker {
 
 /** The draft's approval metaData, read leniently: a malformed key is simply absent. */
 export interface DraftApprovalMeta {
-    card?:         DraftApprovalCardLink
     approval?:     DraftApprovalMarker
     rejectedAt?:   string
     reason?:       string
@@ -39,12 +31,6 @@ export interface DraftApprovalMeta {
 export interface DraftLocks {
     acquire(key: string): Promise<() => void>
 }
-
-const cardSchema = z.object({
-    channelId: z.string().min(1),
-    messageId: z.string().min(1),
-    edits:     z.number().int().nonnegative(),
-});
 
 const htmlSha256Schema = z.string().regex(/^[\da-f]{64}$/u);
 
@@ -67,7 +53,6 @@ function asRecord(metaData: unknown): Record<string, unknown> {
 export function readDraftApprovalMeta(metaData: unknown): DraftApprovalMeta {
     const raw = asRecord(metaData);
     const meta: DraftApprovalMeta = {
-        card:         parsed(cardSchema, raw.approvalCard),
         approval:     parsed(approvalSchema, raw.approval),
         rejectedAt:   parsed(z.string(), raw.rejectedAt),
         reason:       parsed(z.string(), raw.reason),
@@ -161,16 +146,6 @@ export function mergeDraftMeta(existing: unknown, patch: Record<string, unknown>
 /** Whether the admin has decided the draft: an approval marker or a rejection. */
 export function hasDecisionMarker(meta: DraftApprovalMeta): boolean {
     return meta.approval !== undefined || meta.rejectedAt !== undefined;
-}
-
-/**
- * The metaData an amended draft's new UID is uploaded with: the card link with one more edit,
- * and nothing else — never a decision, a reason, `supersededBy` or the old preview token.
- */
-export function amendedDraftMeta(metaData: unknown): Record<string, unknown> {
-    const card = readDraftApprovalMeta(metaData).card;
-    // Stryker disable next-line LlmComparison: card comes from readDraftApprovalMeta, which drops undefined keys and never yields null, so card is a link object or undefined and == null agrees with === undefined.
-    return card === undefined ? {} : { approvalCard: { ...card, edits: card.edits + 1 } };
 }
 
 /** The gate key that serialises every metaData write and decision for one draft. */

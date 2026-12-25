@@ -18,7 +18,7 @@ export {
     createPerchScheduler
 } from './scheduler';
 
-// Perch driver (conductor mode): owns slot-turn lifecycle, wrap-up/interrupt timers, overlap deferral
+// Perch driver (conductor mode): decides when a slot may run, and owns its turn and time limit
 export {
     type PerchDriver,
     type PerchDriverDeps,

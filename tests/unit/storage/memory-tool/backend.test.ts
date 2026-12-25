@@ -197,7 +197,7 @@ describe('MemoryToolBackend', () => {
             const item = await backend.create({ path: STATE, content: 'hello', contentType: TEXT });
 
             expect(item).toStrictEqual({
-                path: STATE, content: 'hello', contentType: TEXT, metadata: {}, createdAt: T0, updatedAt: T0, contentPreview: 'hello',
+                path: STATE, content: 'hello', contentType: TEXT, metadata: {}, createdAt: T0, updatedAt: T0,
             });
             expect(raw(STATE)).toEqual({
                 id:               1,
@@ -268,13 +268,6 @@ describe('MemoryToolBackend', () => {
             expect(metadata.accessCount).toBe(5);
         });
 
-        test('previews the first 100 characters of the content', async () => {
-            const content = `${'a'.repeat(100)}b`;
-            const item = await backend.create({ path: STATE, content, contentType: TEXT });
-
-            expect(item.contentPreview).toBe('a'.repeat(100));
-        });
-
         test('rejects false metadata instead of storing it as omitted', async () => {
             const metadata = false as unknown as Record<string, unknown>;
             await expect(backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata })).rejects.toBeInstanceOf(ValidationError);
@@ -307,7 +300,7 @@ describe('MemoryToolBackend', () => {
             const item = await backend.create({ path: STATE, content: 'new', contentType: MARKDOWN, metadata: { fresh: 2 }, tags: new Set(['Shared', 'new']) });
 
             expect(item).toStrictEqual({
-                path: STATE, content: 'new', contentType: MARKDOWN, metadata: { fresh: 2 }, createdAt: T1, updatedAt: T1, contentPreview: 'new', tags: new Set(['shared', 'new']),
+                path: STATE, content: 'new', contentType: MARKDOWN, metadata: { fresh: 2 }, createdAt: T1, updatedAt: T1, tags: new Set(['shared', 'new']),
             });
             expect(raw(STATE)).toMatchObject({
                 id:               1, content:          'new', content_type:     MARKDOWN, content_hash:     contentHash(STATE, 'new'), metadata:         '{"fresh":2}',
@@ -447,8 +440,8 @@ describe('MemoryToolBackend', () => {
             const item = await backend.update(STATE, { content: 'new' });
 
             expect(item).toStrictEqual({
-                path:           STATE, content:        'new', contentType:    MARKDOWN, metadata:       { m: 1, accessCount: 1, lastAccessed: T1 },
-                createdAt:      T0, updatedAt:      T2, contentPreview: 'new', tags:           new Set(['keep']),
+                path:        STATE, content:     'new', contentType: MARKDOWN, metadata:    { m: 1, accessCount: 1, lastAccessed: T1 },
+                createdAt:   T0, updatedAt:   T2, tags:        new Set(['keep']),
             });
             expect(raw(STATE)).toMatchObject({
                 content:          'new', content_type:     MARKDOWN, content_hash:     contentHash(STATE, 'new'), metadata:         '{"m":1}',

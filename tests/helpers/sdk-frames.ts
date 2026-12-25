@@ -1,15 +1,14 @@
 /**
  * Builders over the committed SDK-frame fixtures (tests/fixtures/sdk-frames/**), each a thin
- * `{ ...fixture, ...overrides }` spread so the recording stays the single source of truth. See
- * scripts/spike-long-lived-session.ts's `--record` flag for how the frame fixtures were captured
- * and normalised, and the two `"source": "hand-authored: ..."` fixtures for the two labels that
- * flag was never able to observe.
+ * `{ ...fixture, ...overrides }` spread so the recording stays the single source of truth. Each
+ * fixture holds one message of a real session with the SDK, with ids, paths and times replaced by
+ * placeholders; the two fixtures with `"source": "hand-authored: ..."` could not be recorded.
  *
  * Every fixture below is cast to its real recorded SDK type exactly once, at import time: a JSON
  * import's fields are widened to `string`/`number`/`boolean` (no literal or template-literal
- * narrowing — a `UUID` field like `session_id`/`uuid` becomes plain `string`), and the spike's
- * normaliser replaces the elements of several array fields (`tools`, `mcp_servers`,
- * `slash_commands`, ...) with a single placeholder element (the field stays an array, matching
+ * narrowing — a `UUID` field like `session_id`/`uuid` becomes plain `string`), and the elements of
+ * several array fields (`tools`, `mcp_servers`,
+ * `slash_commands`, ...) are replaced by a single placeholder element (the field stays an array, matching
  * the SDK's declared `string[]` types), so no fixture can satisfy its SDK type by structural
  * inference alone. Every builder below only ever spreads and overrides an already-typed value —
  * no casts beyond this binding block.

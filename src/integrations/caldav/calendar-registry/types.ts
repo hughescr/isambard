@@ -16,6 +16,26 @@ export function isCalendarServerId(value: unknown): value is CalendarServerId {
     return calendarServerIdSchema.safeParse(value).success;
 }
 
+/**
+ * `url` without a user name and password in it. A text that holds neither, or that is not an
+ * absolute URL (most calendar paths), comes back as it is.
+ */
+export function withoutUrlCredentials(url: string): string {
+    const parsed = URL.parse(url);
+    if(parsed === null || (parsed.username === '' && parsed.password === '')) {
+        return url;
+    }
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+}
+
+/** Whether a new CalDAV server may have this URL: http or https, without a user name or password, because a server URL is stored, logged and shown as plain text. */
+export function isAcceptableServerUrl(url: string): boolean {
+    const protocol = URL.parse(url)?.protocol;
+    return (protocol === 'https:' || protocol === 'http:') && withoutUrlCredentials(url) === url;
+}
+
 // Calendar entry within a server
 export const calendarEntrySchema = z.object({
     calendarPath: z.string().min(1),

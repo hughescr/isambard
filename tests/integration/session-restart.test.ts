@@ -9,12 +9,15 @@ import { FakeClock } from '../helpers/fake-clock';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import * as frames from '../helpers/sdk-frames';
 import { createTestDatabase } from '../helpers/sqlite-test-db';
-import { createResumeStore, createSessionJournal, type SessionRole } from '@/agent';
+import { createResumeStore, createSessionJournal, type DeliverableEnvelope, type SessionRole, type TurnResult } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import { createChannelId, createUserId } from '@/agent/types';
 import * as mcpServersModule from '@/app/mcp-servers';
 import { createConversationConductor, createPerchConductor, type CreateConversationConductorParams } from '@/app/sessions';
 import { sessionConfigSchema } from '@/config/schemas';
+import type { DiscordCapability, TextSendResult } from '@/integrations/discord/capability';
+import { ResponseRouter } from '@/integrations/discord/channel-registry';
+import { createWakeTurnDelivery } from '@/integrations/discord/setup/wake-delivery';
 import { SessionJournalBackend, SessionResumeBackend } from '@/storage';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -45,7 +48,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         db = createTestDatabase();
         clock = new FakeClock(Date.parse('2026-12-01T12:00:00Z'));
         jest.spyOn(turnSynopsisModule, 'attachTurnSynopsis').mockReturnValue(() => undefined);
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue({} as ReturnType<typeof mcpServersModule.createMcpServerInstances>);
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue({});
     });
 
     afterEach(() => {
@@ -115,6 +118,11 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
                 query.emit(frames.assistantText('photos done'));
                 await flush();
             },
+            /** The CLI compacts the session; resolves with the text that rebuilds its context. */
+            compact: async () => {
+                const output = await hooks!.SessionStart![0].hooks[0]({ ...HOOK, hook_event_name: 'SessionStart', source: 'compact' }, undefined, SIGNAL);
+                return (output as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+            },
         };
     }
 
@@ -153,6 +161,36 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         expect(third.lostAtBoot).not.toContain('Index the photos');
     });
 
+    test('a compaction lists a running task as running, and leaves lost tasks and unsent replies to the next start', async () => {
+        const session = await start();
+        await askAndLaunch(session);
+        const turn = session.conductor.submit({
+            id:        'env-2',
+            mode:      'query',
+            kind:      'discord',
+            text:      'how is it going?',
+            createdAt: new Date(clock.now()),
+            channelId: CHANNEL,
+            authorId:  AUTHOR,
+            origin:    { role: 'human', platform: 'discord' },
+        }, { priority: 'urgent' });
+        await flush();
+        await session.finish('Not sent yet');
+        expect(await turn).toMatchObject({ status: 'completed', response: 'Not sent yet' });
+
+        const rebuilt = await session.compact();
+        expect(rebuilt.split('\n\n')).toContain('## Background tasks\nIndex the photos');
+        expect(rebuilt).not.toContain('Background tasks lost at restart');
+        expect(rebuilt).not.toContain('Envelopes without a delivered response');
+        expect(rebuilt).not.toContain('Not sent yet');
+
+        // The same journal, read by a process that did restart.
+        const next = await start();
+        expect(next.lostAtBoot).toContain('Index the photos');
+        // Conversation leaves an unsent reply to the Discord catch-up.
+        expect(next.handshake.includes('Not sent yet')).toBe(role === 'perch');
+    });
+
     test('the result of a task launched before the restart goes to the person and channel that asked for it', async () => {
         await askAndLaunch(await start());
         const next = await start();
@@ -183,5 +221,42 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         const send = jest.fn();
         expect(await next.conductor.deliver('env-1', send)).toEqual({ outcome: 'already-committed' });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    describe('a reply that goes out through the response sender', () => {
+        const reply: TurnResult = { envelopeId: 'env-1', status: 'completed', response: 'On it', sessionId: SESSION, contextUsagePercent: 0 };
+        const envelope: DeliverableEnvelope = { id: 'env-1', kind: 'discord', text: 'index my photos', channelId: CHANNEL };
+
+        function replyWith(session: Process, sendText: DiscordCapability['sendText']) {
+            return createWakeTurnDelivery({
+                conductor:         session.conductor,
+                responseRouter:    new ResponseRouter({ manager: { getWellKnownChannel: async () => null } as never }),
+                discordCapability: { sendText } as DiscordCapability,
+                logger:            { warn: jest.fn(), error: jest.fn() },
+            });
+        }
+
+        test.each([
+            { status: 'sent', messageIds: ['m1'], chunkCount: 1 },
+            { status: 'queued', outboxId: 'outbox-1', mayBePosted: false, sentMessageIds: [], chunkCount: 1 },
+        ] satisfies TextSendResult[])('is not sent again once it is recorded as $status, also after a restart', async (result) => {
+            const sendText = jest.fn<DiscordCapability['sendText']>(async () => result);
+            const session = await start();
+            await replyWith(session, sendText)(envelope, reply);
+            await replyWith(session, sendText)(envelope, reply);
+            await replyWith(await start(), sendText)(envelope, reply);
+
+            expect(sendText).toHaveBeenCalledTimes(1);
+            expect(sendText.mock.calls[0].slice(0, 2)).toEqual([CHANNEL, 'On it']);
+        });
+
+        test('is not recorded while it is unavailable, so that the next process sends it', async () => {
+            const sendText = jest.fn<DiscordCapability['sendText']>(async () => ({ status: 'sent', messageIds: ['m1'], chunkCount: 1 }));
+            sendText.mockResolvedValueOnce({ status: 'unavailable', sentMessageIds: [], chunkCount: 1 });
+            await replyWith(await start(), sendText)(envelope, reply);
+            await replyWith(await start(), sendText)(envelope, reply);
+
+            expect(sendText).toHaveBeenCalledTimes(2);
+        });
     });
 });

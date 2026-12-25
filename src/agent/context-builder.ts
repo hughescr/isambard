@@ -7,10 +7,8 @@
 
 import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
-import type { SummarizeEventBatchesFn } from './event-summarizer';
-import { formatTimeHeader } from './time-header';
 import type { BlueskyClient, BskyRejectionBackend } from '@/integrations/bsky';
-import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnavailableCalendar, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
+import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The perch context consumes public email display and draft-state contracts.
 import { formatAddressForDisplay, searchDraftsByReviewState } from '@/integrations/email';
 import type { ServiceHealthRegistry } from '@/services';
@@ -22,7 +20,7 @@ interface WildDuckService {
     getMessage:       (mailboxPath: string, uid: number) => Promise<{ id: number, subject?: string, to?: { address: string, name?: string }[], metaData?: Record<string, unknown> } | null>
     getMailboxCounts: (mailboxPath: string) => Promise<{ total: number, unseen: number }>
     listMessages:     (mailboxPath: string, options?: { unseen?: boolean }) => Promise<{ id: number, from: { address: string, name?: string }, subject: string, date: string }[]>
-    searchByKeyword:  (mailboxPath: string, keyword: string) => Promise<number[]>
+    searchByKeyword:  (mailboxPath: string, keyword: string) => ReturnType<typeof searchDraftsByReviewState>
 }
 
 /** {@link ContextBuilder.loadCalendarAgenda}'s result: the events read, and what the read could not cover. */
@@ -68,21 +66,18 @@ interface StateTopSetItem {
 }
 
 interface ContextBuilderOptions {
-    backend:                MemoryToolBackend
-    maxIdentityTokens?:     number              // Default: 5000
-    maxStateFullItems?:     number              // Default: 8
-    maxStatePreviewItems?:  number              // Default: 30
-    maxStateItemMaxChars?:  number              // Default: 2000 (per-item cap for full-content items)
-    maxUserTokens?:         number              // Default: 2500
-    maxEventFullItems?:     number              // Default: 10
-    maxEventItemMaxChars?:  number              // Default: 2000 (per-item cap for full-content event items)
-    maxEventBatchSize?:     number              // Default: 10
-    summarizeEventBatches?: SummarizeEventBatchesFn  // Optional DI for event summarization
-    emailService?:          EmailService           // Optional email service for perch inbox section
-    bskyDMService?:         BskyDMService          // Optional Bluesky DM service for perch DM section
-    bskyRejectionBackend?:  BskyRejectionBackend   // Optional Bluesky rejection backend for perch rejection section
-    calendarService?:       CalendarService        // Optional calendar service for context injection
-    healthRegistry?:        ServiceHealthRegistry  // Optional service health registry for status section
+    backend:               MemoryToolBackend
+    maxIdentityTokens?:    number              // Default: 5000
+    maxStateFullItems?:    number              // Default: 8
+    maxStatePreviewItems?: number              // Default: 30
+    maxStateItemMaxChars?: number              // Default: 2000 (per-item cap for full-content items)
+    maxUserTokens?:        number              // Default: 2500
+    maxEventItemMaxChars?: number              // Default: 2000 (per-item cap for full-content event items)
+    emailService?:         EmailService           // Optional email service for perch inbox section
+    bskyDMService?:        BskyDMService          // Optional Bluesky DM service for perch DM section
+    bskyRejectionBackend?: BskyRejectionBackend   // Optional Bluesky rejection backend for perch rejection section
+    calendarService?:      CalendarService        // Optional calendar service for context injection
+    healthRegistry?:       ServiceHealthRegistry  // Optional service health registry for status section
 }
 
 export interface ContextBuilder {
@@ -116,11 +111,9 @@ export interface ContextBuilder {
     loadStateTopSet: (now?: Date) => Promise<StateTopSetItem[]>
 
     /**
-     * Load a user's calendar events for the given reference time -- the same per-user fetch
-     * {@link ContextBuilder}'s internal `#buildCalendarSection` uses (`registry.getAllCalendars`
-     * then `client.getContextEvents`), returning the raw events with no formatting, together with
+     * Load a user's raw calendar events for the given reference time, together with
      * what the fetch could not cover, so a gap is never taken for an empty calendar. Used by
-     * `ContextPolicy.calendarDelta` (Q12) to build the day's agenda for change detection.
+     * `ContextPolicy.calendarAgenda` (Q12) to build the day's agenda.
      * @param userId User whose registered calendar servers to fetch
      * @param now Reference time passed through to `client.getContextEvents`
      * @returns The events read, the events that could not be parsed and the calendars that could
@@ -164,17 +157,10 @@ export interface ContextBuilder {
     loadUserTimezone: (userId: string) => Promise<string | undefined>
 
     /**
-     * Build user message prefix with time header, user memories, hot state, and recent events.
-     * @param userId The user who sent the message
-     * @param userTimezone Optional user timezone for time header
-     * @returns Context prefix string (empty if no context available)
-     */
-    buildUserMessagePrefix: (userId: string, userTimezone?: string) => Promise<string>
-
-    /**
-     * Build lightweight perch context with time, state, and events.
+     * Build the perch context: service health, state, events, calendar, mail and Bluesky, in that
+     * order. It holds no clock: whatever carries it, a slot envelope or a boot bundle, prints one.
      * @param now Optional reference time
-     * @returns Context prefix string for perch sessions
+     * @returns The sections that have something to show, or `''` when none has
      */
     buildPerchContext: (now?: Date) => Promise<string>
 }
@@ -182,44 +168,22 @@ export interface ContextBuilder {
 const DEFAULT_MAX_IDENTITY_TOKENS = 5000;
 const DEFAULT_MAX_STATE_FULL_ITEMS = 8;
 const DEFAULT_MAX_STATE_PREVIEW_ITEMS = 30;
+const HOT_STATE_READ_LIMIT = 50;
 const DEFAULT_MAX_STATE_ITEM_MAX_CHARS = 2000;
 const DEFAULT_MAX_USER_TOKENS = 2500;
-const DEFAULT_MAX_EVENT_FULL_ITEMS = 10;
 const DEFAULT_MAX_EVENT_ITEM_MAX_CHARS = 2000;
-const DEFAULT_MAX_EVENT_BATCH_SIZE = 10;
 const CHARS_PER_TOKEN = 4;
 
 /**
  * Formats a memory item as a preview string with path, age, and truncated content.
  * Format: "- path (age): content_preview"
- *
- * Handles tag-search results, where content may be undefined (only contentPreview available from TagSearchItem).
  */
-export function formatMemoryPreview(
-    path: MemoryPath,
-    content: string | undefined,
-    contentPreview: string | undefined,
-    updatedAt: string,
-    now: Date
-): string {
+export function formatMemoryPreview(path: MemoryPath, content: string, updatedAt: string, now: Date): string {
     const age = formatShortRelativeTime(new Date(updatedAt), now);
-
-    // Full content available - show preview
-    if(content) {
-        const shouldTruncate = content.length > CONTENT_PREVIEW_MAX_LENGTH;
-        const preview = shouldTruncate
-            ? `${content.slice(0, CONTENT_PREVIEW_MAX_LENGTH)}...`
-            : content;
-        return `- ${path} (${age}): ${preview}`;
-    }
-
-    // Only preview available (tag index item) - show hint
-    if(contentPreview) {
-        return `- ${path} (${age}): [preview] ${contentPreview}... (memory view ${path} for full)`;
-    }
-
-    // No content at all
-    return `- ${path} (${age}): [no content]`;
+    const preview = content.length > CONTENT_PREVIEW_MAX_LENGTH
+        ? `${content.slice(0, CONTENT_PREVIEW_MAX_LENGTH)}...`
+        : content;
+    return `- ${path} (${age}): ${preview}`;
 }
 
 /**
@@ -247,7 +211,10 @@ function formatRejectedDraftLine(
 /**
  * Build the admin-rejected subsection: messages sent by Izzy that were rejected by admin.
  */
-export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuckService): Promise<string | undefined> {
+export async function buildAdminRejectedSubsection(
+    { uids, hasMore }: Awaited<ReturnType<typeof searchDraftsByReviewState>>,
+    wdc: Pick<WildDuckService, 'getMessage'>
+): Promise<string | undefined> {
     const limit = pLimit(8);
     const messages = await Promise.all(uids.map(uid => limit(() => wdc.getMessage('Drafts', uid))));
     const rejectionLines: string[] = [];
@@ -257,6 +224,9 @@ export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuck
             rejectionLines.push(line);
         }
     }
+    if(hasMore) {
+        rejectionLines.push('More rejected drafts are available beyond the first 250 search results.');
+    }
     if(rejectionLines.length === 0) {
         return undefined;
     }
@@ -264,7 +234,7 @@ export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuck
 }
 
 /**
- * The calendar section shared by the per-user and perch contexts: the formatted events, then a note
+ * The perch calendar section: the formatted events, then a note
  * for events that could not be parsed and one naming the calendars that could not be
  * read. `undefined` when there is nothing to show.
  */
@@ -306,21 +276,18 @@ function classifyCalendarError(error: unknown): string {
  * Class-based context builder for managing agent memory context
  */
 class ContextBuilderImpl implements ContextBuilder {
-    readonly #backend:                 MemoryToolBackend;
-    readonly #maxIdentityChars:        number;
-    readonly #maxStateFullItems:       number;
-    readonly #maxStatePreviewItems:    number;
-    readonly #maxStateItemMaxChars:    number;
-    readonly #maxUserChars:            number;
-    readonly #maxEventFullItems:       number;
-    readonly #maxEventItemMaxChars:    number;
-    readonly #maxEventBatchSize:       number;
-    readonly #summarizeEventBatchesFn: SummarizeEventBatchesFn | undefined;
-    readonly #emailService:            EmailService | undefined;
-    readonly #bskyDMService:           BskyDMService | undefined;
-    readonly #bskyRejectionBackend:    BskyRejectionBackend | undefined;
-    readonly #calendarService:         CalendarService | undefined;
-    readonly #healthRegistry:          ServiceHealthRegistry | undefined;
+    readonly #backend:              MemoryToolBackend;
+    readonly #maxIdentityChars:     number;
+    readonly #maxStateFullItems:    number;
+    readonly #maxStatePreviewItems: number;
+    readonly #maxStateItemMaxChars: number;
+    readonly #maxUserChars:         number;
+    readonly #maxEventItemMaxChars: number;
+    readonly #emailService:         EmailService | undefined;
+    readonly #bskyDMService:        BskyDMService | undefined;
+    readonly #bskyRejectionBackend: BskyRejectionBackend | undefined;
+    readonly #calendarService:      CalendarService | undefined;
+    readonly #healthRegistry:       ServiceHealthRegistry | undefined;
 
     constructor(options: ContextBuilderOptions) {
         this.#backend = options.backend;
@@ -328,10 +295,7 @@ class ContextBuilderImpl implements ContextBuilder {
         this.#maxStateFullItems = options.maxStateFullItems ?? DEFAULT_MAX_STATE_FULL_ITEMS;
         this.#maxStatePreviewItems = options.maxStatePreviewItems ?? DEFAULT_MAX_STATE_PREVIEW_ITEMS;
         this.#maxStateItemMaxChars = options.maxStateItemMaxChars ?? DEFAULT_MAX_STATE_ITEM_MAX_CHARS;
-        this.#maxEventFullItems = options.maxEventFullItems ?? DEFAULT_MAX_EVENT_FULL_ITEMS;
         this.#maxEventItemMaxChars = options.maxEventItemMaxChars ?? DEFAULT_MAX_EVENT_ITEM_MAX_CHARS;
-        this.#maxEventBatchSize = options.maxEventBatchSize ?? DEFAULT_MAX_EVENT_BATCH_SIZE;
-        this.#summarizeEventBatchesFn = options.summarizeEventBatches;
         this.#emailService = options.emailService;
         this.#bskyDMService = options.bskyDMService;
         this.#bskyRejectionBackend = options.bskyRejectionBackend;
@@ -342,86 +306,19 @@ class ContextBuilderImpl implements ContextBuilder {
         this.#maxUserChars = (options.maxUserTokens ?? DEFAULT_MAX_USER_TOKENS) * CHARS_PER_TOKEN;
     }
 
-    /**
-     * Build event section from recent events result
-     * @param eventsResult Recent events result with items and fallback flag
-     * @param now Reference time for age calculation
-     * @returns Formatted event section string or undefined if no events
-     */
-    async #buildEventSection(
-        eventsResult: RecentEventsResult,
-        now: Date
-    ): Promise<string | undefined> {
-        const eventSections: string[] = [];
-
-        // Warning note for fallback events
-        if(eventsResult.isFallback) {
-            // Stryker disable next-line ArrayMethodSwap: eventSections is newly allocated, so this first insertion has the same order.
-            eventSections.push('⚠️ No activity in the last 14 days. Showing older events:');
-        }
-
-        // Split into full-display and summary items (newest events get full display)
-        const summaryItems = eventsResult.items.slice(0, -this.#maxEventFullItems);
-        const fullItems = eventsResult.items.slice(-this.#maxEventFullItems);
-
-        // Older events are rendered first for chronological order.
-        eventSections.push(...await this.#renderOlderEvents(summaryItems, now));
-
-        // Full-content recent events (newest, rendered last)
-        for(const item of fullItems) {
-            let content = item.content;
-            if(content.length > this.#maxEventItemMaxChars) {
-                content = `${content.slice(0, this.#maxEventItemMaxChars)}\n[truncated — use 'memory view ${item.path}' for full content]`;
-            }
-            const age = formatShortRelativeTime(new Date(item.updatedAt), now);
-            eventSections.push(`${item.path} (${age}):\n${content}`);
-        }
-
-        return eventSections.join('\n\n');
-    }
-
-    async #renderOlderEvents(items: RecentEventsResult['items'], now: Date): Promise<string[]> {
-        if(items.length === 0) {
-            return [];
-        }
-        if(this.#summarizeEventBatchesFn) {
-            try {
-                const batches = await this.#summarizeEventBatchesFn(items, this.#maxEventBatchSize, now);
-                return batches.map((batch) => {
-                    const startAge = formatShortRelativeTime(new Date(batch.startTime), now);
-                    const endAge = formatShortRelativeTime(new Date(batch.endTime), now);
-                    return `[Events from ${startAge} to ${endAge} (${batch.count} events)]\n${batch.summary}`;
-                });
-            } catch (error) {
-                logger.warn({ error, msg: 'Event summarization failed, falling back to preview format' });
-            }
-        }
-        return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now));
-    }
-
-    /**
-     * The per-user calendar fetch shared by {@link loadCalendarAgenda} and
-     * `#buildCalendarSection`: registered servers, then their events for `now`. Does not catch --
-     * callers each apply their own error handling (the agenda primitive logs a warning and reports
-     * every calendar as unread; the formatted section reports a classified failure, see {@link renderCalendarFailure}).
-     * Assumes `this.#calendarService` is set; callers guard that first.
-     */
-    async #fetchCalendarEvents(userId: string, now: Date): Promise<CalendarEventsResult> {
-        const servers = await this.#calendarService!.registry.getAllCalendars(userId);
-        if(servers.length === 0) {
-            return { events: [], failed: [], unavailable: [] };
-        }
-
-        return this.#calendarService!.client.getContextEvents(servers, now);
-    }
-
     async loadCalendarAgenda(userId: string, now: Date): Promise<CalendarAgendaRead> {
-        if(!this.#calendarService) {
+        const calendarService = this.#calendarService;
+        if(!calendarService) {
             return { events: [], failed: [], unread: [] };
         }
 
         try {
-            const { events, failed, unavailable } = await this.#fetchCalendarEvents(userId, now);
+            const servers = await calendarService.registry.getAllCalendars(userId);
+            if(servers.length === 0) {
+                return { events: [], failed: [], unread: [] };
+            }
+
+            const { events, failed, unavailable } = await calendarService.client.getContextEvents(servers, now);
             return { events, failed, unread: unavailable };
         } catch (error) {
             logger.warn({ error, userId }, 'Failed to load calendar agenda');
@@ -430,27 +327,9 @@ class ContextBuilderImpl implements ContextBuilder {
     }
 
     /**
-     * Build the calendar context section for a specific user.
-     * Returns formatted calendar section string, or undefined if no service, no calendars,
-     * or there is nothing to show (see {@link renderCalendarSection}).
-     */
-    async #buildCalendarSection(userId: string, userTimezone: string | undefined, now: Date): Promise<string | undefined> {
-        if(!this.#calendarService) {
-            return undefined;
-        }
-
-        try {
-            return renderCalendarSection(await this.#fetchCalendarEvents(userId, now), now, resolveTimezone(userTimezone));
-        } catch (error) {
-            logger.warn({ error, userId }, 'Failed to load calendar context');
-            return renderCalendarFailure(error);
-        }
-    }
-
-    /**
-     * Build the calendar context section for all registered users (for perch sessions).
-     * Loads all users' calendars and merges their events, using Izzy's local timezone.
-     * Returns formatted calendar section string, or undefined if no service, no users,
+     * Build the calendar context section for perch sessions: the events of every stored calendar,
+     * personal and shared, each read once, using Izzy's local timezone.
+     * Returns formatted calendar section string, or undefined if no service
      * or there is nothing to show (see {@link renderCalendarSection}).
      */
     async #buildPerchCalendarSection(now: Date): Promise<string | undefined> {
@@ -460,32 +339,8 @@ class ContextBuilderImpl implements ContextBuilder {
         }
 
         try {
-            const userIds = await calendarService.registry.listRegisteredUserIds();
-            // Registry lookups are independent database reads. Gather them with
-            // bounded concurrency before using the stateful CalDAV client.
-            const registryLimit = pLimit(8);
-            // Drain every scheduled read even if one fails. Then apply the
-            // original per-user failure boundary before that user's CalDAV call.
-            const registryResults = await Promise.allSettled(userIds.map(userId => registryLimit(() => calendarService.registry.getAllCalendars(userId))));
-            const allEvents: CalendarEvent[]            = [];
-            const allFailed: FailedCalendarEvent[]      = [];
-            const allUnavailable: UnavailableCalendar[] = [];
-            for(const registryResult of registryResults) {
-                if(registryResult.status === 'rejected') {
-                    throw registryResult.reason;
-                }
-                const servers = registryResult.value;
-                if(servers.length > 0) {
-                    // eslint-disable-next-line no-await-in-loop -- getContextEvents shares CalDAV client cache and consecutive-failure health state across users
-                    const { events, failed, unavailable } = await calendarService.client.getContextEvents(servers, now);
-                    allEvents.push(...events);
-                    // Stryker disable next-line ArrayMethodSwap: only allFailed.length is observed, so aggregation order is unobservable.
-                    allFailed.push(...failed);
-                    allUnavailable.push(...unavailable);
-                }
-            }
-
-            return renderCalendarSection({ events: allEvents, failed: allFailed, unavailable: allUnavailable }, now, resolveTimezone());
+            const servers = await calendarService.registry.listAllServers();
+            return renderCalendarSection(await calendarService.client.getContextEvents(servers, now), now, resolveTimezone());
         } catch (error) {
             logger.warn({ error }, 'Failed to load perch calendar context');
             return renderCalendarFailure(error);
@@ -546,8 +401,8 @@ class ContextBuilderImpl implements ContextBuilder {
         }
         const { wildDuckClient } = this.#emailService;
         try {
-            const rejectedUids = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
-            return await buildAdminRejectedSubsection(rejectedUids, wildDuckClient);
+            const rejectedPage = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
+            return await buildAdminRejectedSubsection(rejectedPage, wildDuckClient);
         } catch (err) {
             logger.warn({ err, msg: 'Failed to load rejected draft context' });
         }
@@ -662,7 +517,7 @@ class ContextBuilderImpl implements ContextBuilder {
     async loadHotState(now: Date = new Date()): Promise<string> {
         logger.debug({ msg: 'Loading hot state...' });
 
-        const scoredItems = await this.#backend.getStateItemsScored({ now });
+        const scoredItems = await this.#backend.getStateItemsScored({ now, maxItems: HOT_STATE_READ_LIMIT });
 
         const sections: string[] = [];
         let fullTierCount = 0;
@@ -683,7 +538,7 @@ class ContextBuilderImpl implements ContextBuilder {
                 fullTierCount++;
             } else {
                 // Preview tier
-                const preview = formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now);
+                const preview = formatMemoryPreview(item.path, item.content, item.updatedAt, now);
                 sections.push(preview);
                 previewTierCount++;
             }
@@ -691,7 +546,8 @@ class ContextBuilderImpl implements ContextBuilder {
 
         const overflowCount = scoredItems.length - fullTierCount - previewTierCount;
         if(overflowCount > 0) {
-            sections.push(`...and ${overflowCount} more state memories (use 'list /state' with recursive true to see all)`);
+            const more = scoredItems.length === HOT_STATE_READ_LIMIT ? 'more' : `${overflowCount} more`;
+            sections.push(`...and ${more} state memories (use 'list /state' with recursive true to see all)`);
         }
 
         const result = sections.join('\n');
@@ -718,7 +574,7 @@ class ContextBuilderImpl implements ContextBuilder {
         let overflowCount = 0;
 
         for(const item of result.items) {
-            const formatted = formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now);
+            const formatted = formatMemoryPreview(item.path, item.content, item.updatedAt, now);
             if(charsUsed + formatted.length <= this.#maxUserChars) {
                 sections.push(formatted);
                 charsUsed += formatted.length;
@@ -781,51 +637,6 @@ class ContextBuilderImpl implements ContextBuilder {
         return item.content;
     }
 
-    async buildUserMessagePrefix(userId: string, userTimezone?: string): Promise<string> {
-        const sections: string[] = [];
-        const now = new Date();
-
-        // 1. Time header (always first, refreshed per-message)
-        // Stryker disable next-line ArrayMethodSwap: sections is newly allocated, so this first insertion has the same order.
-        sections.push(formatTimeHeader(userTimezone));
-
-        // 2. Service health status (shown early so Izzy knows which services are available)
-        const healthSection = this.#buildServiceHealthSection();
-        if(healthSection) {
-            sections.push(healthSection);
-        }
-
-        // 3. User-specific memories (path-based)
-        const userMemories = await this.loadUserMemories(userId, now);
-        if(userMemories) {
-            sections.push(`[About this user]\n${userMemories}`);
-        }
-
-        // 4. Calendar context (optional — skip if no calendar service configured)
-        const calendarSection = await this.#buildCalendarSection(userId, userTimezone, now);
-        if(calendarSection) {
-            sections.push(calendarSection);
-        }
-
-        // 5. Hot state (sigmoid-scored, tiered)
-        const hotState = await this.loadHotState(now);
-        if(hotState) {
-            sections.push(`[Current state]\n${hotState}`);
-        }
-
-        // 6. Recent events (tiered display)
-        const eventsResult = await this.loadRecentEvents(
-            this.#maxEventFullItems + this.#maxEventBatchSize * 4,
-            now
-        );
-        const eventSection = await this.#buildEventSection(eventsResult, now);
-        if(eventSection) {
-            sections.push(`[Recent events]\n${eventSection}`);
-        }
-
-        return `${sections.join('\n\n')}\n\n`;
-    }
-
     async #buildPerchStateSection(now: Date): Promise<string | undefined> {
         const scoredItems = await this.#backend.getStateItemsScored({ now });
         if(scoredItems.length === 0) {
@@ -862,58 +673,16 @@ class ContextBuilderImpl implements ContextBuilder {
     }
 
     async buildPerchContext(now: Date = new Date()): Promise<string> {
-        // 1. Time header (no user timezone for perch)
-        const sections: string[] = [formatTimeHeader()];
-
-        // 2. Service health status (shown early so Izzy knows which services are available)
-        const healthSection = this.#buildServiceHealthSection();
-        if(healthSection) {
-            sections.push(healthSection);
-        }
-
-        // 3. Top state memories (full content, truncated per-item)
-        const stateSection = await this.#buildPerchStateSection(now);
-        if(stateSection) {
-            sections.push(stateSection);
-        }
-
-        // 4. Recent events (all shown in full, no summarization)
-        const eventSection = await this.#buildPerchEventSection(now);
-        if(eventSection) {
-            sections.push(eventSection);
-        }
-
-        // 5. Calendar context (optional — skip if no calendar service configured)
-        const perchCalendarSection = await this.#buildPerchCalendarSection(now);
-        if(perchCalendarSection) {
-            sections.push(perchCalendarSection);
-        }
-
-        // 6. Email inbox summary (optional — skip if no email service configured)
-        const inboxSection = await this.#buildEmailInboxSection(now);
-        if(inboxSection) {
-            sections.push(inboxSection);
-        }
-
-        // 7. Rejected drafts context (outbound emails rejected by admin)
-        const rejectedDraftsSection = await this.#buildRejectedDraftSection();
-        if(rejectedDraftsSection) {
-            sections.push(rejectedDraftsSection);
-        }
-
-        // 8. Bluesky DM summary (optional — skip if no bsky service configured)
-        const bskyDMSection = await this.#buildBskyDMSection();
-        if(bskyDMSection) {
-            sections.push(bskyDMSection);
-        }
-
-        // 9. Rejected Bluesky posts/DMs (admin rejections awaiting agent review)
-        const bskyRejectedSection = await this.#buildBskyRejectedPostsSection();
-        if(bskyRejectedSection) {
-            sections.push(bskyRejectedSection);
-        }
-
-        return `${sections.join('\n\n')}\n\n`;
+        const loaded = await Promise.all([
+            this.#buildPerchStateSection(now),
+            this.#buildPerchEventSection(now),
+            this.#buildPerchCalendarSection(now),
+            this.#buildEmailInboxSection(now),
+            this.#buildRejectedDraftSection(),
+            this.#buildBskyDMSection(),
+            this.#buildBskyRejectedPostsSection(),
+        ]);
+        return [this.#buildServiceHealthSection(), ...loaded].filter(Boolean).join('\n\n');
     }
 }
 

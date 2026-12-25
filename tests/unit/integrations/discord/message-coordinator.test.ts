@@ -7,7 +7,6 @@ import type { Message } from 'discord.js';
 import { mockLogger } from '../../../setup';
 import type { ContinuationContext } from '@/agent/continuation-prompt-builder';
 import { StreamTracker } from '@/agent/stream-tracker';
-import { InvariantViolationError } from '@/errors';
 import { MessageCoordinator, type ProcessResult, type MessageProcessor  } from '@/integrations/discord/message-coordinator';
 import { type DiscordMessageContext, createChannelId, createGuildId, createUserId  } from '@/integrations/discord/types';
 
@@ -29,6 +28,14 @@ describe('MessageCoordinator', () => {
     let processorMock: ReturnType<typeof mock>;
     let mockContext: DiscordMessageContext;
     let mockMessage: Message;
+    /** What the coordinator under test runs; a test assigns it before it sends a message. */
+    let currentProcessor: MessageProcessor;
+    const runProcessor: MessageProcessor = (...args) => currentProcessor(...args);
+
+    /** The run in progress for the test's channel; it settles once the coordinator has let go of it. */
+    function activeRun(): Promise<void> | undefined {
+        return coordinator['getOrCreateState'](mockContext.channelId).activeQuery?.processingPromise;
+    }
 
     beforeEach(() => {
         jest.useFakeTimers();
@@ -76,14 +83,14 @@ describe('MessageCoordinator', () => {
         // The default (2000ms) is pinned by 'uses the documented two-second default before interrupting queued work'.
         it('should use a custom debounceMs for the interrupt debounce', () => {
             let signal: AbortSignal | undefined;
-            coordinator = new MessageCoordinator({ debounceMs: 500 });
-            coordinator.setProcessor(async (_contexts, _continuation, abortSignal) => {
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 500 });
+            currentProcessor = async (_contexts, _continuation, abortSignal) => {
                 signal = abortSignal;
                 // Never settles: the run stays active so the second message has to interrupt it.
                 return new Promise<ProcessResult>(() => {
                     // intentionally never resolves
                 });
-            });
+            };
             coordinator.handleMessage(mockContext, mockMessage);
             jest.advanceTimersByTime(10);
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Interrupt!' };
@@ -97,42 +104,19 @@ describe('MessageCoordinator', () => {
         });
     });
 
-    describe('Processor Management', () => {
-        beforeEach(() => {
-            coordinator = new MessageCoordinator();
-        });
+    it('runs the configured processor as soon as a message arrives', () => {
+        coordinator = new MessageCoordinator({ processor: processorMock });
 
-        it('should set the processor function', () => {
-            coordinator.setProcessor(processorMock);
+        coordinator.handleMessage(mockContext, mockMessage);
 
-            coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
-
-            expect(processorMock).toHaveBeenCalledTimes(1);
-        });
-
-        it('should throw error when handleMessage called without processor set', () => {
-            expect(() => coordinator.handleMessage(mockContext, mockMessage)).toThrow(
-                new InvariantViolationError('handleMessage', 'Processor not set. Call setProcessor() before handling messages.')
-            );
-        });
-
-        it('rejects internal processing entry points when no processor is configured', () => {
-            const startProcessing = coordinator['startProcessing'].bind(coordinator);
-            const processWithContinuation = coordinator['processWithContinuation'].bind(coordinator);
-            expect(() => startProcessing(mockContext.channelId, [mockContext], mockMessage)).toThrow(
-                new InvariantViolationError('startProcessing', 'Processor not set. Call setProcessor() before handling messages.')
-            );
-            expect(() => processWithContinuation(mockContext.channelId)).toThrow(
-                new InvariantViolationError('processWithContinuation', 'Processor not set. Call setProcessor() before handling messages.')
-            );
-        });
+        expect(processorMock).toHaveBeenCalledTimes(1);
+        expect(processorMock.mock.calls[0]?.slice(0, 2)).toEqual([[mockContext], null]);
     });
 
     describe('Message Processing', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
         });
 
         it('should trigger immediate processing for first message', async () => {
@@ -153,8 +137,8 @@ describe('MessageCoordinator', () => {
 
     describe('Interruption Handling', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should interrupt active processing only after debounce timer expires', async () => {
@@ -925,8 +909,8 @@ describe('MessageCoordinator', () => {
 
     describe('Debounce Batching', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should batch rapid messages within debounce window', async () => {
@@ -1019,8 +1003,8 @@ describe('MessageCoordinator', () => {
 
     describe('Resume Context', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should include original messages and new messages in resume context', async () => {
@@ -1069,8 +1053,8 @@ describe('MessageCoordinator', () => {
 
     describe('Channel Independence', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
         });
 
         it('should maintain independent state per channel', async () => {
@@ -1108,11 +1092,9 @@ describe('MessageCoordinator', () => {
     describe('Response Callback', () => {
         it('should invoke onResponse callback when processing completes', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage);
             await jest.advanceTimersByTimeAsync(50);
@@ -1130,10 +1112,8 @@ describe('MessageCoordinator', () => {
 
         it('should invoke onResponse with first message from batch', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
 
             // Make processor slow to allow interruption
             const slowProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
@@ -1147,7 +1127,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
@@ -1171,10 +1151,8 @@ describe('MessageCoordinator', () => {
 
         it('should not invoke onResponse when interrupted', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
 
             // Make processor slow to allow interruption
             const slowProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
@@ -1188,7 +1166,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
@@ -1209,8 +1187,8 @@ describe('MessageCoordinator', () => {
         });
 
         it('should handle onResponse callback not being provided', async () => {
-            coordinator = new MessageCoordinator(); // No onResponse
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor }); // No onResponse
+            currentProcessor = processorMock;
 
             mockLogger.error.mockClear();
 
@@ -1226,11 +1204,9 @@ describe('MessageCoordinator', () => {
 
         it('should invoke onResponse with a batch containing the single message on the fresh path', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage);
             await jest.advanceTimersByTimeAsync(50);
@@ -1245,10 +1221,8 @@ describe('MessageCoordinator', () => {
 
         it('should invoke onResponse with the batch of non-null Discord messages in arrival order on the resumed path', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
 
             // Make processor slow to allow interruption
             const slowProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
@@ -1262,7 +1236,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First (original) message — will be re-queued with discordMessage: null on interrupt
             coordinator.handleMessage(mockContext, mockMessage);
@@ -1294,15 +1268,13 @@ describe('MessageCoordinator', () => {
 
         it('should invoke onResponse with null message for re-queued messages', async () => {
             const onResponseMock = mock(async () => undefined);
-            coordinator = new MessageCoordinator({
-                debounceMs: 100,
-                onResponse: onResponseMock
-            });
+            coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
+                onResponse: onResponseMock });
 
             // Make processor slow to allow interruption
             const slowProcessor = createDelayedProcessor(150);
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
@@ -1327,8 +1299,8 @@ describe('MessageCoordinator', () => {
 
     describe('Cleanup', () => {
         it('should clear all timers and state on stop', async () => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
 
             const cleanupProcessor = createDelayedProcessor(200);
             processorMock.mockImplementation(cleanupProcessor);
@@ -1357,8 +1329,8 @@ describe('MessageCoordinator', () => {
         });
 
         it('should abort active queries on stop', async () => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
 
             let abortSignalReceived: AbortSignal | null = null;
             const abortTestProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
@@ -1387,8 +1359,8 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - wasInterrupted Logic', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should NOT capture partial work when wasInterrupted is false (startProcessing)', async () => {
@@ -1495,8 +1467,8 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - processWithContinuation Logic', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should NOT capture partial work when wasInterrupted is false (processWithContinuation) - Mutant #1798', async () => {
@@ -1684,8 +1656,8 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - Message Filtering and Context Building', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should correctly separate original and new messages in processWithContinuation', async () => {
@@ -1820,23 +1792,12 @@ describe('MessageCoordinator', () => {
         });
     });
 
-    describe('Mutant Testing - Processor Error Handling', () => {
-        beforeEach(() => {
-            coordinator = new MessageCoordinator();
-        });
-
-        it('should throw error with correct message when processor not set in handleMessage', () => {
-            expect(() => coordinator.handleMessage(mockContext, mockMessage))
-                .toThrow('Processor not set. Call setProcessor() before handling messages.');
-        });
-    });
-
     describe('Mutant Testing - _REMOVED_SessionId_section_', () => {
         // Formerly tested sessionId pass-through; removed because sessionId is no longer passed to the processor.
         // Sessions are now fresh for every turn; partialWork (continuationContext) carries context instead.
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should never leak a sessionId into the resume context handed to the processor', async () => {
@@ -1911,8 +1872,8 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - _REMOVED_placeholder', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should keep processing later messages when a ProcessResult omits sessionId entirely', async () => {
@@ -1927,7 +1888,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             };
-            coordinator.setProcessor(noSessionIdProcessor);
+            currentProcessor = noSessionIdProcessor;
 
             coordinator.handleMessage(mockContext, mockMessage);
             await jest.advanceTimersByTimeAsync(100);
@@ -1950,8 +1911,8 @@ describe('MessageCoordinator', () => {
         // Sessions are always fresh (no SDK session resume). partialWork/continuationContext carries context.
         // The 'if(result.sessionId)' guard and state.sessionId field were removed from handleProcessingResult/ChannelState.
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         // NOTE: this covers the INITIAL processing path only, where startProcessing() passes a
@@ -1990,8 +1951,8 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - Optional Chaining on newMessages[0]', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should safely access newMessages[0] with optional chaining (line 203)', async () => {
@@ -2047,88 +2008,10 @@ describe('MessageCoordinator', () => {
         });
     });
 
-    describe('Mutant Testing - Processor Not Set Error Throwing', () => {
-        beforeEach(() => {
-            coordinator = new MessageCoordinator();
-        });
-
-        it('should explicitly throw error when processor not set (verify !processor check) - Mutants #1816, #1817', async () => {
-            // This test kills Mutant #1816 which changes `if(!processor)` to `if(false)` at line 266
-            // and Mutant #1817 which replaces the throw block with {} at lines 267-268
-
-            // First verify error is thrown with correct message
-            let errorWasThrown = false;
-            let errorMessage = '';
-            try {
-                coordinator.handleMessage(mockContext, mockMessage);
-            } catch (error) {
-                errorWasThrown = true;
-                errorMessage = (error as Error).message;
-            }
-            expect(errorWasThrown).toBe(true);
-            expect(errorMessage).toContain('Processor not set. Call setProcessor() before handling messages.');
-
-            // Now set the processor and call handleMessage again
-            // This proves that the first call threw before processing (processor is never called)
-            const processorCallSpy = mock(async (): Promise<ProcessResult> => ({
-                response:       'Test response',
-                sessionId:      'session-123',
-                wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
-            }));
-
-            coordinator.setProcessor(processorCallSpy);
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Processor should only be called ONCE (from the second handleMessage call)
-            // If the error wasn't thrown in the first call, processor would have been called twice
-            expect(processorCallSpy).toHaveBeenCalledTimes(1);
-        });
-
-        it('should prevent execution after throw (verify code after throw is not reached) - Mutants #1816, #1817', async () => {
-            // This test ensures that when the error is thrown, no processing happens
-            // If mutants #1816 or #1817 survive, processing would proceed incorrectly
-
-            let thrown: unknown;
-
-            try {
-                coordinator.handleMessage(mockContext, mockMessage);
-            } catch (error) {
-                thrown = error;
-            }
-
-            // Verify the error was actually thrown
-            expect(thrown).toBeInstanceOf(InvariantViolationError);
-            expect((thrown as Error).message).toContain('Processor not set. Call setProcessor() before handling messages.');
-            expect((coordinator as unknown as { channelStates: Map<string, unknown> }).channelStates.size).toBe(0);
-
-            // Verify that no processing state was created (no channel state)
-            // We can indirectly verify this by setting processor and calling handleMessage
-            // The processor should be called immediately (no pending state from failed call)
-            const processorSpy = mock(async (): Promise<ProcessResult> => ({
-                response:       'Response',
-                wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
-            }));
-
-            coordinator.setProcessor(processorSpy);
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Should be called exactly once (fresh start, no leftover state from failed call)
-            expect(processorSpy).toHaveBeenCalledTimes(1);
-        });
-    });
-
     describe('Mutant Testing - Debounce Timer Creation', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('should create debounce timer when none exists (Case 1: active query)', async () => {
@@ -2206,7 +2089,7 @@ describe('MessageCoordinator', () => {
 
     describe('Mutant Testing - Debounce Timer Management', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
         });
 
         it('should clear debounce timer when new message arrives during active processing', async () => {
@@ -2220,7 +2103,7 @@ describe('MessageCoordinator', () => {
 
             const slowProcessor = createDelayedProcessor(200);
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
@@ -2264,7 +2147,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(fastProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
@@ -2308,7 +2191,7 @@ describe('MessageCoordinator', () => {
 
             const slowProcessor = createDelayedProcessor(200);
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
@@ -2333,7 +2216,7 @@ describe('MessageCoordinator', () => {
     describe('Typing Indicator Support', () => {
         let mockChannel: { sendTyping: ReturnType<typeof mock> };
         beforeEach(() => {
-            coordinator = new MessageCoordinator();
+            coordinator = new MessageCoordinator({ processor: runProcessor });
             mockChannel = {
                 sendTyping: mock(async () => {
                     // Intentionally empty - just needs to be async
@@ -2343,7 +2226,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('keeps one typing refresh when start is requested twice for the same channel', async () => {
-            coordinator = new MessageCoordinator();
+            coordinator = new MessageCoordinator({ processor: runProcessor });
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             const sendTyping = mock(async (): Promise<void> => {});
             state.typingChannel = { sendTyping };
@@ -2357,7 +2240,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should call sendTyping when processing starts', async () => {
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
             // Wait for processing to start
@@ -2381,7 +2264,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
             await jest.advanceTimersByTimeAsync(10);
@@ -2419,7 +2302,7 @@ describe('MessageCoordinator', () => {
             };
             globalThis.clearInterval = clearIntervalSpy as unknown as typeof clearInterval;
 
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
             await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
@@ -2456,7 +2339,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
             await jest.advanceTimersByTimeAsync(10);
@@ -2487,7 +2370,7 @@ describe('MessageCoordinator', () => {
             // Make sendTyping fail
             mockChannel.sendTyping.mockRejectedValue(new Error('Missing Access'));
 
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Should not throw
             expect(() => coordinator.handleMessage(mockContext, mockMessage, mockChannel)).not.toThrow();
@@ -2513,7 +2396,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -2548,7 +2431,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
             await jest.advanceTimersByTimeAsync(10);
@@ -2598,7 +2481,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
@@ -2633,7 +2516,7 @@ describe('MessageCoordinator', () => {
                 wasInterrupted: false,
                 streamTracker:  new StreamTracker(),
             }));
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // This should not crash even though initial typing indicator fails
             // (catch handler uses noop - verified by processing not crashing)
@@ -2665,7 +2548,7 @@ describe('MessageCoordinator', () => {
                     wasInterrupted: false,
                     streamTracker:  new StreamTracker(),
                 }));
-                coordinator.setProcessor(processorMock);
+                currentProcessor = processorMock;
 
                 // Call handleMessage without channel parameter
                 coordinator.handleMessage(mockContext, mockMessage);
@@ -2700,7 +2583,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message: WITH a channel - this sets state.typingChannel = mockChannel
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -2736,7 +2619,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should work when channel parameter is not provided (backward compatibility)', async () => {
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Should not throw when channel is undefined
             expect(() => coordinator.handleMessage(mockContext, mockMessage)).not.toThrow();
@@ -2764,7 +2647,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message - starts typing indicator with first interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -2831,7 +2714,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Send first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -2884,7 +2767,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start first message - this creates a typing interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -2944,7 +2827,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message ever - no existing interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3013,7 +2896,7 @@ describe('MessageCoordinator', () => {
                     };
                 }
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3092,7 +2975,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // First message with channel
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3137,7 +3020,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             });
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3188,7 +3071,7 @@ describe('MessageCoordinator', () => {
             });
 
             try {
-                coordinator.setProcessor(processorMock);
+                currentProcessor = processorMock;
 
                 // Start first message - this creates typing interval
                 coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3234,8 +3117,8 @@ describe('MessageCoordinator', () => {
         let mockChannel: { sendTyping: ReturnType<typeof mock> };
 
         beforeEach(() => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
             mockChannel = {
                 sendTyping: mock(async () => {
                     // Intentionally empty - just needs to be async
@@ -3307,7 +3190,7 @@ describe('MessageCoordinator', () => {
                     };
                 };
                 processorMock.mockImplementation(slowProcessor);
-                coordinator.setProcessor(processorMock);
+                currentProcessor = processorMock;
 
                 // Start first message
                 coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3356,7 +3239,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
@@ -3392,7 +3275,7 @@ describe('MessageCoordinator', () => {
                 };
             };
             processorMock.mockImplementation(slowProcessor);
-            coordinator.setProcessor(processorMock);
+            currentProcessor = processorMock;
 
             const channel1Id = createChannelId('channel-1');
             const channel2Id = createChannelId('channel-2');
@@ -3449,304 +3332,6 @@ describe('MessageCoordinator', () => {
         });
     });
 
-    describe('onProcessingEnd callback', () => {
-        it('should call onProcessingEnd with wasInterrupted=false, willContinue=false on normal completion', async () => {
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-
-            coordinator = new MessageCoordinator({ onProcessingEnd });
-            coordinator.setProcessor(processorMock);
-
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(onProcessingEnd).toHaveBeenCalledTimes(1);
-            expect(onProcessingEnd).toHaveBeenCalledWith({ wasInterrupted: false, willContinue: false });
-        });
-
-        it('should call onProcessingEnd with wasInterrupted=true, willContinue=true when interrupted with pending messages', async () => {
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-
-            // Short debounce so debounce fires quickly and interrupts the slow first processor
-            coordinator = new MessageCoordinator({ debounceMs: 50, onProcessingEnd });
-
-            let resolveFirst: (() => void) | undefined;
-            const slowProcessor: MessageProcessor = mock(async (_contexts, _continuationContext, abortSignal) => {
-                await new Promise<void>((resolve) => {
-                    resolveFirst = resolve;
-                    abortSignal.addEventListener('abort', resolve, { once: true });
-                });
-                return {
-                    response:       null,
-                    wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
-                };
-            });
-            coordinator.setProcessor(slowProcessor);
-
-            // First message starts processing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Second message arrives during processing — starts debounce
-            const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
-            const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Advance past debounce (50ms) — this aborts the first query
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Let the interrupted processor finish
-            resolveFirst?.();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // First callback: wasInterrupted=true (debounce fired abort), willContinue=true (pending messages)
-            expect(onProcessingEnd.mock.calls[0][0]).toEqual({ wasInterrupted: true, willContinue: true });
-        });
-
-        it('should not throw when onProcessingEnd is not provided', async () => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
-
-            // Should not throw
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Verify processing completed normally
-            expect(processorMock).toHaveBeenCalledTimes(1);
-        });
-
-        it('should call onProcessingEnd with wasInterrupted=true when processor throws', async () => {
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-
-            const throwingProcessor: MessageProcessor = mock(async () => {
-                throw new Error('Processor error');
-            });
-
-            coordinator = new MessageCoordinator({ onProcessingEnd });
-            coordinator.setProcessor(throwingProcessor);
-
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(onProcessingEnd).toHaveBeenCalledTimes(1);
-            expect(onProcessingEnd).toHaveBeenCalledWith({ wasInterrupted: true, willContinue: false });
-        });
-
-        it('should call onProcessingEnd from processWithContinuation with willContinue=false on normal completion', async () => {
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-            let callCount = 0;
-
-            coordinator = new MessageCoordinator({ debounceMs: 50, onProcessingEnd });
-            coordinator.setProcessor(async (_contexts, _continuationContext, abortSignal): Promise<ProcessResult> => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call: hang until aborted, then return interrupted
-                    await new Promise<void>((resolve) => {
-                        abortSignal.addEventListener('abort', () => resolve(), { once: true });
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-                // Second call (processWithContinuation): complete normally
-                return {
-                    response:       'Resumed response',
-                    sessionId:      'session-resume',
-                    wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
-                };
-            });
-
-            // Message 1 → startProcessing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Message 2 → pending + debounce
-            const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second message' };
-            const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second message' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Advance past debounce → aborts first query
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Both processing cycles have completed
-            expect(onProcessingEnd).toHaveBeenCalledTimes(2);
-            // First: startProcessing was interrupted, pending messages present → willContinue=true
-            expect(onProcessingEnd.mock.calls[0]?.[0]).toEqual({ wasInterrupted: true, willContinue: true });
-            // Second: processWithContinuation completed normally, no pending → willContinue=false
-            expect(onProcessingEnd.mock.calls[1]?.[0]).toEqual({ wasInterrupted: false, willContinue: false });
-        });
-
-        it('should call onProcessingEnd with wasInterrupted=true from processWithContinuation when processor throws', async () => {
-            mockLogger.error.mockClear();
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-            let callCount = 0;
-
-            coordinator = new MessageCoordinator({ debounceMs: 50, onProcessingEnd });
-            coordinator.setProcessor(async (_contexts, _continuationContext, abortSignal): Promise<ProcessResult> => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call: hang until aborted
-                    await new Promise<void>((resolve) => {
-                        abortSignal.addEventListener('abort', () => resolve(), { once: true });
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-                // Second call (processWithContinuation): throw
-                throw new Error('Resume processor error');
-            });
-
-            // Message 1 → startProcessing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Message 2 → pending + debounce
-            const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
-            const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Advance past debounce → aborts first query → processWithContinuation starts and throws
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(onProcessingEnd).toHaveBeenCalledTimes(2);
-            // First: startProcessing was interrupted with pending messages
-            expect(onProcessingEnd.mock.calls[0]?.[0]).toEqual({ wasInterrupted: true, willContinue: true });
-            // Second: processWithContinuation threw → wasInterrupted stays true (default), no pending messages
-            expect(onProcessingEnd.mock.calls[1]?.[0]).toEqual({ wasInterrupted: true, willContinue: false });
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                err:        new Error('Resume processor error'),
-                channelId:  mockContext.channelId,
-                messageIds: ['msg-001', 'msg-002'],
-                phase:      'processor',
-                msg:        'MessageCoordinator: processing failed',
-            });
-        });
-
-        it('should call onProcessingEnd with willContinue=true from processWithContinuation when new messages arrive during resume', async () => {
-            const onProcessingEnd = mock((_info: { wasInterrupted: boolean, willContinue: boolean }) => undefined);
-            let callCount = 0;
-            let resolveSecond: (() => void) | undefined;
-
-            coordinator = new MessageCoordinator({ debounceMs: 50, onProcessingEnd });
-            coordinator.setProcessor(async (_contexts, _continuationContext, abortSignal): Promise<ProcessResult> => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call: hang until aborted
-                    await new Promise<void>((resolve) => {
-                        abortSignal.addEventListener('abort', () => resolve(), { once: true });
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-                if(callCount === 2) {
-                    // Second call (processWithContinuation): hang until aborted by third message debounce
-                    await new Promise<void>((resolve) => {
-                        resolveSecond = resolve;
-                        abortSignal.addEventListener('abort', () => resolve(), { once: true });
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-                // Third call: complete normally
-                return {
-                    response:       'Third response',
-                    wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
-                };
-            });
-
-            // Message 1 → startProcessing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Message 2 → pending + debounce
-            const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
-            const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Advance past debounce → interrupts first query → processWithContinuation (call 2) starts
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Now processWithContinuation (call 2) is hanging; send message 3 → starts debounce
-            const msg3Context = { ...mockContext, messageId: 'msg-003', content: 'Third' };
-            const msg3 = { ...mockMessage, id: 'msg-003', content: 'Third' } as unknown as Message;
-            coordinator.handleMessage(msg3Context, msg3);
-
-            // Advance past debounce for message 3 → aborts processWithContinuation (call 2)
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Ensure the second call resolves (abortSignal fired above)
-            resolveSecond?.();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // The second onProcessingEnd (from processWithContinuation call 2) should have willContinue=true
-            // because message 3 was queued as pending
-            expect(onProcessingEnd.mock.calls[1]?.[0]).toEqual({ wasInterrupted: true, willContinue: true });
-        });
-    });
-
     describe('Delivery ownership and failures', () => {
         it('finishes an interrupted result in the processor microtask on fresh and resumed runs', async () => {
             const check = async (resumed: boolean): Promise<void> => {
@@ -3754,11 +3339,8 @@ describe('MessageCoordinator', () => {
                 const result = new Promise<ProcessResult>((resolve) => {
                     finish = resolve;
                 });
-                let notified = false;
-                coordinator = new MessageCoordinator({ onProcessingEnd: () => {
-                    notified = true;
-                } });
-                coordinator.setProcessor(mock(() => result));
+                coordinator = new MessageCoordinator({ processor: runProcessor });
+                currentProcessor = mock(() => result);
                 if(resumed) {
                     const state = coordinator['getOrCreateState'](mockContext.channelId);
                     state.pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
@@ -3767,13 +3349,14 @@ describe('MessageCoordinator', () => {
                     coordinator.handleMessage(mockContext, mockMessage);
                 }
                 finish?.({ response: null, wasInterrupted: true, streamTracker: new StreamTracker() });
-                let notifiedAtCheckpoint = false;
+                expect(activeRun()).toBeDefined();
+                let endedAtCheckpoint = false;
                 queueMicrotask(() => {
-                    notifiedAtCheckpoint = notified;
+                    endedAtCheckpoint = activeRun() === undefined;
                 });
                 await Promise.resolve();
                 await Promise.resolve();
-                expect(notifiedAtCheckpoint).toBe(true);
+                expect(endedAtCheckpoint).toBe(true);
             };
             await check(false);
             await check(true);
@@ -3798,8 +3381,8 @@ describe('MessageCoordinator', () => {
                 }
                 return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage, channel);
             coordinator.handleMessage({ ...mockContext, messageId: 'msg-002' }, { ...mockMessage, id: 'msg-002' } as Message);
             await jest.advanceTimersByTimeAsync(100);
@@ -3821,12 +3404,12 @@ describe('MessageCoordinator', () => {
             tracker.update({ type: 'assistant', message: { content: [{ type: 'text', text: 'old partial' }] } });
             const continuationContexts: (ContinuationContext | null)[] = [];
             let calls = 0;
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(mock(async (_contexts, continuationContext): Promise<ProcessResult> => {
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = mock(async (_contexts, continuationContext): Promise<ProcessResult> => {
                 calls++;
                 continuationContexts.push(continuationContext);
                 return { response: calls === 1 ? null : 'fresh', wasInterrupted: calls === 1, streamTracker: calls === 1 ? tracker : new StreamTracker() };
-            }));
+            });
             coordinator.handleMessage(mockContext, mockMessage);
             await Promise.resolve();
             await Promise.resolve();
@@ -3845,8 +3428,8 @@ describe('MessageCoordinator', () => {
                 const pending = new Promise<ProcessResult>((resolve) => {
                     finish = resolve;
                 });
-                coordinator = new MessageCoordinator();
-                coordinator.setProcessor(mock(() => pending));
+                coordinator = new MessageCoordinator({ processor: runProcessor });
+                currentProcessor = mock(() => pending);
                 if(resumed) {
                     const state = coordinator['getOrCreateState'](mockContext.channelId);
                     state.pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
@@ -3865,8 +3448,8 @@ describe('MessageCoordinator', () => {
             await checkLateResult(true);
         });
         it('does not start a resumed run from an empty pending queue', () => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
             coordinator['processWithContinuation'](mockContext.channelId);
             expect(processorMock).not.toHaveBeenCalled();
         });
@@ -3880,8 +3463,8 @@ describe('MessageCoordinator', () => {
                 await active;
                 return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             const second = { ...mockContext, messageId: 'msg-002' };
@@ -3899,8 +3482,8 @@ describe('MessageCoordinator', () => {
         });
 
         it('does not recreate a removed channel from a stale resume continuation', () => {
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             state.pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
             coordinator.removeChannel(mockContext.channelId);
@@ -3910,12 +3493,9 @@ describe('MessageCoordinator', () => {
         });
 
         it('accepts a requeued context without a Discord message object', async () => {
-            const onResponse = mock(async (_result: ProcessResult, firstMessage: Message | null, batch: Message[]): Promise<void> => {
-                expect(firstMessage).toBeNull();
-                expect(batch).toEqual([]);
-            });
-            coordinator = new MessageCoordinator({ onResponse });
-            coordinator.setProcessor(processorMock);
+            const onResponse = mock(async (_result: ProcessResult, _firstMessage: Message | null, _batch: Message[]): Promise<void> => {});
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse });
+            currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             state.pendingMessages.push({ context: mockContext, discordMessage: null });
             coordinator['processWithContinuation'](mockContext.channelId);
@@ -3923,6 +3503,8 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             expect(processorMock.mock.calls[0]?.[0]).toEqual([mockContext]);
             expect(onResponse).toHaveBeenCalledTimes(1);
+            expect(onResponse.mock.calls[0]?.[1]).toBeNull();
+            expect(onResponse.mock.calls[0]?.[2]).toEqual([]);
         });
 
         it('holds the active run until response delivery resolves', async () => {
@@ -3930,18 +3512,16 @@ describe('MessageCoordinator', () => {
             const delivery = new Promise<void>((resolve) => {
                 finishDelivery = resolve;
             });
-            const onProcessingEnd = mock(() => {});
-            coordinator = new MessageCoordinator({ onResponse: async () => delivery, onProcessingEnd });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse: async () => delivery });
+            currentProcessor = processorMock;
             coordinator.handleMessage(mockContext, mockMessage);
             await Promise.resolve();
             await Promise.resolve();
-            expect(onProcessingEnd).not.toHaveBeenCalled();
             expect(coordinator['getOrCreateState'](mockContext.channelId).activeQuery?.resultCompleted).toBe(true);
             finishDelivery?.();
             await Promise.resolve();
             await Promise.resolve();
-            expect(onProcessingEnd).toHaveBeenCalledTimes(1);
+            expect(activeRun()).toBeUndefined();
         });
 
         it('holds a resumed run until response delivery resolves', async () => {
@@ -3949,42 +3529,18 @@ describe('MessageCoordinator', () => {
             const delivery = new Promise<void>((resolve) => {
                 finishDelivery = resolve;
             });
-            const onProcessingEnd = mock(() => {});
-            coordinator = new MessageCoordinator({ onResponse: async () => delivery, onProcessingEnd });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse: async () => delivery });
+            currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             state.pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
             coordinator['processWithContinuation'](mockContext.channelId);
             await Promise.resolve();
             await Promise.resolve();
-            expect(onProcessingEnd).not.toHaveBeenCalled();
             expect(state.activeQuery?.resultCompleted).toBe(true);
             finishDelivery?.();
             await Promise.resolve();
             await Promise.resolve();
-            expect(onProcessingEnd).toHaveBeenCalledTimes(1);
-        });
-
-        it('reports a synchronously throwing end callback without losing the next message', async () => {
-            mockLogger.error.mockClear();
-            const callbackError = new Error('sync end failed');
-            coordinator = new MessageCoordinator({ onProcessingEnd: () => {
-                throw callbackError;
-            } });
-            coordinator.setProcessor(processorMock);
-            coordinator.handleMessage(mockContext, mockMessage);
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                err:       callbackError,
-                channelId: mockContext.channelId,
-                msg:       'MessageCoordinator: processing-end callback failed',
-            });
-
-            const nextContext = { ...mockContext, messageId: 'msg-002' };
-            coordinator.handleMessage(nextContext, { ...mockMessage, id: 'msg-002' } as Message);
-            await Promise.resolve();
-            expect(processorMock.mock.calls.map(call => call[0])).toEqual([[mockContext], [nextContext]]);
+            expect(activeRun()).toBeUndefined();
         });
 
         it('clears ownership when a processor throws synchronously', async () => {
@@ -3993,8 +3549,8 @@ describe('MessageCoordinator', () => {
             const throwingProcessor: MessageProcessor = mock(() => {
                 throw processorError;
             });
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(throwingProcessor);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = throwingProcessor;
             coordinator.handleMessage(mockContext, mockMessage);
             expect(mockLogger.error).toHaveBeenCalledWith({
                 err:        processorError,
@@ -4009,7 +3565,7 @@ describe('MessageCoordinator', () => {
                 wasInterrupted: false,
                 streamTracker:  new StreamTracker(),
             }));
-            coordinator.setProcessor(succeedingProcessor);
+            currentProcessor = succeedingProcessor;
             const nextContext = { ...mockContext, messageId: 'msg-002', content: 'Next' };
             const nextMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(nextContext, nextMessage);
@@ -4017,6 +3573,55 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             expect(succeedingProcessor).toHaveBeenCalledTimes(1);
             expect(succeedingProcessor.mock.calls[0]?.[0]).toEqual([nextContext]);
+        });
+
+        it('logs the whole batch and lets go of it when a resumed processor rejects', async () => {
+            mockLogger.error.mockClear();
+            const processorError = new Error('resumed processor rejected');
+            coordinator = new MessageCoordinator({ processor: () => Promise.reject(processorError) });
+            const secondContext = { ...mockContext, messageId: 'msg-002' };
+            coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push(
+                { context: mockContext, discordMessage: null },
+                { context: secondContext, discordMessage: { ...mockMessage, id: 'msg-002' } as Message }
+            );
+            coordinator['processWithContinuation'](mockContext.channelId);
+            await activeRun();
+
+            expect(mockLogger.error.mock.calls).toEqual([[{
+                err:        processorError,
+                channelId:  mockContext.channelId,
+                messageIds: ['msg-001', 'msg-002'],
+                phase:      'processor',
+                msg:        'MessageCoordinator: processing failed',
+            }]]);
+            expect(activeRun()).toBeUndefined();
+        });
+
+        it('interrupts a resumed run for a later message and resumes with everything', async () => {
+            const batches: string[][] = [];
+            const allTogether = Promise.withResolvers<void>();
+            coordinator = new MessageCoordinator({
+                debounceMs: 50,
+                processor:  async (contexts, _continuation, signal) => {
+                    batches.push(contexts.map(context => context.messageId));
+                    if(contexts.length === 3) {
+                        allTogether.resolve();
+                        return { response: 'all', wasInterrupted: false, streamTracker: new StreamTracker() };
+                    }
+                    await new Promise<void>((resolve) => {
+                        signal.addEventListener('abort', () => resolve(), { once: true });
+                    });
+                    return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
+                },
+            });
+            for(const messageId of ['msg-001', 'msg-002', 'msg-003']) {
+                coordinator.handleMessage({ ...mockContext, messageId }, { ...mockMessage, id: messageId } as Message);
+                // eslint-disable-next-line no-await-in-loop -- each message arrives after the previous debounce has run.
+                await jest.advanceTimersByTimeAsync(50);
+            }
+            await allTogether.promise;
+
+            expect(batches).toEqual([['msg-001'], ['msg-001', 'msg-002'], ['msg-001', 'msg-002', 'msg-003']]);
         });
 
         it('clears ownership when a resumed processor throws synchronously', async () => {
@@ -4032,8 +3637,8 @@ describe('MessageCoordinator', () => {
                     }, { once: true });
                 });
             });
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
@@ -4055,7 +3660,7 @@ describe('MessageCoordinator', () => {
                 wasInterrupted: false,
                 streamTracker:  new StreamTracker(),
             }));
-            coordinator.setProcessor(succeedingProcessor);
+            currentProcessor = succeedingProcessor;
             const nextContext = { ...mockContext, messageId: 'msg-003', content: 'Next' };
             const nextMessage = { ...mockMessage, id: 'msg-003' } as Message;
             coordinator.handleMessage(nextContext, nextMessage);
@@ -4065,16 +3670,9 @@ describe('MessageCoordinator', () => {
             expect(succeedingProcessor.mock.calls[0]?.[0]).toEqual([nextContext]);
         });
 
-        it('keeps a queued batch ahead of a message submitted by onProcessingEnd', async () => {
+        it('keeps a queued batch ahead of a message that arrives between the interrupted run and its continuation', async () => {
             const thirdContext = { ...mockContext, messageId: 'msg-003', content: 'Third' };
             const thirdMessage = { ...mockMessage, id: 'msg-003' } as Message;
-            let submittedThird = false;
-            const onProcessingEnd = mock((info: { wasInterrupted: boolean, willContinue: boolean }) => {
-                if(info.wasInterrupted && info.willContinue && !submittedThird) {
-                    submittedThird = true;
-                    coordinator.handleMessage(thirdContext, thirdMessage);
-                }
-            });
             const onResponse = mock(async (): Promise<void> => undefined);
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(contexts.length === 1) {
@@ -4085,9 +3683,15 @@ describe('MessageCoordinator', () => {
                 }
                 return { response: 'combined', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator({ debounceMs: 100, onProcessingEnd, onResponse });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
+            // Registered before the debounce registers the continuation, so it runs first.
+            const submittedThird = activeRun()?.then(() => {
+                expect(activeRun()).toBeUndefined();
+                coordinator.handleMessage(thirdContext, thirdMessage);
+                return true;
+            });
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(secondContext, secondMessage);
@@ -4098,7 +3702,7 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             await Promise.resolve();
 
-            expect(submittedThird).toBe(true);
+            expect(await submittedThird).toBe(true);
             expect(processor).toHaveBeenCalledTimes(2);
             expect(processor.mock.calls[1]?.[0].map(context => context.messageId)).toEqual(['msg-001', 'msg-002', 'msg-003']);
             expect(onResponse).toHaveBeenCalledTimes(1);
@@ -4107,13 +3711,6 @@ describe('MessageCoordinator', () => {
         it('evicts the oldest newer message when a reentrant push reaches the queue cap', async () => {
             const newestContext = { ...mockContext, messageId: 'msg-052', content: 'Newest' };
             const newestMessage = { ...mockMessage, id: 'msg-052' } as Message;
-            let submittedNewest = false;
-            const onProcessingEnd = mock((info: { wasInterrupted: boolean, willContinue: boolean }) => {
-                if(info.wasInterrupted && info.willContinue && !submittedNewest) {
-                    submittedNewest = true;
-                    coordinator.handleMessage(newestContext, newestMessage);
-                }
-            });
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(contexts.length === 1) {
                     await new Promise<void>((resolve) => {
@@ -4123,9 +3720,15 @@ describe('MessageCoordinator', () => {
                 }
                 return { response: 'combined', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator({ debounceMs: 100, onProcessingEnd });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
+            // Registered before the debounce registers the continuation, so it runs first.
+            const submittedNewest = activeRun()?.then(() => {
+                expect(activeRun()).toBeUndefined();
+                coordinator.handleMessage(newestContext, newestMessage);
+                return true;
+            });
             for(let i = 2; i <= 51; i++) {
                 const id = `msg-${String(i).padStart(3, '0')}`;
                 const context = { ...mockContext, messageId: id, content: `Message ${i}` };
@@ -4139,7 +3742,7 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             await Promise.resolve();
 
-            expect(submittedNewest).toBe(true);
+            expect(await submittedNewest).toBe(true);
             expect(processor).toHaveBeenCalledTimes(2);
             const resumedIds = processor.mock.calls[1]?.[0].map(context => context.messageId);
             expect(resumedIds).toHaveLength(50);
@@ -4155,27 +3758,6 @@ describe('MessageCoordinator', () => {
             });
         });
 
-        it('observes a rejected asynchronous onProcessingEnd callback', async () => {
-            mockLogger.error.mockClear();
-            const callbackError = new Error('async end failed');
-            const onProcessingEnd = mock(async (): Promise<void> => {
-                throw callbackError;
-            });
-            coordinator = new MessageCoordinator({ onProcessingEnd });
-            coordinator.setProcessor(processorMock);
-            coordinator.handleMessage(mockContext, mockMessage);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                err:       callbackError,
-                channelId: mockContext.channelId,
-                msg:       'MessageCoordinator: processing-end callback failed',
-            });
-            expect(processorMock).toHaveBeenCalledTimes(1);
-        });
-
         it('resumes a slow aborted processor once after two debounce expiries', async () => {
             let finishCleanup: (() => void) | undefined;
             const cleanup = new Promise<void>((resolve) => {
@@ -4185,7 +3767,7 @@ describe('MessageCoordinator', () => {
             const onResponse = mock(async (_result: ProcessResult, _message: Message | null, batch: Message[]): Promise<void> => {
                 completedBatches.push(batch.map(message => message.id));
             });
-            coordinator = new MessageCoordinator({ debounceMs: 100, onResponse });
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
             // Use a separate spy so the first invocation can stay unresolved deterministically.
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(contexts.length === 1) {
@@ -4194,7 +3776,7 @@ describe('MessageCoordinator', () => {
                 }
                 return { response: 'resumed', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator.setProcessor(processor);
+            currentProcessor = processor;
 
             coordinator.handleMessage(mockContext, mockMessage);
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
@@ -4239,8 +3821,8 @@ describe('MessageCoordinator', () => {
                 wasInterrupted: false,
                 streamTracker:  new StreamTracker(),
             }));
-            coordinator = new MessageCoordinator({ debounceMs: 100, onResponse });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
             await Promise.resolve();
             await Promise.resolve();
@@ -4278,8 +3860,8 @@ describe('MessageCoordinator', () => {
                 }
                 return { response: 'second', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator({ onResponse });
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
             await Promise.resolve();
             await Promise.resolve();
@@ -4322,8 +3904,8 @@ describe('MessageCoordinator', () => {
                 await processing;
                 return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processor);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage, typingChannel);
             await Promise.resolve();
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: typingError, msg: 'MessageCoordinator: initial typing indicator failed' });
@@ -4340,15 +3922,15 @@ describe('MessageCoordinator', () => {
 
     describe('Queue Cap', () => {
         beforeEach(() => {
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
         });
 
         it('does not evict or report eviction at the exact fifty-message limit', () => {
             mockLogger.debug.mockClear();
             const pending = new Promise<ProcessResult>(() => {});
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(mock(() => pending));
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = mock(() => pending);
             coordinator.handleMessage(mockContext, mockMessage);
             for(let index = 0; index < 50; index++) {
                 coordinator.handleMessage(
@@ -4363,8 +3945,8 @@ describe('MessageCoordinator', () => {
 
         it('preserves a short debouncing queue without eviction', () => {
             mockLogger.debug.mockClear();
-            coordinator = new MessageCoordinator({ debounceMs: 100 });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
+            currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             state.debounceTimer = setTimeout(() => {}, 100);
             for(let index = 0; index < 50; index++) {
@@ -4379,8 +3961,8 @@ describe('MessageCoordinator', () => {
 
         it('keeps every queued message when a reentrant push reaches exactly fifty', async () => {
             mockLogger.debug.mockClear();
-            coordinator = new MessageCoordinator();
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             for(let index = 0; index < 49; index++) {
                 state.pendingMessages.push({
@@ -4546,7 +4128,7 @@ describe('MessageCoordinator', () => {
 
             // Re-create coordinator with longer debounce to give time for Case 2 messages
             coordinator.stop();
-            coordinator = new MessageCoordinator({ debounceMs: 200 });
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 200 });
 
             let callCount = 0;
             let receivedContextsCase2: DiscordMessageContext[] = [];
@@ -4576,7 +4158,7 @@ describe('MessageCoordinator', () => {
                     streamTracker:  new StreamTracker(),
                 };
             };
-            coordinator.setProcessor(case2SlowProcessor);
+            currentProcessor = case2SlowProcessor;
 
             // Step 1: First message → startProcessing (first query starts)
             coordinator.handleMessage(mockContext, mockMessage);
@@ -4637,17 +4219,10 @@ describe('MessageCoordinator', () => {
         it('uses the documented two-second default before interrupting queued work', async () => {
             const firstFinished = Promise.withResolvers<void>();
             const resumed = Promise.withResolvers<void>();
-            const allEnded = Promise.withResolvers<void>();
-            let endedCount = 0;
             let firstSignal: AbortSignal | undefined;
             let callCount = 0;
-            coordinator = new MessageCoordinator({ onProcessingEnd: () => {
-                endedCount++;
-                if(endedCount === 2) {
-                    allEnded.resolve();
-                }
-            } });
-            coordinator.setProcessor(mock(async (_contexts: DiscordMessageContext[], _resume: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = mock(async (_contexts: DiscordMessageContext[], _resume: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 callCount++;
                 if(callCount === 1) {
                     firstSignal = signal;
@@ -4659,7 +4234,7 @@ describe('MessageCoordinator', () => {
                     resumed.resolve();
                 }
                 return { response: null, wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
-            }));
+            });
             coordinator.handleMessage(mockContext, mockMessage);
             coordinator.handleMessage(
                 { ...mockContext, messageId: 'queued-boundary' },
@@ -4672,18 +4247,18 @@ describe('MessageCoordinator', () => {
             expect(firstSignal?.aborted).toBe(true);
             await firstFinished.promise;
             await resumed.promise;
-            await allEnded.promise;
+            await activeRun();
+            expect(activeRun()).toBeUndefined();
         });
 
         it('refreshes Discord typing at eight seconds without firing early', async () => {
             const processingGate = Promise.withResolvers<void>();
-            const processingEnded = Promise.withResolvers<void>();
             const sendTyping = mock(async (): Promise<void> => undefined);
-            coordinator = new MessageCoordinator({ onProcessingEnd: () => processingEnded.resolve() });
-            coordinator.setProcessor(mock(async (): Promise<ProcessResult> => {
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = mock(async (): Promise<ProcessResult> => {
                 await processingGate.promise;
                 return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
-            }));
+            });
             coordinator.handleMessage(mockContext, mockMessage, { sendTyping });
             try {
                 expect(sendTyping).toHaveBeenCalledTimes(1);
@@ -4693,19 +4268,18 @@ describe('MessageCoordinator', () => {
                 expect(sendTyping).toHaveBeenCalledTimes(2);
             } finally {
                 processingGate.resolve();
-                await processingEnded.promise;
+                await activeRun();
             }
         });
 
         it('evicts one oldest queued message immediately when an active queue reaches fifty-one', async () => {
-            const processingEnded = Promise.withResolvers<void>();
-            coordinator = new MessageCoordinator({ onProcessingEnd: () => processingEnded.resolve() });
-            coordinator.setProcessor(mock(async (_contexts: DiscordMessageContext[], _resume: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = mock(async (_contexts: DiscordMessageContext[], _resume: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 await new Promise<void>((resolve) => {
                     signal.addEventListener('abort', () => resolve(), { once: true });
                 });
                 return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
-            }));
+            });
             coordinator.handleMessage(mockContext, mockMessage);
             try {
                 for(let index = 0; index < 51; index++) {
@@ -4718,19 +4292,19 @@ describe('MessageCoordinator', () => {
                 expect(pending).toHaveLength(50);
                 expect(pending[0]?.context.messageId).toBe('queued-1');
             } finally {
+                const run = activeRun();
                 coordinator.stop();
-                await processingEnded.promise;
+                await run;
             }
         });
 
         it('processes a single queued message ahead of a reentrant arrival', async () => {
             const processed = Promise.withResolvers<DiscordMessageContext[]>();
-            const ended = Promise.withResolvers<void>();
-            coordinator = new MessageCoordinator({ onProcessingEnd: () => ended.resolve() });
-            coordinator.setProcessor(mock(async (contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = mock(async (contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
                 processed.resolve(contexts);
                 return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
-            }));
+            });
             const queued = { ...mockContext, messageId: 'queued-first' };
             coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push({
                 context: queued, discordMessage: { ...mockMessage, id: 'queued-first' } as Message,
@@ -4742,35 +4316,13 @@ describe('MessageCoordinator', () => {
 
             const processedContexts = await processed.promise;
             expect(processedContexts.map(context => context.messageId)).toEqual(['queued-first', 'reentrant-second']);
-            await ended.promise;
-        });
-
-        it('reports one queued message when fresh processing ends', async () => {
-            const processingGate = Promise.withResolvers<void>();
-            const ended = Promise.withResolvers<{ wasInterrupted: boolean, willContinue: boolean }>();
-            coordinator = new MessageCoordinator({ debounceMs: 100, onProcessingEnd: info => ended.resolve(info) });
-            coordinator.setProcessor(mock(async (): Promise<ProcessResult> => {
-                await processingGate.promise;
-                return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
-            }));
-            coordinator.handleMessage(mockContext, mockMessage);
-            coordinator.handleMessage(
-                { ...mockContext, messageId: 'one-pending' },
-                { ...mockMessage, id: 'one-pending' } as Message
-            );
-            processingGate.resolve();
-
-            expect(await ended.promise).toEqual({ wasInterrupted: false, willContinue: true });
+            await activeRun();
         });
 
         it('uses the first new Discord message as the resumed response anchor', async () => {
             const delivered = Promise.withResolvers<Message | null>();
-            const ended = Promise.withResolvers<void>();
-            coordinator = new MessageCoordinator({
-                onResponse:      async (_result, firstMessage) => delivered.resolve(firstMessage),
-                onProcessingEnd: () => ended.resolve(),
-            });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse: async (_result, firstMessage) => delivered.resolve(firstMessage) });
+            currentProcessor = processorMock;
             const firstMessage = { ...mockMessage, id: 'first-new' } as Message;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
             state.pendingMessages.push(
@@ -4780,21 +4332,17 @@ describe('MessageCoordinator', () => {
             coordinator['processWithContinuation'](mockContext.channelId);
 
             expect(await delivered.promise).toBe(firstMessage);
-            await ended.promise;
+            await activeRun();
         });
 
         it('labels a resumed delivery failure as onResponse', async () => {
             mockLogger.error.mockClear();
             const deliveryError = new Error('resumed delivery failed');
-            const ended = Promise.withResolvers<void>();
-            coordinator = new MessageCoordinator({
-                onResponse:      async () => { throw deliveryError; },
-                onProcessingEnd: () => ended.resolve(),
-            });
-            coordinator.setProcessor(processorMock);
+            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse: () => Promise.reject(deliveryError) });
+            currentProcessor = processorMock;
             coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
             coordinator['processWithContinuation'](mockContext.channelId);
-            await ended.promise;
+            await activeRun();
 
             expect(mockLogger.error).toHaveBeenCalledWith({
                 err:        deliveryError,
@@ -4803,26 +4351,6 @@ describe('MessageCoordinator', () => {
                 phase:      'onResponse',
                 msg:        'MessageCoordinator: processing failed',
             });
-        });
-
-        it('reports one queued message when resumed processing ends', async () => {
-            const processingGate = Promise.withResolvers<void>();
-            const ended = Promise.withResolvers<{ wasInterrupted: boolean, willContinue: boolean }>();
-            coordinator = new MessageCoordinator({ debounceMs: 100, onProcessingEnd: info => ended.resolve(info) });
-            coordinator.setProcessor(mock(async (): Promise<ProcessResult> => {
-                await processingGate.promise;
-                return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
-            }));
-            const state = coordinator['getOrCreateState'](mockContext.channelId);
-            state.pendingMessages.push({ context: mockContext, discordMessage: mockMessage });
-            coordinator['processWithContinuation'](mockContext.channelId);
-            coordinator.handleMessage(
-                { ...mockContext, messageId: 'queued-during-resume' },
-                { ...mockMessage, id: 'queued-during-resume' } as Message
-            );
-            processingGate.resolve();
-
-            expect(await ended.promise).toEqual({ wasInterrupted: false, willContinue: true });
         });
     });
 });

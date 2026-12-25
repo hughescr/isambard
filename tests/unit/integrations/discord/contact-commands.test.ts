@@ -11,7 +11,7 @@ import {
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { ContactNotFoundError, ContactLastIdentifierError } from '@/errors';
-import { ContactBackend, createPersonId, type Contact, type ContactChangeRequest, type PersonAllowlist, type PersonId } from '@/storage';
+import { ContactBackend, contactFingerprint, createPersonId, type Contact, type ContactChangeRequest, PersonAllowlist, type PersonId } from '@/storage';
 
 // ---------------------------------------------------------------------------
 // Test constants
@@ -44,23 +44,28 @@ const SAMPLE_CONTACT: Contact = {
 
 function createMockBackend(): {
     getContact:        Mock<(...args: unknown[]) => Promise<Contact | undefined>>
+    readContact:       Mock<(...args: unknown[]) => Contact | undefined>
     putContact:        Mock<(...args: unknown[]) => Promise<void>>
     createWithFreeId:  Mock<(...args: unknown[]) => PersonId>
     deleteContact:     Mock<(...args: unknown[]) => Promise<void>>
     addIdentifier:     Mock<(...args: unknown[]) => Promise<void>>
     removeIdentifier:  Mock<(...args: unknown[]) => Promise<void>>
+    updateContact:     Mock<(...args: unknown[]) => Promise<void>>
     listContacts:      Mock<(...args: unknown[]) => Promise<Contact[]>>
     fuzzyLookup:       Mock<(...args: unknown[]) => Promise<Contact[]>>
     resolveIdentifier: Mock<(...args: unknown[]) => Promise<Contact[]>>
 } {
     return {
         getContact:        mock(async (): Promise<Contact | undefined> => undefined),
+        // The contact that a requested change is for.
+        readContact:       mock((): Contact | undefined => SAMPLE_CONTACT),
         putContact:        mock(async (): Promise<void> => {}),
         // The real method stores under the first free id; the double answers with the id it was asked for.
         createWithFreeId:  mock((baseId: unknown): PersonId => createPersonId(String(baseId))),
         deleteContact:     mock(async (): Promise<void> => {}),
         addIdentifier:     mock(async (): Promise<void> => {}),
         removeIdentifier:  mock(async (): Promise<void> => {}),
+        updateContact:     mock(async (): Promise<void> => {}),
         listContacts:      mock(async (): Promise<Contact[]> => []),
         fuzzyLookup:       mock(async (): Promise<Contact[]> => []),
         resolveIdentifier: mock(async (): Promise<Contact[]> => []),
@@ -112,15 +117,27 @@ function makeButtonInteraction(customId: string): {
     interaction: ButtonInteraction
     deferUpdate: Mock<(...args: unknown[]) => Promise<void>>
     editReply:   Mock<(...args: unknown[]) => Promise<void>>
+    followUp:    Mock<(...args: unknown[]) => Promise<void>>
 } {
     const deferUpdate: Mock<(...args: unknown[]) => Promise<void>> = mock(async () => {});
     const editReply: Mock<(...args: unknown[]) => Promise<void>>   = mock(async () => {});
+    const followUp: Mock<(...args: unknown[]) => Promise<void>>    = mock(async () => {});
     const interaction = {
         customId,
         deferUpdate,
         editReply,
+        followUp,
     } as unknown as ButtonInteraction;
-    return { interaction, deferUpdate, editReply };
+    return { interaction, deferUpdate, editReply, followUp };
+}
+
+const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
+const CARD_NOT_UPDATED_REPLY = { content: 'Your click was processed, but the card could not be updated.', flags: MessageFlags.Ephemeral };
+
+/** A click on a card without a pending request leaves what the card says, and takes only its buttons. */
+function expectNotFound(editReply: { mock: { calls: unknown[][] } }, followUp: { mock: { calls: unknown[][] } }): void {
+    expect(editReply.mock.calls).toEqual([[{ components: [] }]]);
+    expect(followUp.mock.calls).toEqual([[{ content: 'This request has already been processed or expired.', flags: MessageFlags.Ephemeral }]]);
 }
 
 /** The JSON of the first embed sent in the first call to an editReply mock. */
@@ -372,6 +389,30 @@ describe('buildContactApprovalEmbed()', () => {
         const field = json.fields?.find((f: { name: string }) => f.name === 'Notes');
         expect(field).toBeDefined();
         expect(field?.value).toBe('Test note');
+    });
+
+    test.each([
+        ['an update that empties the notes', { action: 'update', personId: createPersonId('eve'), notes: '' }, [{ name: 'Clear notes', value: 'The notes of this contact are deleted.', inline: false }]],
+        ['an update that leaves the notes alone', { action: 'update', personId: createPersonId('eve') }, []],
+        ['a new contact with empty notes', { action: 'create', displayName: 'Eve', addIdentifiers: [], notes: '' }, []],
+    ] as [string, ContactChangeRequest, unknown[]][])('says "Clear notes" only when notes are cleared: %s', (_label, request, expected) => {
+        const fields = buildContactApprovalEmbed(request).embed.toJSON().fields ?? [];
+
+        expect(fields.filter(field => /notes/i.test(field.name))).toEqual(expected as typeof fields);
+    });
+
+    test('shows foreign text literally, and says how much of a long request is missing', () => {
+        const long = Array.from({ length: 3 }, (_, index) => ({ platform: 'email' as const, value: `${index}${'x'.repeat(499)}` }));
+        const values = (request: ContactChangeRequest) => Object.fromEntries((buildContactApprovalEmbed(request).embed.toJSON().fields ?? []).map(({ name, value }) => [name, value]));
+
+        const created = values({ action: 'create', displayName: '*Eve*', addIdentifiers: long, notes: 'n'.repeat(1025) });
+        expect(created['Display Name']).toBe(String.raw`\*Eve\*`);
+        expect(created['Add Identifiers']).toBe(`email: 0${'x'.repeat(499)}\n(shortened: 2 more not shown)`);
+        expect(created.Notes).toBe(`${'n'.repeat(989)}… (shortened: 36 more characters)`);
+
+        const updated = values({ action: 'update', personId: createPersonId('eve'), addIdentifiers: [{ platform: 'bsky', value: '*eve*' }], removeIdentifiers: long });
+        expect(updated['Add Identifiers']).toBe(String.raw`bsky: \*eve\*`);
+        expect(updated['Remove Identifiers']).toEndWith('(shortened: 2 more not shown)');
     });
 
     test('uses compact fields only for the identity metadata', () => {
@@ -739,61 +780,6 @@ describe('ContactCommandHandler - link subcommand', () => {
         }));
     });
 
-    test('calls refreshPerson after successful addIdentifier', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => {}),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, undefined, mockPersonAllowlist);
-        const { asChatInput } = createMockInteraction(ADMIN_USER_ID, 'link', {
-            person:   'alice-wonderland',
-            platform: 'email',
-            id:       'alice@example.com',
-        });
-
-        await handlerWithAllowlist.handle(asChatInput);
-
-        expect((mockPersonAllowlist.refreshPerson as Mock<(...args: unknown[]) => Promise<void>>)).toHaveBeenCalledWith(expect.stringContaining('alice-wonderland'));
-    });
-
-    test('logs warning and does not throw when refreshPerson fails', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => { throw new Error('refresh failed'); }),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, undefined, mockPersonAllowlist);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'link', {
-            person:   'alice-wonderland',
-            platform: 'email',
-            id:       'alice@example.com',
-        });
-
-        await handlerWithAllowlist.handle(asChatInput);
-
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('Added') as unknown as string })
-        );
-        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-            personId: expect.stringContaining('alice-wonderland'),
-            msg:      'Failed to refresh allowlist cache after link',
-        }));
-    });
-
-    test('does not crash when personAllowlist is undefined', async () => {
-        // handler without 4th arg
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'link', {
-            person:   'alice-wonderland',
-            platform: 'email',
-            id:       'alice@example.com',
-        });
-
-        await handler.handle(asChatInput);
-
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('Added') as unknown as string })
-        );
-    });
-
     test('replies with the exact link confirmation naming the linked value and the person', async () => {
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'link', {
             person:   'alice-wonderland',
@@ -910,7 +896,7 @@ describe('ContactCommandHandler - unlink subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('Failed to remove') as unknown as string })
+            expect.objectContaining({ content: expect.stringContaining('Failed to unlink') as unknown as string })
         );
         expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
             personRaw: 'alice-wonderland',
@@ -930,48 +916,53 @@ describe('ContactCommandHandler - unlink subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        expect(editReply).toHaveBeenCalledWith({ content: 'Failed to remove identifier: backend unavailable' });
+        expect(editReply).toHaveBeenCalledWith({ content: 'Failed to unlink identifier: backend unavailable' });
     });
 
-    test('calls refreshPerson after successful removeIdentifier', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => {}),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, undefined, mockPersonAllowlist);
-        const { asChatInput } = createMockInteraction(ADMIN_USER_ID, 'unlink', {
-            person:   'alice-wonderland',
-            platform: 'email',
-            id:       'alice@example.com',
-        });
-
-        await handlerWithAllowlist.handle(asChatInput);
-
-        expect((mockPersonAllowlist.refreshPerson as Mock<(...args: unknown[]) => Promise<void>>)).toHaveBeenCalledWith(expect.stringContaining('alice-wonderland'));
-    });
-
-    test('logs warning and does not throw when refreshPerson fails on unlink', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => { throw new Error('refresh failed'); }),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, undefined, mockPersonAllowlist);
+    test('replies with the exact unlink confirmation naming the removed value and the person', async () => {
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'unlink', {
             person:   'alice-wonderland',
             platform: 'email',
             id:       'alice@example.com',
         });
 
-        await handlerWithAllowlist.handle(asChatInput);
+        await handler.handle(asChatInput);
 
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('Removed') as unknown as string })
-        );
-        expect(mockLogger.warn).toHaveBeenCalled();
-        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-            personId: expect.stringContaining('alice-wonderland'),
-            msg:      'Failed to refresh allowlist cache after unlink',
-        }));
+        expect(editReply.mock.calls).toEqual([[{ content: 'Removed email: alice@example.com from contact `alice-wonderland`.' }]]);
+        expect(backend.addIdentifier).not.toHaveBeenCalled();
+    });
+});
+
+describe('ContactCommandHandler - link and unlink alike', () => {
+    let backend: ReturnType<typeof createMockBackend>;
+    let handler: ContactCommandHandler;
+
+    beforeEach(() => {
+        backend = createMockBackend();
+        handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
+        mockLogger.error.mockClear();
+    });
+
+    test.each(['link', 'unlink'])('%s refuses an unknown platform before changing anything', async (subcommand) => {
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, subcommand, { person: 'alice-wonderland', platform: 'fax', id: '555' });
+
+        await handler.handle(asChatInput);
+
+        expect(backend.addIdentifier).not.toHaveBeenCalled();
+        expect(backend.removeIdentifier).not.toHaveBeenCalled();
+        expect(editReply).toHaveBeenCalledTimes(1);
+        expect(editReply).toHaveBeenCalledWith({ content: expect.stringContaining(`Failed to ${subcommand} identifier: `) as unknown as string });
+    });
+
+    test.each(['link', 'unlink'])('a lost reply to a %s that worked is not reported as a failed change', async (subcommand) => {
+        const lost = new Error('Discord unavailable');
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, subcommand, { person: 'alice-wonderland', platform: 'email', id: 'alice@example.com' });
+        editReply.mockRejectedValue(lost);
+
+        await expect(handler.handle(asChatInput)).rejects.toBe(lost);
+
+        expect(editReply).toHaveBeenCalledTimes(1);
+        expect(mockLogger.error).not.toHaveBeenCalled();
     });
 });
 
@@ -1016,6 +1007,31 @@ describe('ContactCommandHandler - list subcommand', () => {
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ content: expect.stringContaining('Alice Wonderland') as unknown as string })
         );
+    });
+
+    test.each([null, new Error('follow-up lost')])('keeps the first page of a long private list when followUp rejects with %p', async (followUpError) => {
+        const contacts = [967, 968, 8].map((length, index) => ({
+            ...SAMPLE_CONTACT,
+            personId:    createPersonId(`contact-${index}`),
+            displayName: String(index).repeat(length),
+        }));
+        backend.listContacts.mockResolvedValue(contacts);
+        const { asChatInput, editReply, deferReply } = createMockInteraction(ADMIN_USER_ID, 'list');
+        const followUp = mock(async (_part: { content: string, flags: MessageFlags }) => {});
+        if(followUpError) {
+            followUp.mockRejectedValueOnce(followUpError);
+        }
+        Object.assign(asChatInput, { followUp });
+
+        const handling = handler.handle(asChatInput);
+        await expect(handling.then(() => null).catch((error: unknown) => error)).resolves.toBe(followUpError);
+
+        const [first, second, third] = contacts.map(({ displayName, personId }) => `**${displayName}** (\`${personId}\`) — name, email`);
+        const firstPage = `${first}\n${second}`;
+        expect(firstPage).toHaveLength(2000);
+        expect(deferReply.mock.calls).toEqual([[{ flags: MessageFlags.Ephemeral }]]);
+        expect(editReply.mock.calls).toEqual([[{ content: firstPage }]]);
+        expect(followUp.mock.calls).toEqual([[{ content: third, flags: MessageFlags.Ephemeral }]]);
     });
 
     test('replies with error message when listContacts throws', async () => {
@@ -1315,21 +1331,21 @@ describe('ContactApprovalHandler - handleButton()', () => {
         expect(callArgs.embeds[0].toJSON().title).toBe('Approved \u2713');
     });
 
-    test('approve — shows not-found embed when uuid not in pending requests', async () => {
-        const { interaction, editReply } = makeButtonInteraction('contact-approve:nonexistent-uuid');
+    test('approve — answers privately when uuid not in pending requests', async () => {
+        const { interaction, editReply, followUp } = makeButtonInteraction('contact-approve:nonexistent-uuid');
 
         await handler.handleButton(interaction);
 
         expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
-        expect(firstEmbedJson(editReply).title).toBe('Request Not Found');
+        expectNotFound(editReply, followUp);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact approval: no pending request found for uuid',
         });
     });
 
-    test('approve — update action calls addIdentifier for each addIdentifier', async () => {
+    test('approve — an update is handed to the backend as one change', async () => {
         const uuid    = 'test-uuid-update';
         const request: ContactChangeRequest = {
             action:         'update',
@@ -1338,119 +1354,77 @@ describe('ContactApprovalHandler - handleButton()', () => {
                 { platform: 'email', value: 'alice@new.com' },
                 { platform: 'bsky',  value: 'alice.bsky.social' },
             ],
-        };
-        handler.storePendingRequest(uuid, request);
-
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
-
-        await handler.handleButton(interaction);
-
-        expect(backend.addIdentifier.mock.calls).toEqual([
-            ['alice-wonderland', { platform: 'email', value: 'alice@new.com' }],
-            ['alice-wonderland', { platform: 'bsky', value: 'alice.bsky.social' }],
-        ]);
-    });
-
-    test('approve — update action calls removeIdentifier for each removeIdentifier', async () => {
-        const uuid    = 'test-uuid-remove-ids';
-        const request: ContactChangeRequest = {
-            action:            'update',
-            personId:          createPersonId('alice-wonderland'),
-            removeIdentifiers: [
-                { platform: 'email', value: 'alice@old.com' },
-            ],
-        };
-        handler.storePendingRequest(uuid, request);
-
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
-
-        await handler.handleButton(interaction);
-
-        expect(backend.removeIdentifier.mock.calls).toEqual([['alice-wonderland', 'email', 'alice@old.com']]);
-        expect(backend.addIdentifier).not.toHaveBeenCalled();
-    });
-
-    test('approve — update action handles both addIdentifiers and removeIdentifiers', async () => {
-        const uuid    = 'test-uuid-mixed';
-        const request: ContactChangeRequest = {
-            action:            'update',
-            personId:          createPersonId('alice-wonderland'),
-            addIdentifiers:    [{ platform: 'discord', value: 'alice#9999' }],
             removeIdentifiers: [{ platform: 'email', value: 'alice@old.com' }],
+            notes:             'Updated notes',
         };
         handler.storePendingRequest(uuid, request);
 
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
+        const { interaction, editReply } = makeButtonInteraction(`contact-approve:${uuid}`);
 
         await handler.handleButton(interaction);
 
-        expect(backend.addIdentifier.mock.calls).toEqual([['alice-wonderland', { platform: 'discord', value: 'alice#9999' }]]);
-        expect(backend.removeIdentifier.mock.calls).toEqual([['alice-wonderland', 'email', 'alice@old.com']]);
+        expect(backend.readContact.mock.calls).toEqual([['alice-wonderland']]);
+        expect(backend.updateContact.mock.calls).toEqual([['alice-wonderland', expect.objectContaining(request), SAMPLE_CONTACT.createdAt]]);
+        expect(backend.createWithFreeId).not.toHaveBeenCalled();
+        expect(firstEmbedJson(editReply).title).toBe('Approved ✓');
+        expect(mockLogger.info).toHaveBeenCalledWith({ personId: 'alice-wonderland', msg: 'Contact updated via admin approval' });
     });
 
-    test('approve — update action with notes fetches existing and calls putContact', async () => {
-        const uuid    = 'test-uuid-notes';
-        const request: ContactChangeRequest = {
-            action:   'update',
-            personId: createPersonId('alice-wonderland'),
-            notes:    'Updated notes',
-        };
-        handler.storePendingRequest(uuid, request);
-        backend.getContact.mockImplementation(async () => SAMPLE_CONTACT);
+    test('approve — a refused update stays pending and its card keeps its buttons', async () => {
+        const uuid = 'test-uuid-refused';
+        handler.storePendingRequest(uuid, { action: 'update', personId: createPersonId('alice-wonderland'), notes: 'x' });
+        const failure = new ContactLastIdentifierError('alice-wonderland');
+        backend.updateContact.mockRejectedValueOnce(failure);
+        const refused = makeButtonInteraction(`contact-approve:${uuid}`);
 
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
+        await handler.handleButton(refused.interaction);
+
+        expect(refused.editReply).not.toHaveBeenCalled();
+        expect(refused.followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+        expect(mockLogger.info).not.toHaveBeenCalled();
+        expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, uuid, prefix: 'contact-approve', msg: 'Contact approval button handler failed' }]]);
+
+        const retried = makeButtonInteraction(`contact-approve:${uuid}`);
+        await handler.handleButton(retried.interaction);
+
+        expect(firstEmbedJson(retried.editReply).title).toBe('Approved ✓');
+    });
+
+    // The integration test allowlist-to-send shows on the real store when a contact counts as gone.
+    test.each([false, true])('a change of a contact that is gone is answered privately, also when the card cannot be edited: %p', async (editFails) => {
+        const uuid = 'test-uuid-gone';
+        handler.storePendingRequest(uuid, { action: 'update', personId: createPersonId('alice-wonderland'), notes: 'x' });
+        const gone = new ContactNotFoundError('alice-wonderland');
+        backend.updateContact.mockRejectedValueOnce(gone);
+        const { interaction, editReply, followUp } = makeButtonInteraction(`contact-approve:${uuid}`);
+        if(editFails) {
+            editReply.mockRejectedValue(new Error('Discord unavailable'));
+        }
 
         await handler.handleButton(interaction);
 
-        expect(backend.getContact).toHaveBeenCalled();
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(contact.notes).toBe('Updated notes');
+        expect(editReply.mock.calls).toEqual([[{ components: [] }]]);
+        expect(followUp.mock.calls).toEqual([[{
+            content: 'Nothing was changed: the contact that this card was made for has changed or no longer exists. If you still want this, a new request is needed.',
+            flags:   MessageFlags.Ephemeral,
+        }]]);
+        expect(mockLogger.error).not.toHaveBeenCalled();
+        expect(mockLogger.warn.mock.calls[0]).toEqual([{ err: gone, uuid, prefix: 'contact-approve', msg: 'Contact approval refused: the contact of the card is gone or has changed' }]);
     });
 
-    test('approve — update action without notes does not overwrite the contact', async () => {
-        const uuid = 'test-uuid-no-notes';
-        handler.storePendingRequest(uuid, { action: 'update', personId: createPersonId('alice-wonderland') });
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
+    test('a card that cannot be updated after the approval does not ask for a repeat', async () => {
+        const uuid = 'test-uuid-card-lost';
+        handler.storePendingRequest(uuid, { action: 'create', displayName: 'Alice', addIdentifiers: [] });
+        const lost = new Error('Discord unavailable');
+        const { interaction, editReply, followUp } = makeButtonInteraction(`contact-approve:${uuid}`);
+        editReply.mockRejectedValue(lost);
 
         await handler.handleButton(interaction);
 
-        expect(backend.getContact).not.toHaveBeenCalled();
-        expect(backend.putContact).not.toHaveBeenCalled();
-    });
-
-    test('approve — update refreshes the allowlist after a successful update', async () => {
-        const allowlist = {
-            refreshPerson: mock(async (): Promise<void> => {}),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const allowlistedHandler = new ContactApprovalHandler(backend as unknown as ContactBackend, allowlist);
-        const uuid = 'test-uuid-update-allowlist';
-        allowlistedHandler.storePendingRequest(uuid, {
-            action: 'update', personId: createPersonId('alice-wonderland'), addIdentifiers: [{ platform: 'email', value: 'new@example.com' }],
-        });
-
-        await allowlistedHandler.handleButton(makeButtonInteraction(`contact-approve:${uuid}`).interaction);
-
-        expect((allowlist.refreshPerson as Mock<(...args: unknown[]) => Promise<void>>)).toHaveBeenCalledWith('alice-wonderland');
-        expect(mockLogger.info).toHaveBeenCalledWith({ personId: createPersonId('alice-wonderland'), msg: 'Contact updated via admin approval' });
-    });
-
-    test('approve — update logs but succeeds when allowlist refresh fails', async () => {
-        const allowlist = {
-            refreshPerson: mock(async (): Promise<void> => { throw new Error('refresh failed'); }),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const allowlistedHandler = new ContactApprovalHandler(backend as unknown as ContactBackend, allowlist);
-        const uuid = 'test-uuid-update-allowlist-failure';
-        allowlistedHandler.storePendingRequest(uuid, { action: 'update', personId: createPersonId('alice-wonderland') });
-
-        await allowlistedHandler.handleButton(makeButtonInteraction(`contact-approve:${uuid}`).interaction);
-
-        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-            personId: createPersonId('alice-wonderland'),
-            msg:      'Failed to refresh allowlist cache after contact update',
-        }));
+        expect(editReply).toHaveBeenCalledTimes(1);
+        expect(followUp.mock.calls).toEqual([[CARD_NOT_UPDATED_REPLY]]);
+        expect(mockLogger.error).not.toHaveBeenCalled();
+        expect(mockLogger.warn.mock.calls).toEqual([[{ err: lost, uuid, prefix: 'contact-approve', msg: 'Failed to show a contact decision on its card' }]]);
     });
 
     test('approve — removes pending request after approval', async () => {
@@ -1465,12 +1439,12 @@ describe('ContactApprovalHandler - handleButton()', () => {
         const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
         await handler.handleButton(interaction);
 
-        // Second press should show not-found embed (pending removed)
-        const { interaction: interaction2, editReply: editReply2 } = makeButtonInteraction(`contact-approve:${uuid}`);
+        // The second press leaves "Approved" on the card (pending removed)
+        const { interaction: interaction2, editReply: editReply2, followUp: followUp2 } = makeButtonInteraction(`contact-approve:${uuid}`);
         await handler.handleButton(interaction2);
 
         expect(backend.createWithFreeId).toHaveBeenCalledTimes(1); // Only once
-        expect(firstEmbedJson(editReply2).title).toBe('Request Not Found');
+        expectNotFound(editReply2, followUp2);
     });
 
     test('reject — shows Rejected embed and removes pending request', async () => {
@@ -1504,19 +1478,19 @@ describe('ContactApprovalHandler - handleButton()', () => {
         });
     });
 
-    test('reject — shows not-found embed when uuid not in pending requests', async () => {
-        const { interaction, editReply } = makeButtonInteraction('contact-reject:nonexistent-uuid');
+    test('reject — answers privately when uuid not in pending requests', async () => {
+        const { interaction, editReply, followUp } = makeButtonInteraction('contact-reject:nonexistent-uuid');
 
         await handler.handleButton(interaction);
 
-        expect(firstEmbedJson(editReply).title).toBe('Request Not Found');
+        expectNotFound(editReply, followUp);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact rejection: no pending request found for uuid',
         });
     });
 
-    test('shows error embed when approve throws', async () => {
+    test('answers privately and leaves the card alone when approve throws', async () => {
         const uuid    = 'test-uuid-error';
         const request: ContactChangeRequest = {
             action:         'create',
@@ -1528,13 +1502,12 @@ describe('ContactApprovalHandler - handleButton()', () => {
             throw new Error('database failure');
         });
 
-        const { interaction, editReply } = makeButtonInteraction(`contact-approve:${uuid}`);
+        const { interaction, editReply, followUp } = makeButtonInteraction(`contact-approve:${uuid}`);
 
         await handler.handleButton(interaction);
 
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('error occurred') as unknown as string })
-        );
+        expect(editReply).not.toHaveBeenCalled();
+        expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
         expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
             uuid,
             prefix: 'contact-approve',
@@ -1542,23 +1515,19 @@ describe('ContactApprovalHandler - handleButton()', () => {
         }));
     });
 
-    test('logs the secondary error when the failure reply cannot be sent', async () => {
+    test('only logs when the private failure reply cannot be sent', async () => {
         const uuid = 'test-uuid-error-reply';
         handler.storePendingRequest(uuid, { action: 'create', displayName: 'Error Case', addIdentifiers: [] });
         backend.createWithFreeId.mockImplementation(() => {
             throw new Error('database failure');
         });
-        const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
-        const editReply = interaction.editReply as unknown as Mock<(...args: unknown[]) => Promise<void>>;
-        editReply.mockImplementation(async () => {
-            throw new Error('Discord unavailable');
-        });
+        const { interaction, followUp } = makeButtonInteraction(`contact-approve:${uuid}`);
+        const lost = new Error('Discord unavailable');
+        followUp.mockRejectedValue(lost);
 
         await handler.handleButton(interaction);
 
-        expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-            msg: 'Failed to send error editReply for contact approval',
-        }));
+        expect(mockLogger.warn.mock.calls).toEqual([[{ err: lost, msg: 'Failed to send a private reply to an approval click' }]]);
     });
 
     test('approve create — appends -2 suffix when personId from request is already taken', async () => {
@@ -1772,7 +1741,7 @@ describe('ContactCommandHandler - delete subcommand', () => {
 
         expect(storeSpy).toHaveBeenCalledWith(
             expect.any(String) as unknown,
-            SAMPLE_CONTACT.personId
+            SAMPLE_CONTACT
         );
     });
 
@@ -1814,14 +1783,14 @@ describe('ContactApprovalHandler - delete confirmation', () => {
 
     test('confirm button calls deleteContact and shows Deleted embed', async () => {
         const uuid = 'delete-confirm-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
+        handler.storePendingDeletion(uuid, SAMPLE_CONTACT);
 
         const { interaction, deferUpdate, editReply } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
 
         await handler.handleButton(interaction);
 
         expect(deferUpdate).toHaveBeenCalledTimes(1);
-        expect(backend.deleteContact).toHaveBeenCalledWith(SAMPLE_CONTACT.personId);
+        expect(backend.deleteContact).toHaveBeenCalledWith(SAMPLE_CONTACT.personId, contactFingerprint(SAMPLE_CONTACT.personId, SAMPLE_CONTACT));
         const callArgs = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
         const title    = callArgs.embeds[0].toJSON().title;
         expect(title).toContain('Deleted');
@@ -1829,7 +1798,7 @@ describe('ContactApprovalHandler - delete confirmation', () => {
 
     test('cancel button shows Cancelled embed without calling deleteContact', async () => {
         const uuid = 'delete-cancel-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
+        handler.storePendingDeletion(uuid, SAMPLE_CONTACT);
 
         const { interaction, deferUpdate, editReply } = makeButtonInteraction(`contact-delete-cancel:${uuid}`);
 
@@ -1842,30 +1811,26 @@ describe('ContactApprovalHandler - delete confirmation', () => {
         expect(title).toContain('Cancelled');
     });
 
-    test('confirm with unknown UUID shows Request Not Found', async () => {
-        const { interaction, editReply } = makeButtonInteraction('contact-delete-confirm:nonexistent-uuid');
+    test('confirm with unknown UUID is answered privately', async () => {
+        const { interaction, editReply, followUp } = makeButtonInteraction('contact-delete-confirm:nonexistent-uuid');
 
         await handler.handleButton(interaction);
 
         expect(backend.deleteContact).not.toHaveBeenCalled();
-        const callArgs = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toBe('Request Not Found');
+        expectNotFound(editReply, followUp);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact delete confirm: no pending deletion found for uuid',
         });
     });
 
-    test('cancel with unknown UUID shows Request Not Found', async () => {
-        const { interaction, editReply } = makeButtonInteraction('contact-delete-cancel:nonexistent-uuid');
+    test('cancel with unknown UUID is answered privately', async () => {
+        const { interaction, editReply, followUp } = makeButtonInteraction('contact-delete-cancel:nonexistent-uuid');
 
         await handler.handleButton(interaction);
 
         expect(backend.deleteContact).not.toHaveBeenCalled();
-        const callArgs = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toBe('Request Not Found');
+        expectNotFound(editReply, followUp);
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact delete cancel: no pending deletion found for uuid',
@@ -1874,104 +1839,69 @@ describe('ContactApprovalHandler - delete confirmation', () => {
 
     test('confirm removes pending deletion from map', async () => {
         const uuid = 'delete-confirm-remove-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
+        handler.storePendingDeletion(uuid, SAMPLE_CONTACT);
 
         const { interaction } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
         await handler.handleButton(interaction);
 
-        // Second press should show not-found (pending removed)
-        const { interaction: interaction2, editReply: editReply2 } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
+        // Second press finds nothing (pending removed)
+        const { interaction: interaction2, editReply: editReply2, followUp: followUp2 } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
         await handler.handleButton(interaction2);
 
         expect(backend.deleteContact).toHaveBeenCalledTimes(1);
-        const callArgs = (editReply2.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toBe('Request Not Found');
+        expectNotFound(editReply2, followUp2);
     });
 
     test('cancel removes pending deletion from map', async () => {
         const uuid = 'delete-cancel-remove-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
+        handler.storePendingDeletion(uuid, SAMPLE_CONTACT);
 
         const { interaction } = makeButtonInteraction(`contact-delete-cancel:${uuid}`);
         await handler.handleButton(interaction);
 
-        // Second press should show not-found (pending removed)
-        const { interaction: interaction2, editReply: editReply2 } = makeButtonInteraction(`contact-delete-cancel:${uuid}`);
+        // Second press finds nothing (pending removed)
+        const { interaction: interaction2, editReply: editReply2, followUp: followUp2 } = makeButtonInteraction(`contact-delete-cancel:${uuid}`);
         await handler.handleButton(interaction2);
 
         expect(backend.deleteContact).not.toHaveBeenCalled();
-        const callArgs = (editReply2.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toBe('Request Not Found');
+        expectNotFound(editReply2, followUp2);
     });
 
-    test('error during deleteContact shows error reply', async () => {
+    test('a failed deletion is answered privately and stays pending', async () => {
         const uuid = 'delete-error-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
-        backend.deleteContact.mockImplementation(async () => {
-            throw new Error('database failure');
-        });
+        handler.storePendingDeletion(uuid, SAMPLE_CONTACT);
+        backend.deleteContact.mockRejectedValueOnce(new Error('database failure'));
 
-        const { interaction, editReply } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
+        const { interaction, editReply, followUp } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
 
         await handler.handleButton(interaction);
 
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('error occurred') as unknown as string })
-        );
+        expect(editReply).not.toHaveBeenCalled();
+        expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+
+        const retried = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
+        await handler.handleButton(retried.interaction);
+
+        expect(firstEmbedJson(retried.editReply).title).toBe('Deleted ✓');
     });
 
-    test('calls removePerson after successful deleteContact', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => {}),
-            removePerson:  mock(async (): Promise<void> => {}),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactApprovalHandler(backend as unknown as ContactBackend, mockPersonAllowlist);
-        const uuid = 'delete-allowlist-uuid';
-        handlerWithAllowlist.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
+    test('a confirmed deletion ends the allowlist membership too', async () => {
+        const db = createTestDatabase();
+        try {
+            const realBackend = new ContactBackend(db);
+            const allowlist = new PersonAllowlist(db);
+            await realBackend.putContact(SAMPLE_CONTACT);
+            await allowlist.addPerson(SAMPLE_CONTACT.personId, { addedBy: 'test' });
+            const realHandler = new ContactApprovalHandler(realBackend);
+            realHandler.storePendingDeletion('real-delete', SAMPLE_CONTACT);
 
-        const { interaction } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
+            await realHandler.handleButton(makeButtonInteraction('contact-delete-confirm:real-delete').interaction);
 
-        await handlerWithAllowlist.handleButton(interaction);
-
-        expect((mockPersonAllowlist.removePerson as Mock<(...args: unknown[]) => Promise<void>>)).toHaveBeenCalledWith(SAMPLE_CONTACT.personId);
-    });
-
-    test('logs warning and does not throw when removePerson fails', async () => {
-        const mockPersonAllowlist = {
-            refreshPerson: mock(async (): Promise<void> => {}),
-            removePerson:  mock(async (): Promise<void> => { throw new Error('remove failed'); }),
-        } as unknown as PersonAllowlist;
-        const handlerWithAllowlist = new ContactApprovalHandler(backend as unknown as ContactBackend, mockPersonAllowlist);
-        const uuid = 'delete-allowlist-fail-uuid';
-        handlerWithAllowlist.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
-
-        const { interaction, editReply } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
-
-        await handlerWithAllowlist.handleButton(interaction);
-
-        const callArgs = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toContain('Deleted');
-        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-            personId: SAMPLE_CONTACT.personId,
-            msg:      'Failed to remove person from allowlist after contact deletion',
-        }));
-    });
-
-    test('does not crash when personAllowlist is undefined in ContactApprovalHandler', async () => {
-        // handler without 2nd arg (personAllowlist undefined)
-        const uuid = 'delete-no-allowlist-uuid';
-        handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
-
-        const { interaction, editReply } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
-
-        await handler.handleButton(interaction);
-
-        const callArgs = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
-        const title    = callArgs.embeds[0].toJSON().title;
-        expect(title).toContain('Deleted');
+            expect(await realBackend.getContact(SAMPLE_CONTACT.personId)).toBeUndefined();
+            expect(db.query('SELECT * FROM allowlist').all()).toEqual([]);
+        } finally {
+            db.close();
+        }
     });
 });
 
@@ -2281,7 +2211,7 @@ describe('Contact command public response contracts', () => {
     test('does not complete a button cancellation until its acknowledgement and public reply finish', async () => {
         const backend = createMockBackend();
         const handler = new ContactApprovalHandler(backend as unknown as ContactBackend);
-        handler.storePendingDeletion('deferred-cancel', SAMPLE_CONTACT.personId);
+        handler.storePendingDeletion('deferred-cancel', SAMPLE_CONTACT);
         const deferGate = controlledPromise<void>();
         const editGate = controlledPromise<void>();
         const { interaction, deferUpdate, editReply } = makeButtonInteraction('contact-delete-cancel:deferred-cancel');
@@ -2440,7 +2370,7 @@ describe('Contact command public response contracts', () => {
             } },
             { name: 'delete confirm missing request', customId: 'contact-delete-confirm:missing', arrange: () => {} },
             { name:     'delete confirm success', customId: 'contact-delete-confirm:confirm', arrange:  (handler) => {
-                handler.storePendingDeletion('confirm', SAMPLE_CONTACT.personId);
+                handler.storePendingDeletion('confirm', SAMPLE_CONTACT);
             } },
             { name: 'delete cancel missing request', customId: 'contact-delete-cancel:missing', arrange: () => {} },
         ];
@@ -2473,67 +2403,41 @@ describe('Contact command public response contracts', () => {
         }));
     });
 
-    test('waits for each approval update write and reports a rejected write through the public error response', async () => {
-        const cases: {
-            name:      string
-            request:   ContactChangeRequest
-            operation: 'addIdentifier' | 'removeIdentifier' | 'putContact'
-            arrange?:  (backend: ReturnType<typeof createMockBackend>) => void
-        }[] = [
-            {
-                name:      'add identifier',
-                operation: 'addIdentifier',
-                request:   { action: 'update', personId: createPersonId('alice'), addIdentifiers: [{ platform: 'email', value: 'a@example.com' }] },
-            },
-            {
-                name:      'remove identifier',
-                operation: 'removeIdentifier',
-                request:   { action: 'update', personId: createPersonId('alice'), removeIdentifiers: [{ platform: 'email', value: 'a@example.com' }] },
-            },
-            {
-                name:      'put updated notes',
-                operation: 'putContact',
-                request:   { action: 'update', personId: createPersonId('alice'), notes: 'updated' },
-                arrange:   backend => backend.getContact.mockResolvedValue(SAMPLE_CONTACT),
-            },
-        ];
+    test.each([
+        ['card edit', undefined, undefined, 'editReply'],
+        ['update', 'updateContact', undefined, undefined],
+        ['private reply to a failed update', undefined, 'updateContact', 'followUp'],
+        ['private reply after a lost card edit', undefined, 'editReply', 'followUp'],
+        ['deletion', 'deleteContact', undefined, undefined],
+    ] as const)('a click waits for the %s', async (_label, pendingWrite, failing, pendingReply) => {
+        const backend = createMockBackend();
+        const handler = new ContactApprovalHandler(backend as unknown as ContactBackend);
+        handler.storePendingRequest('gated', { action: 'update', personId: createPersonId('alice'), notes: 'updated' });
+        handler.storePendingDeletion('gated', SAMPLE_CONTACT);
+        const button = makeButtonInteraction(pendingWrite === 'deleteContact' ? 'contact-delete-confirm:gated' : 'contact-approve:gated');
+        if(failing) {
+            (failing === 'editReply' ? button.editReply : backend[failing]).mockRejectedValue(new Error('failed'));
+        }
+        const gate = controlledPromise<void>();
+        (pendingReply ? button[pendingReply] : backend[pendingWrite!]).mockImplementation(() => {
+            gate.start();
+            return gate.promise;
+        });
 
-        await Promise.all(cases.map(async (entry) => {
-            const backend = createMockBackend();
-            entry.arrange?.(backend);
-            const operationGate = controlledPromise<void>();
-            backend[entry.operation].mockImplementation(() => {
-                operationGate.start();
-                return operationGate.promise;
-            });
-            const handler = new ContactApprovalHandler(backend as unknown as ContactBackend);
-            handler.storePendingRequest(entry.name, entry.request);
-            const { interaction, editReply } = makeButtonInteraction(`contact-approve:${entry.name}`);
-
-            let completed = false;
-            const completion = handler.handleButton(interaction).finally(() => {
-                completed = true;
-            });
-            try {
-                await operationGate.started;
-                await drainMicrotasks();
-                expect(completed, entry.name).toBe(false);
-                operationGate.resolve();
-                await completion;
-                expect(editReply).toHaveBeenCalledWith(expect.objectContaining({ embeds: expect.any(Array) as unknown as unknown[] }));
-            } finally {
-                operationGate.resolve();
-                await completion;
-            }
-
-            backend[entry.operation].mockRejectedValue(new Error(`${entry.name} failed`));
-            handler.storePendingRequest(`${entry.name}-failure`, entry.request);
-            const failed = makeButtonInteraction(`contact-approve:${entry.name}-failure`);
-            await handler.handleButton(failed.interaction);
-            expect(failed.editReply).toHaveBeenCalledWith(expect.objectContaining({
-                content: 'An error occurred processing your request. Please try again.',
-            }));
-        }));
+        let completed = false;
+        const completion = handler.handleButton(button.interaction).finally(() => {
+            completed = true;
+        });
+        try {
+            await gate.started;
+            await drainMicrotasks();
+            expect(completed).toBe(false);
+            // The card shows the result only once the change has worked.
+            expect(button.editReply).toHaveBeenCalledTimes(pendingReply === 'editReply' || failing === 'editReply' ? 1 : 0);
+        } finally {
+            gate.resolve();
+            await completion;
+        }
     });
 });
 
@@ -2575,7 +2479,7 @@ describe('Contact command mutation regression contracts', () => {
         const backend = createMockBackend();
         const approvals = new ContactApprovalHandler(backend as unknown as ContactBackend);
         const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, approvals);
-        const storePendingDeletion = mock((_uuid: string, _personId: Contact['personId']) => {});
+        const storePendingDeletion = mock((_uuid: string, _contact: Contact) => {});
         approvals.storePendingDeletion = storePendingDeletion;
         backend.getContact.mockResolvedValue(SAMPLE_CONTACT);
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'delete', { person: 'alice-wonderland' });
@@ -2601,20 +2505,6 @@ describe('Contact command mutation regression contracts', () => {
 
         expect(editReply).toHaveBeenCalledWith({ content: 'Failed to delete contact: storage offline' });
     });
-
-    test('refreshes the update timestamp when approval changes stored notes', async () => {
-        const backend = createMockBackend();
-        const approvals = new ContactApprovalHandler(backend as unknown as ContactBackend);
-        backend.getContact.mockResolvedValue(SAMPLE_CONTACT);
-        approvals.storePendingRequest('notes-update', { action: 'update', personId: createPersonId('alice-wonderland'), notes: 'Updated notes' });
-        const { interaction } = makeButtonInteraction('contact-approve:notes-update');
-
-        await approvals.handleButton(interaction);
-
-        const updated = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(updated.notes).toBe('Updated notes');
-        expect(updated.updatedAt).not.toBe(SAMPLE_CONTACT.updatedAt);
-    });
 });
 
 describe('Contact command error response contracts', () => {
@@ -2626,7 +2516,7 @@ describe('Contact command error response contracts', () => {
 
         await handler.handle(generic.asChatInput);
 
-        expect(generic.editReply).toHaveBeenCalledWith({ content: 'Failed to remove identifier: storage offline' });
+        expect(generic.editReply).toHaveBeenCalledWith({ content: 'Failed to unlink identifier: storage offline' });
 
         backend.removeIdentifier.mockRejectedValueOnce(new ContactNotFoundError('missing-person'));
         const missing = createMockInteraction(ADMIN_USER_ID, 'unlink', { person: 'missing-person', platform: 'email', id: 'alice@example.com' });
@@ -2697,16 +2587,6 @@ describe('Contact command pending-state and timestamp contracts', () => {
         expect(fields.updatedAt).toBe(NOW);
     });
 
-    test('approving a notes update stamps updatedAt with the current time', async () => {
-        backend.getContact.mockResolvedValue(SAMPLE_CONTACT);
-        approvals.storePendingRequest('update-now', { action: 'update', personId: createPersonId('alice-wonderland'), notes: 'Fresh notes' });
-
-        await approvals.handleButton(makeButtonInteraction('contact-approve:update-now').interaction);
-
-        const updated = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(updated.updatedAt).toBe(NOW);
-    });
-
     test('approving one pending request leaves the other pending request approvable', async () => {
         approvals.storePendingRequest('first', { action: 'create', personId: createPersonId('first-person'), displayName: 'First', addIdentifiers: [] });
         approvals.storePendingRequest('second', { action: 'create', personId: createPersonId('second-person'), displayName: 'Second', addIdentifiers: [] });
@@ -2717,8 +2597,19 @@ describe('Contact command pending-state and timestamp contracts', () => {
         expect(backend.createWithFreeId.mock.calls.map(call => call[0])).toEqual(['first-person', 'second-person']);
     });
 
+    test('a discarded pending request can no longer be approved, and another one still can', async () => {
+        approvals.storePendingRequest('unsent', { action: 'create', personId: createPersonId('first-person'), displayName: 'First', addIdentifiers: [] });
+        approvals.storePendingRequest('sent', { action: 'create', personId: createPersonId('second-person'), displayName: 'Second', addIdentifiers: [] });
+
+        approvals.discardPendingRequest('unsent');
+        await approvals.handleButton(makeButtonInteraction('contact-approve:unsent').interaction);
+        await approvals.handleButton(makeButtonInteraction('contact-approve:sent').interaction);
+
+        expect(backend.createWithFreeId.mock.calls.map(call => call[0])).toEqual(['second-person']);
+    });
+
     test('the delete-confirmation embed is titled exactly "Deleted ✓"', async () => {
-        approvals.storePendingDeletion('delete-title', SAMPLE_CONTACT.personId);
+        approvals.storePendingDeletion('delete-title', SAMPLE_CONTACT);
         const { interaction, editReply } = makeButtonInteraction('contact-delete-confirm:delete-title');
 
         await approvals.handleButton(interaction);
@@ -2728,14 +2619,14 @@ describe('Contact command pending-state and timestamp contracts', () => {
     });
 
     test('cancelling one pending deletion leaves the other pending deletion confirmable', async () => {
-        const otherPerson = createPersonId('other-person');
-        approvals.storePendingDeletion('cancelled', SAMPLE_CONTACT.personId);
+        const otherPerson = { ...SAMPLE_CONTACT, personId: createPersonId('other-person') };
+        approvals.storePendingDeletion('cancelled', SAMPLE_CONTACT);
         approvals.storePendingDeletion('kept', otherPerson);
 
         await approvals.handleButton(makeButtonInteraction('contact-delete-cancel:cancelled').interaction);
         await approvals.handleButton(makeButtonInteraction('contact-delete-confirm:kept').interaction);
 
         expect(backend.deleteContact).toHaveBeenCalledTimes(1);
-        expect(backend.deleteContact).toHaveBeenCalledWith(otherPerson);
+        expect(backend.deleteContact).toHaveBeenCalledWith('other-person', contactFingerprint(otherPerson.personId, otherPerson));
     });
 });

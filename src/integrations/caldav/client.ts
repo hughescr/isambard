@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { logger } from '@hughescr/logger';
 import { DateTime } from 'luxon';
 import * as ical from 'node-ical';
-import { expandRecurringEvent } from 'node-ical';
 import { createDAVClient, type DAVCalendar, type DAVCalendarObject } from 'tsdav';
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
@@ -11,6 +10,8 @@ import { CaldavAuthError, CaldavError, CaldavTimeoutError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** What node-ical decoded for one VEVENT's (or one recurrence instance's) time. */
 interface IcalTimeSource {
@@ -56,13 +57,73 @@ function buildTimeRange({ start, end, isAllDay, seriesStart }: IcalTimeSource): 
     if(!(seriesStart instanceof Date)) {
         return createCalendarTimeRange({ kind: 'floating', start: hostLocal(start, HOST_WALL_CLOCK_FORMAT), end: hostLocal(end, HOST_WALL_CLOCK_FORMAT) });
     }
+    return createCalendarTimeRange({ kind: 'floating', ...nominalOccurrence(start, end, seriesStart) });
+}
+
+/** The host-local wall-clock time of `date`, held in UTC so that arithmetic on it meets no clock change. */
+function wallClock(date: Date): DateTime {
+    return DateTime.fromISO(hostLocal(date, HOST_WALL_CLOCK_FORMAT), { zone: 'utc' });
+}
+
+/** The wall-clock start and end of an occurrence that node-ical generated for a floating series; see {@link buildTimeRange}. */
+function nominalOccurrence(start: Date, end: Date, seriesStart: Date): { start: string, end: string } {
+    const nominalStart = wallClock(seriesStart).plus(start.getTime() - seriesStart.getTime());
     // node-ical gives every instance the series' elapsed (DTEND - DTSTART) duration, which differs from its
     // wall-clock span when that first interval crosses a host DST change; map it back onto the series wall clock.
-    const seriesWallStart = DateTime.fromISO(hostLocal(seriesStart, HOST_WALL_CLOCK_FORMAT), { zone: 'utc' });
-    const seriesWallEnd = DateTime.fromISO(hostLocal(new Date(seriesStart.getTime() + end.getTime() - start.getTime()), HOST_WALL_CLOCK_FORMAT), { zone: 'utc' });
-    const nominalStart = seriesWallStart.plus(start.getTime() - seriesStart.getTime());
-    const nominalEnd = nominalStart.plus(seriesWallEnd.diff(seriesWallStart));
-    return createCalendarTimeRange({ kind: 'floating', start: nominalStart.toFormat(HOST_WALL_CLOCK_FORMAT), end: nominalEnd.toFormat(HOST_WALL_CLOCK_FORMAT) });
+    const seriesWallEnd = wallClock(new Date(seriesStart.getTime() + end.getTime() - start.getTime()));
+    const nominalEnd = nominalStart.plus(seriesWallEnd.diff(wallClock(seriesStart)));
+    return { start: nominalStart.toFormat(HOST_WALL_CLOCK_FORMAT), end: nominalEnd.toFormat(HOST_WALL_CLOCK_FORMAT) };
+}
+
+/**
+ * The zone that {@link markFloatingExceptions} gives a time without one: UTC, in which every
+ * wall-clock time exists once, under a name that differs from the `Etc/UTC` of a real instant.
+ */
+const FLOATING_ZONE = 'Etc/Zulu';
+
+/** The wall-clock time of an EXDATE or a RECURRENCE-ID: as written if {@link markFloatingExceptions} marked it, else on the host's clock. */
+function exceptionWallClock(date: Date & { tz?: string }): string {
+    return date.tz === FLOATING_ZONE ? date.toISOString().slice(0, 19) : hostLocal(date, HOST_WALL_CLOCK_FORMAT);
+}
+
+/**
+ * The instances of a repeating event in the window, without the cancelled ones (EXDATE) and with
+ * each edited occurrence in place of its original.
+ *
+ * node-ical finds an occurrence that is cancelled, edited or in the window by its instant. The
+ * instants of a floating series drift from its wall-clock times across a host DST change, so
+ * node-ical would then take a neighbour, or nothing. Such a series is expanded for a wider window
+ * and without its exceptions, and the window and the exceptions are applied here.
+ */
+function expandInstances(vevent: ical.VEvent, from: Date, to: Date): ical.EventInstance[] {
+    const options = { from, to, expandOngoing: true };
+    // boundary cast: node-ical sets `.tz` at runtime; its .d.ts lacks it
+    const seriesStart = vevent.start as Date & { tz?: string };
+    // An event without a start has no datetype either; node-ical refuses to expand it.
+    if(!vevent.rrule || vevent.datetype !== 'date-time' || seriesStart.tz) {
+        return ical.expandRecurringEvent(vevent, options);
+    }
+    if(from > to) {
+        // node-ical refuses such a window, but the wider one can hide it.
+        throw new RangeError('options.from must be before or equal to options.to');
+    }
+    // boundary cast: node-ical sets `.dateOnly` at runtime; its .d.ts lacks it
+    const cancelled = Object.values(vevent.exdate ?? {}) as (Date & { dateOnly?: boolean })[];
+    const cancelledDays = new Set(cancelled.filter(date => date.dateOnly).map(date => hostLocal(date, HOST_DATE_FORMAT)));
+    // boundary cast: node-ical keeps an edit only under its parsed RECURRENCE-ID; the Omit in its .d.ts loses all named fields
+    const recurrences = vevent.recurrences as Record<string, ical.VEvent & { recurrenceid: Date }> | undefined;
+    // node-ical holds one edit under several keys. An edit without a start cannot take the place of its original.
+    const edits = [...new Set(Object.values(recurrences ?? {}))].filter(edit => 'start' in edit);
+    const exceptions = new Set([...cancelled, ...edits.map(edit => edit.recurrenceid)].map(date => exceptionWallClock(date)));
+    const wider = { from: new Date(from.getTime() - DAY_MS), to: new Date(to.getTime() + DAY_MS) };
+    const kept = ical.expandRecurringEvent(vevent, { ...options, ...wider, includeOverrides: false, excludeExdates: false })
+        .filter((instance) => {
+            const { start, end } = nominalOccurrence(instance.start, instance.end, seriesStart);
+            return new Date(end).getTime() >= from.getTime() && new Date(start).getTime() <= to.getTime()
+              && !exceptions.has(start) && !cancelledDays.has(start.slice(0, 10));
+        });
+    // An edit is a single event, even if it repeats the rule of its series.
+    return [...kept, ...edits.flatMap(edit => ical.expandRecurringEvent({ ...edit, rrule: undefined }, options))];
 }
 
 /**
@@ -78,7 +139,7 @@ function overriddenOccurrence(recurrenceId: ical.DateWithTimeZone): string {
     if(dateOnly) {
         return hostLocal(recurrenceId, HOST_DATE_FORMAT);
     }
-    return tz ? recurrenceId.toISOString() : hostLocal(recurrenceId, HOST_WALL_CLOCK_FORMAT);
+    return tz && tz !== FLOATING_ZONE ? recurrenceId.toISOString() : exceptionWallClock(recurrenceId);
 }
 
 /** The identity of an RRULE-generated occurrence: when it starts, as an ISO instant, a date or a wall-clock time. */
@@ -99,6 +160,21 @@ function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
  */
 function markRepeatRules(data: string): string {
     return data.replaceAll(/\r?\n[ \t]/g, '').replaceAll(/\nRRULE(?=[:;])/gi, '\nX-ISAMBARD-RRULE:1$&');
+}
+
+/**
+ * The unfolded text of a calendar object in which each EXDATE and RECURRENCE-ID of a floating series
+ * has {@link FLOATING_ZONE}. node-ical reads a time without a zone on the host's clock, and there an
+ * hour that a DST change skips is the same as the next one, so the exceptions of two hourly
+ * occurrences would become one.
+ *
+ * Any other object is returned as it is. In one with a VTIMEZONE, node-ical gives the times without
+ * a zone that one. An object holds one event (RFC 4791, 4.1), so one series decides for its edits.
+ */
+function markFloatingExceptions(data: string): string {
+    const isFloatingSeries = !data.includes('\nBEGIN:VTIMEZONE') && data.split('\nBEGIN:VEVENT')
+        .some(component => component.includes('\nRRULE') && /\nDTSTART(?:;VALUE=DATE-TIME)?:\d{8}T\d{6}\s/.test(component));
+    return isFloatingSeries ? data.replaceAll(/\n(?:EXDATE|RECURRENCE-ID)(?![^\n]*TZID=)/g, `$&;TZID=${FLOATING_ZONE}`) : data;
 }
 
 /** Whether node-ical ignored this event's own repeat rule; see {@link markRepeatRules}. */
@@ -198,8 +274,6 @@ interface CachedResult {
     expiresAt:   number
 }
 
-type AttendeeItem = ical.Attendee;
-
 interface CalDAVClientOptions {
     cacheTtlMs?:     number
     timeoutMs?:      number
@@ -207,18 +281,10 @@ interface CalDAVClientOptions {
     dependencies?:   CalDAVClientDependencies
 }
 
-/** Dependencies supplied per client so test doubles cannot replace process-wide modules. */
+/** The transport, supplied per client so a test double cannot replace a process-wide module. Tests use the real node-ical, on calendar text. */
 export interface CalDAVClientDependencies {
-    createDAVClient:      typeof createDAVClient
-    parseICS:             typeof ical.sync.parseICS
-    expandRecurringEvent: typeof expandRecurringEvent
+    createDAVClient: typeof createDAVClient
 }
-
-const DEFAULT_DEPENDENCIES: CalDAVClientDependencies = {
-    createDAVClient,
-    parseICS: ical.sync.parseICS,
-    expandRecurringEvent,
-};
 
 /**
  * CalDAV client wrapping tsdav and node-ical for calendar event fetching.
@@ -231,18 +297,11 @@ export class CalDAVClient {
     readonly #dependencies:    CalDAVClientDependencies;
     #consecutiveFailures =     0;
 
-    constructor(optionsOrCacheTtlMs: CalDAVClientOptions | number = {}, timeoutMs = 15_000, dependencies: CalDAVClientDependencies = DEFAULT_DEPENDENCIES) {
-        if(typeof optionsOrCacheTtlMs === 'number') {
-            this.#cacheTtlMs     = optionsOrCacheTtlMs;
-            this.#timeoutMs      = timeoutMs;
-            this.#healthRegistry = undefined;
-            this.#dependencies   = dependencies;
-        } else {
-            this.#cacheTtlMs     = optionsOrCacheTtlMs.cacheTtlMs ?? 300_000;
-            this.#timeoutMs      = optionsOrCacheTtlMs.timeoutMs ?? 15_000;
-            this.#healthRegistry = optionsOrCacheTtlMs.healthRegistry;
-            this.#dependencies   = optionsOrCacheTtlMs.dependencies ?? DEFAULT_DEPENDENCIES;
-        }
+    constructor({ cacheTtlMs = 300_000, timeoutMs = 15_000, healthRegistry, dependencies = { createDAVClient } }: CalDAVClientOptions) {
+        this.#cacheTtlMs     = cacheTtlMs;
+        this.#timeoutMs      = timeoutMs;
+        this.#healthRegistry = healthRegistry;
+        this.#dependencies   = dependencies;
     }
 
     /**
@@ -251,7 +310,7 @@ export class CalDAVClient {
      */
     async discoverCalendars(serverUrl: string, username: string, password: string): Promise<CalendarInfo[]> {
         const client = await this.#createClient(serverUrl, username, password);
-        const calendars = await this.#withTimeout(client.fetchCalendars(), this.#timeoutMs, 'fetchCalendars');
+        const calendars = await this.#withTimeout(signal => client.fetchCalendars({ fetchOptions: { signal } }), 'fetchCalendars');
         return calendars.map((cal) => {
             // boundary cast: tsdav DAVCalendar omits calendarColor/calendarDescription from its .d.ts; these properties exist at runtime per CalDAV RFC 4791
             const calRecord = cal as unknown as Record<string, unknown>;
@@ -273,7 +332,7 @@ export class CalDAVClient {
      * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each calendar
      * object that could not be read or holds no complete event, and each event whose repeat rule
      * could not be read or expanded or whose time could not be decoded, appears in `failed` with
-     * its identity, reason string, and the rrule string if available; each registered calendar
+     * its identity and the reason; each registered calendar
      * the read could not cover (its server failed, or the server does not list it) appears
      * in `unavailable` with the reason.
      */
@@ -283,9 +342,11 @@ export class CalDAVClient {
         const allUnavailable: UnavailableCalendar[]  = [];
 
         for(const server of servers) {
+            // For each server, because a result can expire while an earlier server is read.
+            this.#dropExpired();
             const cacheKey = this.#buildCacheKey(server, start, end);
             const cached = this.#cache.get(cacheKey);
-            if(cached && cached.expiresAt > Date.now()) {
+            if(cached) {
                 allEvents.push(...cached.events);
                 allFailed.push(...cached.failed);
                 allUnavailable.push(...cached.unavailable);
@@ -324,22 +385,25 @@ export class CalDAVClient {
 
     /**
      * Convenience: fetch events for context injection (past 25 hours + next 3 days). The local day
-     * on which daylight saving time ends has 25 hours, so this always covers all of today.
+     * on which daylight saving time ends has 25 hours, so this always covers all of today. Both
+     * ends are moved out to the next full hour, so that the regular reads within an hour ask for
+     * the same range and can share a cached result.
      */
-    async getContextEvents(servers: CalendarServerEntry[], now = new Date()): Promise<CalendarEventsResult> {
-        const start = new Date(now.getTime() - 25 * 60 * 60 * 1000);
-        const end   = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
-        return this.getEvents(servers, start, end);
-    }
-
-    /**
-     * Clear the cache (e.g., after adding/removing calendars).
-     */
-    invalidateCache(): void {
-        this.#cache.clear();
+    async getContextEvents(servers: CalendarServerEntry[], now: Date): Promise<CalendarEventsResult> {
+        const hours = now.getTime() / HOUR_MS;
+        return this.getEvents(servers, new Date((Math.floor(hours) - 25) * HOUR_MS), new Date((Math.ceil(hours) + 72) * HOUR_MS));
     }
 
     // --- Private helpers ---
+
+    /** Every range has its own entry, so results that nobody can use any more must not pile up. */
+    #dropExpired(): void {
+        for(const [key, { expiresAt }] of this.#cache) {
+            if(expiresAt <= Date.now()) {
+                this.#cache.delete(key);
+            }
+        }
+    }
 
     #recordSuccess(): void {
         if(this.#healthRegistry === undefined) {
@@ -367,7 +431,7 @@ export class CalDAVClient {
 
     async #fetchServerEvents(server: CalendarServerEntry, start: Date, end: Date): Promise<CalendarEventsResult> {
         const client = await this.#createClient(server.serverUrl, server.username, server.password);
-        const calendars = await this.#withTimeout(client.fetchCalendars(), this.#timeoutMs, 'fetchCalendars');
+        const calendars = await this.#withTimeout(signal => client.fetchCalendars({ fetchOptions: { signal } }), 'fetchCalendars');
         const events: CalendarEvent[]       = [];
         const failed: FailedCalendarEvent[] = [];
 
@@ -395,10 +459,11 @@ export class CalDAVClient {
                 const davCalendar = matchingCalendars[index]!.davCalendar;
                 try {
                     // eslint-disable-next-line no-await-in-loop -- each worker admits one calendar at a time, with at most two in flight
-                    fetched[index] = await this.#withTimeout(client.fetchCalendarObjects({
-                        calendar:  davCalendar,
-                        timeRange: { start: start.toISOString(), end: end.toISOString() },
-                    }), this.#timeoutMs, 'fetchCalendarObjects');
+                    fetched[index] = await this.#withTimeout(signal => client.fetchCalendarObjects({
+                        calendar:     davCalendar,
+                        timeRange:    { start: start.toISOString(), end: end.toISOString() },
+                        fetchOptions: { signal },
+                    }), 'fetchCalendarObjects');
                 } catch (error) {
                     // eslint-disable-next-line eslint-core/require-atomic-updates -- this flag only transitions from false to true
                     stopped = true;
@@ -423,18 +488,23 @@ export class CalDAVClient {
         return { events, failed, unavailable };
     }
 
-    async #withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    async #withTimeout<T>(operation: (signal: AbortSignal) => Promise<T>, label: string): Promise<T> {
+        const ms = this.#timeoutMs;
+        const controller = new AbortController();
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<never>((_resolve, reject) => {
             timeoutId = setTimeout(() => {
-                reject(new CaldavTimeoutError(
+                const error = new CaldavTimeoutError(
                     `CalDAV operation timed out after ${ms}ms: ${label}`,
                     { timeoutMs: ms, operation: label }
-                ));
+                );
+                // Preserve the timeout classification even if the transport rejects when aborted.
+                reject(error);
+                controller.abort(error);
             }, ms);
         });
         try {
-            return await Promise.race([promise, timeout]);
+            return await Promise.race([operation(controller.signal), timeout]);
         } finally {
             clearTimeout(timeoutId);
         }
@@ -442,12 +512,13 @@ export class CalDAVClient {
 
     async #createClient(serverUrl: string, username: string, password: string) {
         try {
-            return await this.#withTimeout(this.#dependencies.createDAVClient({
+            return await this.#withTimeout(signal => this.#dependencies.createDAVClient({
                 serverUrl,
                 credentials:        { username, password },
                 authMethod:         'Basic',
                 defaultAccountType: 'caldav',
-            }), this.#timeoutMs, 'connect');
+                fetchOptions:       { signal },
+            }), 'connect');
         } catch (error) {
             if(error instanceof CaldavTimeoutError) {
                 throw error;
@@ -462,7 +533,7 @@ export class CalDAVClient {
     /** The events of one calendar object, or — when it cannot be read — one `failed[]` entry for all of it, so one bad object never costs the others on its server. */
     #readObject(data: string, path: string, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         try {
-            return this.#extractEvents(this.#dependencies.parseICS(markRepeatRules(data)), origin, rangeStart, rangeEnd);
+            return this.#extractEvents(ical.sync.parseICS(markFloatingExceptions(markRepeatRules(data))), origin, rangeStart, rangeEnd);
         } catch (error) {
             logger.warn({ error, path }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
             return { events: [], failed: [{ ...this.#identify(undefined, origin), reason: String(error) }] };
@@ -504,7 +575,7 @@ export class CalDAVClient {
                 continue;
             }
 
-            this.#appendEvent(events, failed, vevent, { start: vevent.start, end: vevent.end, isAllDay: this.#isAllDay(vevent) }, origin);
+            this.#appendEvent(events, failed, vevent, { start: vevent.start, end: vevent.end, isAllDay: vevent.datetype === 'date' }, origin);
         }
 
         return { events, failed };
@@ -513,18 +584,11 @@ export class CalDAVClient {
     #expandRecurringVEvent(vevent: ical.VEvent, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         let instances: ical.EventInstance[];
         try {
-            instances = this.#dependencies.expandRecurringEvent(vevent, { from: rangeStart, to: rangeEnd, expandOngoing: true });
+            instances = expandInstances(vevent, rangeStart, rangeEnd);
         } catch (error) {
-            // Extract the rrule string for diagnostics (may be absent for recurrences-only events)
-            const rruleRaw = vevent.rrule as unknown;
-            // eslint-disable-next-line @typescript-eslint/no-base-to-string -- rrule is a node-ical RRule object; toString() produces the RRULE string, best-effort for diagnostics
-            const rruleStr = rruleRaw ? String(rruleRaw) : undefined;
-            const reason   = error instanceof Error ? error.message : String(error);
-            logger.warn({ error, uid: vevent.uid, rrule: rruleStr }, 'Failed to expand recurring event; it will appear in failed[] for caller visibility');
-            return {
-                events: [],
-                failed: [{ ...this.#identify(vevent, origin), reason, rrule: rruleStr }],
-            };
+            // An event with edited occurrences but no series has no rule.
+            logger.warn({ error, uid: vevent.uid, rrule: vevent.rrule?.toString() }, 'Failed to expand recurring event; it will appear in failed[] for caller visibility');
+            return { events: [], failed: [{ ...this.#identify(vevent, origin), reason: String(error) }] };
         }
 
         if(instances.length === 0) {
@@ -536,8 +600,8 @@ export class CalDAVClient {
         const failed: FailedCalendarEvent[] = [];
         for(const instance of instances) {
             // An override instance carries its own rescheduled start and its RECURRENCE-ID; only RRULE-generated instances need the series DTSTART.
-            const seriesStart = instance.isRecurring && !instance.isOverride ? vevent.start : undefined;
-            this.#appendEvent(events, failed, instance.event, { start: instance.start, end: instance.end, isAllDay: instance.isFullDay, seriesStart }, origin);
+            const isGenerated = instance.isRecurring && !instance.isOverride;
+            this.#appendEvent(events, failed, instance.event, { start: instance.start, end: instance.end, isAllDay: instance.isFullDay, seriesStart: isGenerated ? vevent.start : undefined }, origin);
         }
         return { events, failed };
     }
@@ -587,38 +651,22 @@ export class CalDAVClient {
         if(!vevent.attendee) {
             return undefined;
         }
-        const attendees: AttendeeItem[] = Array.isArray(vevent.attendee) ? vevent.attendee : [vevent.attendee];
+        const attendees = Array.isArray(vevent.attendee) ? vevent.attendee : [vevent.attendee];
         const names = attendees
-            .map((a): string => {
-                if(typeof a === 'string') {
-                    return a.replace('mailto:', '');
+            .map((attendee): string => {
+                if(typeof attendee === 'string') {
+                    return attendee.replace('mailto:', '');
                 }
-                // ParameterValue object with optional CN param
-                // Stryker disable next-line llm: params is always an object on node-ical Attendee values; falsy params are out of contract.
-                if('params' in a) {
-                    const cn = (a.params as Record<string, unknown>).CN as string | undefined;
-                    if(cn) {
-                        return cn;
-                    }
-                    const val = (a as { val?: string }).val ?? '';
-                    // Stryker disable next-line llm: node-ical passes attendee values through untrimmed; trimming only alters malformed whitespace-padded mailto URIs, not supported values.
-                    return val.replace('mailto:', '');
+                // An attendee with parameters, of which the name (CN) is optional and can be empty.
+                if(attendee.params.CN) {
+                    return attendee.params.CN;
                 }
-                return '';
+                // Stryker disable next-line llm: node-ical passes attendee values through untrimmed; trimming only alters malformed whitespace-padded mailto URIs, not supported values.
+                return attendee.val.replace('mailto:', '');
             })
-            .filter((name): name is string => name.length > 0);
+            .filter(name => name.length > 0);
         // Stryker disable next-line llm: an array length is a non-negative integer, so > 0 and >= 1 are identical.
         return names.length > 0 ? names : undefined;
-    }
-
-    #isAllDay(vevent: ical.VEvent): boolean {
-        // All-day events have datetype 'date' or start.dateOnly === true
-        if(vevent.datetype === 'date') {
-            return true;
-        }
-        // boundary cast: node-ical VEvent.start is typed as Date but carries a `.dateOnly` boolean at runtime for all-day events
-        const start = vevent.start as unknown as Record<string, unknown>;
-        return start.dateOnly === true;
     }
 
     #normalizeStatus(status?: string): CalendarEvent['status'] {
@@ -639,30 +687,6 @@ export class CalDAVClient {
     }
 
     #buildCacheKey(server: CalendarServerEntry, start: Date, end: Date): string {
-        // Round absolute instants to the UTC hour so repeated local DST hours stay distinct.
-        // Stryker disable next-line llm: valid Date construction and copying its timestamp are equivalent here.
-        const startHour = new Date(start);
-        // Stryker disable next-line NumberLiteralValue: every constant sub-hour offset defines the same private hour-bucket partition.
-        startHour.setUTCMinutes(0, 0, 0);
-        // Stryker disable next-line llm: valid Date construction and copying its timestamp are equivalent here.
-        const endHour = new Date(end);
-        // Stryker disable next-line NumberLiteralValue: every constant sub-hour offset defines the same private hour-bucket partition.
-        endHour.setUTCMinutes(0, 0, 0);
-
-        const calPaths = JSON.stringify(server.calendars.map(c => c.calendarPath).toSorted((a, b) => {
-            // Stryker disable next-line EqualityOperator,llm: either string order and equal-string ties give one key per path multiset.
-            if(a < b) {
-                // Stryker disable next-line NumberLiteralValue: sort inspects only the sign of the comparator result.
-                return -1;
-            }
-            // Stryker disable next-line ConditionalExpression,EqualityOperator,llm,BlockStatement: Bun's tie/half comparators give one key per path multiset.
-            if(a > b) {
-                // Stryker disable next-line NumberLiteralValue: sign-equivalent and Bun half comparators give one key per path multiset.
-                return 1;
-            }
-            // Stryker disable next-line NumberLiteralValue: identical strings are interchangeable in the key, so the tie value is unobservable.
-            return 0;
-        }));
-        return `${server.serverId}|${server.serverUrl}|${calPaths}|${startHour.toISOString()}|${endHour.toISOString()}`;
+        return JSON.stringify([server.serverId, server.serverUrl, start.toISOString(), end.toISOString(), ...server.calendars.map(calendar => calendar.calendarPath)]);
     }
 }

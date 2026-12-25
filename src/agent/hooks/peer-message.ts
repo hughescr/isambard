@@ -1,9 +1,9 @@
 /**
- * Peer-message hook (session-peers block 2, `docs/plans/session-peers-and-quota.md`).
+ * Peer-message hook.
  *
  * Every Claude Code process on this machine registers in one shared peer registry; a
  * `SendMessage` from another process is delivered to this session as a plain user prompt wrapped
- * in a `<cross-session-message>` tag. The block-0 probe (P2, 2026-09-09) captured that wrapper
+ * in a `<cross-session-message>` tag. A probe on 2026-09-09 captured that wrapper
  * verbatim:
  *
  * ```text
@@ -25,7 +25,7 @@
  * adopted peer turn also returns SDK-visible routing context; malformed prompts and failures
  * return only `{ continue: true }`, exactly like {@link import('./task-launch').createTaskLaunchHooks}.
  *
- * Known gap, deliberate (probe P3): a peer message that arrives while this session is already
+ * Known gap, deliberate (seen in the same probe): a peer message that arrives while this session is already
  * mid-turn is folded into the running turn and fires NO `UserPromptSubmit` hook at all, so it
  * reaches neither this module nor the ledger. See `Conductor.adoptPeerTurn`'s own doc for why
  * that case is not reconstructed from the SDK's undeclared `command_lifecycle` frame.
@@ -79,8 +79,8 @@ export interface CreatePeerMessageHooksParams {
 }
 
 /**
- * Parses a `UserPromptSubmit` `prompt` for the SDK's `<cross-session-message>` wrapper (probe
- * P2, 2026-09-09).
+ * Parses a `UserPromptSubmit` `prompt` for the SDK's `<cross-session-message>` wrapper (probe of
+ * 2026-09-09).
  * @param prompt The `UserPromptSubmit` hook input's `prompt`
  * @returns `{ from, fromName?, text }`, or `undefined` when `prompt` is not a peer message or carries no `from` reply address
  */

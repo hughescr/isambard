@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { composeAmbientLines } from '@/agent/session/ambient-lines';
-import { initialLedger, type QuotaWindows } from '@/agent/session/ledger';
+import { initialLedger } from '@/agent/session/ledger';
 import type {
     VendorBalance,
     VendorHistory,
@@ -99,6 +99,22 @@ function quotaLineJson(line: string): JsonObject {
     const prefix = 'Quota: \n```json\n';
     expect(line.startsWith(prefix)).toBe(true);
     return JSON.parse(line.slice(prefix.length, -'\n```'.length)) as JsonObject;
+}
+
+/** The first quota row that the report gives for Codex. */
+function codexFirstRow(status: VendorStatus): JsonObject {
+    return object(array(providerJson(snapshot([status])).quotas)[0]);
+}
+
+/** Anthropic's one-week row: the window comes from the session ledger, history and prices from the report row. */
+function anthropicWeeklyRow(status: VendorStatus): JsonObject {
+    const line = composeAmbientLines({
+        self:             { ...initialLedger('conversation'), quota: { sevenDay: { utilization: 35, resetsAt: THU_0900, observedAt: NOW } } },
+        now:              NOW,
+        timezone:         TIMEZONE,
+        providerSnapshot: snapshot([status]),
+    })[0] ?? '';
+    return object(array(object(quotaLineJson(line).anthropic).quotas)[0]);
 }
 
 describe('provider quota JSON', () => {
@@ -731,17 +747,14 @@ describe('rough token estimates', () => {
             model: 'shared-model', input: 1, output: 1, cacheRead: 1, cacheWrite: 10, eligible: true,
         }];
         const anthropic = vendor({
-            provider: 'anthropic', history:  history('anthropic'), prices:   prices('anthropic', referenceModels),
-            quota:    observation({
-                quotas: [quota({ id: 'weekly', durationSeconds: 604_800 })],
-            }),
+            provider: 'anthropic', history: history('anthropic'), prices: prices('anthropic', referenceModels),
         });
         const codex = vendor({
             history: history('codex'), prices:  prices('codex', referenceModels),
             quota:   observation({ quotas: [quota({ id: 'weekly', durationSeconds: 604_800 })] }),
         });
 
-        expect(object(array(providerJson(snapshot([anthropic]), 'anthropic').quotas)[0]).estimate_tokens_remaining).toBe(3500);
+        expect(anthropicWeeklyRow(anthropic).estimate_tokens_remaining).toBe(3500);
         expect(object(array(providerJson(snapshot([codex])).quotas)[0]).estimate_tokens_remaining).toBe(13_000);
     });
 
@@ -751,10 +764,9 @@ describe('rough token estimates', () => {
             prices:   prices('anthropic', [{
                 model: 'gpt-5.5', input: 1, output: 1, cacheRead: 1, cacheWrite: 1, eligible: true,
             }]),
-            quota: observation({ quotas: [quota({ id: 'weekly', durationSeconds: 604_800 })] }),
         });
 
-        expect(object(array(providerJson(snapshot([anthropic]), 'anthropic').quotas)[0]).estimate_model).toBe('gpt-5.5');
+        expect(anthropicWeeklyRow(anthropic).estimate_model).toBe('gpt-5.5');
     });
 
     it('requires only the cache prices used by the observed token mix', () => {
@@ -765,8 +777,7 @@ describe('rough token estimates', () => {
         });
         const price = { model: 'shared-model', input: 1, output: 1, eligible: true };
         const usable = vendor({
-            provider: 'anthropic', history:  noCacheHistory, prices:   prices('anthropic', [price]),
-            quota:    observation({ quotas: [quota({ id: 'weekly', durationSeconds: 604_800 })] }),
+            provider: 'anthropic', history: noCacheHistory, prices: prices('anthropic', [price]),
         });
         const missingUsedRate = vendor({
             ...usable,
@@ -774,15 +785,15 @@ describe('rough token estimates', () => {
             prices:  prices('anthropic', [{ ...price, cacheRead: 1 }]),
         });
 
-        expect(object(array(providerJson(snapshot([usable]), 'anthropic').quotas)[0]).estimate_tokens_remaining).toBe(560);
-        expect(object(array(providerJson(snapshot([missingUsedRate]), 'anthropic').quotas)[0]).estimate_tokens_remaining).toBeUndefined();
+        expect(anthropicWeeklyRow(usable).estimate_tokens_remaining).toBe(560);
+        expect(anthropicWeeklyRow(missingUsedRate).estimate_tokens_remaining).toBeUndefined();
     });
 
     it.each([
         // quota-poller's token parser accepts every nonnegative safe integer, including one.
-        ['codex',     tokens({ cacheCreationTokens: 0, cacheReadTokens: 1, totalTokens: 301 }), { model: 'shared-model', input: 1, output: 1, eligible: true }],
-        ['anthropic', tokens({ cacheCreationTokens: 1, cacheReadTokens: 0, totalTokens: 301 }), { model: 'shared-model', input: 1, output: 1, cacheRead: 1, eligible: true }],
-    ] as const)('requires the cache price used by a one-token %s cache sample', (providerName, tokenMix, price) => {
+        ['codex',     tokens({ cacheCreationTokens: 0, cacheReadTokens: 1, totalTokens: 301 }), { model: 'shared-model', input: 1, output: 1, eligible: true }, codexFirstRow],
+        ['anthropic', tokens({ cacheCreationTokens: 1, cacheReadTokens: 0, totalTokens: 301 }), { model: 'shared-model', input: 1, output: 1, cacheRead: 1, eligible: true }, anthropicWeeklyRow],
+    ] as const)('requires the cache price used by a one-token %s cache sample', (providerName, tokenMix, price, row) => {
         const oneTokenCacheHistory = history(providerName, {
             recentTokens: tokenMix,
             recentModels: [{ model: 'shared-model', tokens: tokenMix, costUsd: 0.0003 }],
@@ -796,7 +807,12 @@ describe('rough token estimates', () => {
             }),
         });
 
-        expect(object(array(providerJson(snapshot([status]), providerName).quotas)[0]).estimate_tokens_remaining).toBeUndefined();
+        // The same sample does give an estimate as soon as the one missing price is known.
+        const completePrice = { ...price, cacheRead: 1, cacheWrite: 1 };
+        const priced = { ...status, prices: prices(providerName, [completePrice]) };
+
+        expect(row(status).estimate_tokens_remaining).toBeUndefined();
+        expect(row(priced).estimate_model).toBe('shared-model');
     });
 
     it('skips an underflowed price and uses the next finite positive candidate', () => {
@@ -1089,13 +1105,12 @@ describe('rough token estimates', () => {
         const self = {
             ...initialLedger('conversation'),
             quota: {
-                fiveHour:  { utilization: 20, resetsAt: ESTIMATE_RESET, source: 'headers' as const, observedAt: NOW },
-                sevenDay:  { utilization: 35, resetsAt: THU_0900, source: 'headers' as const, observedAt: NOW },
-                revisedAt: NOW,
+                fiveHour: { utilization: 20, resetsAt: ESTIMATE_RESET, observedAt: NOW },
+                sevenDay: { utilization: 35, resetsAt: THU_0900, observedAt: NOW },
             },
         };
         const line = composeAmbientLines({
-            self, now: NOW, timezone: TIMEZONE, providerSnapshot: snapshot([vendor(), anthropic]), anthropicQuotaSource: 'sdk',
+            self, now: NOW, timezone: TIMEZONE, providerSnapshot: snapshot([vendor(), anthropic]),
         })[0] ?? '';
         const data = object(quotaLineJson(line).anthropic);
 
@@ -1114,16 +1129,14 @@ describe('rough token estimates', () => {
         const self = {
             ...initialLedger('conversation'),
             quota: {
-                fiveHour:  { utilization: 20, resetsAt: ESTIMATE_RESET, source: 'headers' as const, observedAt: NOW },
-                revisedAt: NOW,
+                fiveHour: { utilization: 20, resetsAt: ESTIMATE_RESET, observedAt: NOW },
             },
         };
         const line = composeAmbientLines({
             self,
-            now:                  NOW,
-            timezone:             TIMEZONE,
-            providerSnapshot:     snapshot([anthropic, vendor()], { expiresAt: NOW }),
-            anthropicQuotaSource: 'sdk',
+            now:              NOW,
+            timezone:         TIMEZONE,
+            providerSnapshot: snapshot([anthropic, vendor()], { expiresAt: NOW }),
         })[0] ?? '';
         const report = quotaLineJson(line);
         const data = object(report.anthropic);
@@ -1134,58 +1147,6 @@ describe('rough token estimates', () => {
             status:            'unknown', error:             'quota_data_stale', last_attempt_at:   '2026-09-09T22:07:00.000Z',
             report_expired_at: '2026-09-09T22:07:00.000Z',
         });
-    });
-
-    it('uses only the Anthropic report row to enrich the legacy SDK-ledger fallback', () => {
-        const self = {
-            ...initialLedger('conversation'),
-            quota: {
-                sevenDay:  { utilization: 35, resetsAt: THU_0900, source: 'headers' as const, observedAt: NOW },
-                revisedAt: NOW,
-            },
-        };
-        const anthropic = vendor({
-            provider: 'anthropic', status:   'error', quota:    undefined,
-            errors:   [{ section: 'quota', code: 'credential_unavailable' }],
-            history:  history('anthropic'), prices:   prices('anthropic'),
-        });
-        const codex = vendor({ history: history('codex'), prices: prices('codex') });
-        const line = composeAmbientLines({
-            self, now: NOW, timezone: TIMEZONE, providerSnapshot: snapshot([codex, anthropic]), anthropicQuotaSource: 'provider',
-        })[0] ?? '';
-        const data = object(quotaLineJson(line).anthropic);
-
-        expect(object(array(data.quotas)[0])).toMatchObject({
-            estimate_model: 'anthropic-cheap', estimate_tokens_remaining: 13_000,
-        });
-    });
-
-    it('does not enrich a legacy SDK-ledger fallback from an expired provider report', () => {
-        const self = {
-            ...initialLedger('conversation'),
-            quota: {
-                sevenDay:  { utilization: 35, resetsAt: THU_0900, source: 'headers' as const, observedAt: NOW },
-                revisedAt: NOW,
-            },
-        };
-        const anthropic = vendor({
-            provider: 'anthropic', status:   'error', quota:    undefined,
-            errors:   [{ section: 'quota', code: 'credential_unavailable' }],
-            history:  history('anthropic'), prices:   prices('anthropic'),
-        });
-        const line = composeAmbientLines({
-            self,
-            now:                  NOW,
-            timezone:             TIMEZONE,
-            providerSnapshot:     snapshot([anthropic], { expiresAt: NOW }),
-            anthropicQuotaSource: 'provider',
-        })[0] ?? '';
-        const data = object(quotaLineJson(line).anthropic);
-
-        expect(array(data.quotas)).toEqual([{
-            id:                'seven_day', window:            '1w', used_percent:      35, remaining_percent: 65,
-            resets_at:         '2026-09-10T17:00:00.000Z',
-        }]);
     });
 });
 
@@ -1280,9 +1241,9 @@ describe('balances and report state', () => {
     it('labels a 429 as a quota API error and shows retry time', () => {
         const retryAt = new Date('2026-09-09T22:12:00Z');
         const data = providerJson(snapshot([vendor({
-            provider: 'anthropic', status:   'partial', quota:    undefined,
-            errors:   [{ section: 'quota', code: 'rate_limited', retryAt }, { section: 'history', code: 'timed_out' }],
-        })]), 'anthropic');
+            status: 'partial', quota:  undefined,
+            errors: [{ section: 'quota', code: 'rate_limited', retryAt }, { section: 'history', code: 'timed_out' }],
+        })]));
         expect(data.quota_lookup).toEqual({
             status:          'unknown', error:           'quota_api_rate_limited', last_attempt_at: '2026-09-09T22:07:00.000Z',
             retry_at:        '2026-09-09T22:12:00.000Z',
@@ -1296,9 +1257,9 @@ describe('balances and report state', () => {
         const retryAt = new Date('2026-09-09T22:12:00Z');
         const attemptedAt = new Date('2026-09-09T22:03:00Z');
         const data = providerJson(snapshot([vendor({
-            provider: 'anthropic', status:   'partial', quota:    undefined,
-            errors:   [{ section: 'quota', code: 'rate_limited', retryAt, attemptedAt }],
-        })]), 'anthropic');
+            status: 'partial', quota:  undefined,
+            errors: [{ section: 'quota', code: 'rate_limited', retryAt, attemptedAt }],
+        })]));
         expect(data.quota_lookup).toEqual({
             status:          'unknown', error:           'quota_api_rate_limited', last_attempt_at: '2026-09-09T22:07:00.000Z',
             retry_at:        '2026-09-09T22:12:00.000Z', attempted_at:    '2026-09-09T22:03:00.000Z',
@@ -1339,6 +1300,21 @@ describe('balances and report state', () => {
                 quota_lookup: { status: 'ok', last_attempt_at: '2026-09-09T22:07:00.000Z' },
                 observed_at:  '2026-09-09T22:07:00.000Z',
             },
+            anthropic: { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } },
+        });
+    });
+
+    it('keeps a fresh observation whose optional available field is omitted', () => {
+        const data = providerJson(snapshot([vendor({
+            quota: {
+                collectedAt: NOW, balances:    [], spendLimits: [],
+                quotas:      [quota({ id: 'protocol-limit', usedPercent: 17 })],
+            },
+        })]));
+        expect(data).toEqual({
+            quota_lookup: { status: 'ok', last_attempt_at: '2026-09-09T22:07:00.000Z' },
+            observed_at:  '2026-09-09T22:07:00.000Z',
+            quotas:       [{ id: 'protocol-limit', used_percent: 17, remaining_percent: 83, resets_at: '2026-09-10T17:00:00.000Z' }],
         });
     });
 
@@ -1424,102 +1400,6 @@ describe('shared burn pace', () => {
         for(const data of [noReset, noPrevious, noPriorQuota]) {
             expect(object(array(data.quotas)[0]).shared_burn_percent_per_hour).toBeUndefined();
         }
-    });
-});
-
-describe('direct Anthropic fallback', () => {
-    function fallback(windows: QuotaWindows, expiresAt = new Date(NOW.getTime() + 60_000)): VendorSnapshot['anthropicFallback'] {
-        return { collectedAt: NOW, expiresAt, windows };
-    }
-
-    it('inserts a fresh direct fallback when Anthropic is absent', () => {
-        const data = renderJson(snapshot([vendor()], { anthropicFallback: fallback({ fiveHour: { utilization: 42 } }) }));
-        expect(object(object(data.anthropic).quota_lookup)).toEqual({
-            status: 'ok', last_attempt_at: '2026-09-09T22:07:00.000Z', source: 'direct_anthropic',
-        });
-        expect(array(object(data.anthropic).quotas)).toEqual([{ id: 'five_hour', window: '5h', used_percent: 42, remaining_percent: 58 }]);
-    });
-
-    it('uses direct fallback only for unknown Anthropic data and retains other providers', () => {
-        const report = snapshot([
-            vendor({ provider: 'anthropic', status: 'error', quota: undefined }),
-            vendor({ provider: 'deepseek', quota: observation() }),
-        ], { anthropicFallback: fallback({ sevenDay: { utilization: 61 } }) });
-        const data = renderJson(report);
-        expect(array(object(data.anthropic).quotas)).toEqual([{
-            id: 'seven_day', window: '1w', used_percent: 61, remaining_percent: 39,
-        }]);
-        expect(object(data.deepseek).observed_at).toBe('2026-09-09T22:07:00.000Z');
-    });
-
-    it.each([
-        ['stale source', { freshness: { cached: false, stale: true, ageSeconds: 0 } }, {}],
-        ['missing observation', { quota: undefined }, {}],
-        ['unknown reading', { quota: observation({ available: false }) }, {}],
-        ['quota API error', { errors: [{ section: 'quota', code: 'timed_out' }] }, {}],
-        ['expired report', {}, { expiresAt: new Date(NOW.getTime() - 1) }],
-    ] as const)('uses the direct fallback for an Anthropic %s', (_case, providerOverrides, snapshotOverrides) => {
-        const anthropic = vendor({ provider: 'anthropic', quota: observation(), ...providerOverrides });
-        const data = renderJson(snapshot([anthropic], {
-            anthropicFallback: fallback({ fiveHour: { utilization: 42 } }), ...snapshotOverrides,
-        }));
-        expect(object(object(data.anthropic).quota_lookup).source).toBe('direct_anthropic');
-    });
-
-    it('keeps fresh Anthropic provider data instead of replacing it', () => {
-        const anthropic = vendor({ provider: 'anthropic', quota: observation({ quotas: [quota({ id: 'provider-limit' })] }) });
-        const data = renderJson(snapshot([anthropic], { anthropicFallback: fallback({ fiveHour: { utilization: 99 } }) }));
-        expect(object(array(object(data.anthropic).quotas)[0]).id).toBe('provider-limit');
-    });
-
-    it('keeps a fresh protocol observation when its optional available field is omitted', () => {
-        const anthropic = vendor({
-            provider: 'anthropic',
-            quota:    {
-                collectedAt: NOW,
-                quotas:      [quota({ id: 'protocol-limit', usedPercent: 17 })],
-                balances:    [], spendLimits: [],
-            },
-        });
-        const data = renderJson(snapshot([anthropic], { anthropicFallback: fallback({ fiveHour: { utilization: 99 } }) }));
-        expect(object(data.anthropic)).toEqual({
-            quota_lookup: { status: 'ok', last_attempt_at: '2026-09-09T22:07:00.000Z' },
-            observed_at:  '2026-09-09T22:07:00.000Z',
-            quotas:       [{
-                id:                'protocol-limit', used_percent:      17, remaining_percent: 83,
-                resets_at:         '2026-09-10T17:00:00.000Z',
-            }],
-        });
-    });
-
-    it('does not replace fresh data after an unrelated report section failed', () => {
-        const anthropic = vendor({
-            provider: 'anthropic', status: 'partial', errors: [{ section: 'balances', code: 'timed_out' }], quota: observation(),
-        });
-        const data = renderJson(snapshot([anthropic], { anthropicFallback: fallback({ fiveHour: { utilization: 99 } }) }));
-        expect(object(object(data.anthropic).quota_lookup).status).toBe('ok');
-        expect(object(data.anthropic).quotas).toBeUndefined();
-    });
-
-    it('marks an empty or expired direct observation unknown', () => {
-        const empty = renderJson(snapshot([], { anthropicFallback: fallback({}) }));
-        const expired = renderJson(snapshot([], { anthropicFallback: fallback({ fiveHour: { utilization: 42 } }, NOW) }));
-        expect(object(empty.anthropic)).toEqual({
-            quota_lookup: { status: 'unknown', error: 'quota_api_no_reading', last_attempt_at: '2026-09-09T22:07:00.000Z', source: 'direct_anthropic' },
-        });
-        expect(object(expired.anthropic)).toEqual({
-            quota_lookup: { status: 'unknown', error: 'quota_api_no_reading', last_attempt_at: '2026-09-09T22:07:00.000Z' },
-        });
-    });
-
-    it('marks a reset bucket expired without showing old headroom', () => {
-        const data = renderJson(snapshot([], { anthropicFallback: fallback({ fiveHour: { utilization: 99, resetsAt: NOW } }) }));
-        expect(array(object(data.anthropic).quotas)).toEqual([{ id: 'five_hour', window: '5h', status: 'expired' }]);
-    });
-
-    it('does not replace a provider snapshot with SDK ledger data', () => {
-        const data = renderJson(snapshot([]));
-        expect(object(object(data.anthropic).quota_lookup).error).toBe('quota_api_no_reading');
     });
 });
 

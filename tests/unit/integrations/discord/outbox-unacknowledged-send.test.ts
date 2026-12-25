@@ -9,11 +9,11 @@ import type { Message, MessageCreateOptions, TextChannel } from 'discord.js';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import { createChannelId } from '@/agent/types';
-import type { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
 import { createOutboxReplayDeliverFn, deliveryTokenFor, maxPartTextLengthFor, type OutboxReplayDeps } from '@/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { createOutboxDrainer, OutboxBackend, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainer, type OutboxItem } from '@/services/outbox';
+import { outboxItemSchema } from '@/services/outbox/types';
 import { createEpochSeconds } from '@/storage';
 import { decodeDeliveryCode } from '@/utils';
 
@@ -31,9 +31,7 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
         service:     'discord',
         destination: createChannelId('ch-1'),
         payload:     { text: 'Hello' },
-        priority:    'high',
         dedupeKey:   'dedupe',
-        epoch:       1,
         ...overrides,
         // Delivery mutates item.progress, so no two items may share it.
         progress:    { attemptCount: 0, deliveryToken: 'token', ...overrides.progress },
@@ -90,6 +88,10 @@ function rejection(): Error {
     return Object.assign(new Error('Missing Access'), { status: 403, code: 50_001 });
 }
 
+function unknownChannel(): Error {
+    return Object.assign(new Error('Unknown Channel'), { status: 404, code: 10_003 });
+}
+
 function timeout(): Error {
     return Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
 }
@@ -110,7 +112,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     const logger = { debug: mock(), info: mock(), warn: mock(), error: mock() };
 
     /** A drainer as a fresh process would build it, on the same database. */
-    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { epoch?: number, maxAttempts?: number, abandon?: boolean, untold?: boolean } = {}): OutboxDrainer {
+    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { maxAttempts?: number, abandon?: boolean, untold?: boolean } = {}): OutboxDrainer {
         const report = (item: OutboxItem, reason: Parameters<typeof describeDiscardedMessage>[1]): boolean => {
             if(deps.untold === true) {
                 return false;
@@ -122,7 +124,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         backend.reportExpiredTo(report);
         const drainer = createOutboxDrainer({
             outboxBackend:     backend,
-            registry:          { isAvailable: () => true, getEntry: () => ({ epoch: deps.epoch ?? 1 }) } as unknown as ServiceHealthRegistry,
+            registry:          { isAvailable: () => true } as unknown as ServiceHealthRegistry,
             deliverFn:         createOutboxReplayDeliverFn({ fetchChannel: deps.fetchChannel ?? (async () => channel), emailApprovalCards: deps.emailApprovalCards }),
             failureClassifier: { classify: async () => ({ disposition: deps.abandon === true ? 'abandon' : 'retry', confidence: 1 }) },
             maxAttempts:       deps.maxAttempts,
@@ -134,7 +136,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     }
 
     function rows(): OutboxItem[] {
-        return db.query<{ item: string }, []>('SELECT item FROM outbox ORDER BY seq').all().map(({ item }) => JSON.parse(item) as OutboxItem);
+        return db.query<{ item: string }, []>('SELECT item FROM outbox ORDER BY seq').all().map(({ item }) => outboxItemSchema.parse(JSON.parse(item)));
     }
 
     /** Makes every such write fail until `repair()`: to any row, or only to the one with `dedupeKey`. */
@@ -283,18 +285,6 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
 
             expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
         });
-
-        test('it is described as possibly posted when it is discarded', async () => {
-            await backend.enqueue(makeItem());
-            const { channel } = fakeChannel();
-            fail('DELETE');
-            await startProcess(channel).drain('discord');
-            repair();
-
-            expect(await startProcess(channel, { epoch: 0 }).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
-
-            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it was queued under a Discord connection that no longer applies. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
-        });
     });
 
     describe('after a crash', () => {
@@ -343,27 +333,20 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(codes()).toEqual([deliveryTokenFor(item, 0), deliveryTokenFor(item, 1), deliveryTokenFor(item, 2)]);
         });
 
-        test('before an approval card was linked, a new process links the posted card, though its draft moved on', async () => {
+        test('after an approval card was posted, a new process does not post it again, though its draft moved on', async () => {
             const { channel, send, nextDeath } = fakeChannel(['post then die']);
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
-            const cards = {
-                inspectQueuedCard:   mock(async () => ({ obsolete: false })),
-                reconcileQueuedCard: mock(async () => undefined),
-                retirePreviousCard:  mock(async () => undefined),
-            };
-            const emailApprovalCards = cards as unknown as EmailApprovalCardPresenter;
+            const completion = { kind: 'email_approval_card', draftUid: 7 } as const;
+            const emailApprovalCards = { isObsolete: mock(async () => false) };
             await backend.enqueue(makeItem({ type: 'email_approval', payload: { embeds: [{ title: 'Approve?' }] }, completion }));
             const died = nextDeath();
             void startProcess(channel, { emailApprovalCards }).drain('discord');
             await died;
-            expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-            cards.inspectQueuedCard.mockImplementation(async () => ({ obsolete: true }));
+            emailApprovalCards.isObsolete.mockImplementation(async () => true);
 
             expect(await startProcess(channel, { emailApprovalCards }).drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
 
             expect(send).toHaveBeenCalledTimes(1);
-            expect(cards.reconcileQueuedCard.mock.calls as unknown[]).toEqual([[completion, { channelId: 'ch-1', messageId: 'm0' }]]);
-            expect(cards.retirePreviousCard).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
         });
     });
 
@@ -545,23 +528,16 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(notices).toEqual([]);
         });
 
-        test('a posted approval card is linked to its action', async () => {
+        test('a posted approval card is found, and not posted again', async () => {
             const { channel, send } = fakeChannel(['post then time out']);
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
-            const cards = {
-                inspectQueuedCard:   mock(async () => ({ obsolete: false })),
-                reconcileQueuedCard: mock(async () => undefined),
-                retirePreviousCard:  mock(async () => undefined),
-            };
+            const completion = { kind: 'email_approval_card', draftUid: 7 } as const;
             await backend.enqueue(makeItem({ type: 'email_approval', payload: { embeds: [{ title: 'Approve?' }] }, completion }));
-            const drainer = startProcess(channel, { maxAttempts: 1, emailApprovalCards: cards as unknown as EmailApprovalCardPresenter });
+            const drainer = startProcess(channel, { maxAttempts: 1, emailApprovalCards: { isObsolete: async () => false } });
             await drainer.drain('discord');
-            expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
             jest.setSystemTime(new Date(LATER));
 
             expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
 
-            expect(cards.reconcileQueuedCard.mock.calls as unknown[]).toEqual([[completion, { channelId: 'ch-1', messageId: 'm0' }]]);
             expect(send).toHaveBeenCalledTimes(1);
             expect(rows()).toEqual([]);
         });
@@ -758,6 +734,78 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
 
             expect(send).not.toHaveBeenCalled();
             expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome])).toEqual([[1, kept]]);
+        });
+
+        test.each([
+            ['a row never sent', undefined, `${NOTICE_SUBJECT} and NOT delivered: Discord rejected it with an error judged permanent (last error: its channel no longer exists). Undelivered text:\n\nHello`],
+            ['an uncertain row', 'unknown', `${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and Discord rejected it with an error judged permanent (last error: its channel no longer exists). Check the channel before sending it again. Unconfirmed text:\n\nHello`],
+        ] as const)('%s whose channel was deleted is discarded and reported at the first try', async (_name, outcome, notice) => {
+            const { channel, send } = fakeChannel();
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome } }));
+            const drainer = startProcess(channel, {
+                fetchChannel: async () => {
+                    throw unknownChannel();
+                },
+            });
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([notice]);
+        });
+    });
+
+    // discord.js answers from its cache, so a deletion can show first when the channel is used.
+    describe('when the cached channel was deleted', () => {
+        const GONE = 'Discord rejected it with an error judged permanent (last error: its channel no longer exists)';
+
+        test('a rejected send discards the row and reports it as not delivered', async () => {
+            const { channel, send } = fakeChannel([unknownChannel()]);
+            await backend.enqueue(makeItem());
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT} and NOT delivered: ${GONE}. Undelivered text:\n\nHello`]);
+        });
+
+        test('a rejected later part discards the row and reports only the rest', async () => {
+            const { channel, send } = fakeChannel(['post', unknownChannel()]);
+            const text = threeParts();
+            await backend.enqueue(makeItem({ payload: { text } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(rows()).toEqual([]);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]).toStartWith(`${NOTICE_SUBJECT} and NOT delivered: ${GONE}. The first 1 of 3 parts were already posted; only the rest is shown.`);
+        });
+
+        test('a rejected history read discards an uncertain row, which stays reported as uncertain', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            fetchHistory.mockRejectedValueOnce(unknownChannel());
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome: 'unknown' } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and ${GONE}. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
+        });
+
+        test('a history read refused for another reason keeps the uncertain row', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            fetchHistory.mockRejectedValueOnce(rejection());
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome: 'unknown' } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual(NOTHING);
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome, progress.lastError])).toEqual([[1, 'unknown', 'Discord delivery verification remains indeterminate']]);
+            expect(notices).toEqual([]);
         });
     });
 });

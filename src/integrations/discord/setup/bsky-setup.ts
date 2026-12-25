@@ -1,9 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
-import type { Client } from 'discord.js';
 import type { ActivityLogger, NotifyFn } from '@/agent';
 import type { ChannelId } from '@/config';
-import { ChannelNotAccessibleError } from '@/errors';
 import {
     BskyCheckpointManager,
     BskyOutboundApprovals,
@@ -17,15 +15,9 @@ import {
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals/bsky-adapter';
 import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
-import type { DiscordCapability } from '@/integrations/discord/capability';
+import { sendApprovalCard, type DiscordCapability } from '@/integrations/discord/capability';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionWriter, type ServiceHealthRegistry } from '@/services';
 import type { OperationalStateStore, PersonAllowlist } from '@/storage';
-import { retryAsync } from '@/utils';
-
-/** Type guard: check if a Discord channel supports sending messages (has send method). */
-function isSendableChannel(channel: unknown): channel is { send: (options: unknown) => Promise<unknown> } {
-    return typeof channel === 'object' && channel !== null && 'send' in channel;
-}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -35,26 +27,15 @@ export interface BskySetupOptions {
     bskyClient:                  BlueskyClient
     /** The open database; the rejection store keeps admin-rejected posts and DMs in it */
     db:                          Database
-    /** Discord client instance */
-    client:                      Client
     /** The admin review channel (top-level `config.adminDiscordChannelId`) for approval embeds */
     adminDiscordChannelId:       ChannelId
     /** Records admin-approved outbound actions for the services executor (and wakes it) */
     approvedActions:             ApprovedOutboundActionWriter
     /** Optional activity logger for recording approval events */
     activityLogger?:             ActivityLogger
-    /**
-     * Optional Discord capability facade.
-     * When provided, approval embeds are sent via the facade (with outbox fallback
-     * when Discord is offline) instead of calling channel.send() directly.
-     * Production (src/index.ts) always passes it, so the direct channel.send() fallback only
-     * runs for callers that omit it (tests and embedders). These are admin approval cards, not
-     * sends Izzy starts through a tool, so the fallback is not routed through the outbox (#138).
-     */
-    discordCapability?:          DiscordCapability
-    /** @internal Dependency injection for testing (e.g. fast sleep) */
-    _deps?:                      { sleep?: (ms: number) => Promise<void> }
-    /** Pre-loaded PersonAllowlist for gating outbound Bluesky posts and DMs */
+    /** Sends the approval embeds, or queues them in the outbox when Discord is offline */
+    discordCapability:           Pick<DiscordCapability, 'sendToChannel'>
+    /** PersonAllowlist for gating outbound Bluesky posts and DMs */
     personAllowlist:             PersonAllowlist
     /** Allowlist interaction handler for the saga-based allowlist flow */
     allowlistInteractionHandler: AllowlistInteractionHandler
@@ -99,20 +80,19 @@ export interface BskySetupResult {
  * Initialize all Bluesky integration components for Discord wiring.
  *
  * Creates:
- * - PersonAllowlist (loaded by the caller, passed in via options)
+ * - PersonAllowlist (passed in via options)
  * - TokenBucketRateLimiter (capacity=24, refill=1/hr)
- * - sendApprovalRequest callback (posts approval embed to admin channel, retries 3x)
- * - sendDMApprovalRequest callback (posts DM approval embed to admin channel, retries 3x)
+ * - sendApprovalRequest callback (posts approval embed to admin channel)
+ * - sendDMApprovalRequest callback (posts DM approval embed to admin channel)
  * - BskyOutboundApprovals + BskyApprovalInteractionAdapter for Discord button interactions
  *
  * @param options - Bsky setup options
  * @returns Bsky components for lifecycle management and MCP server wiring
  */
 export async function setupBsky(options: BskySetupOptions): Promise<BskySetupResult> {
-    const { bskyClient, db, client, adminDiscordChannelId } = options;
-    const retryDeps = options._deps?.sleep ? { deps: { sleep: options._deps.sleep } } : {};
+    const { bskyClient, db, adminDiscordChannelId, discordCapability } = options;
 
-    // Use the pre-loaded PersonAllowlist passed in by the caller
+    // Use the PersonAllowlist passed in by the caller
     const allowlist = options.personAllowlist;
 
     // Create rejection backend for persisting admin-rejected posts/DMs
@@ -121,8 +101,8 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
     // Create rate limiter for outbound Bluesky posts
     const rateLimiter = new TokenBucketRateLimiter();
 
-    // Build sendApprovalRequest callback (posts approval embed to #admin channel)
-    // Retries up to 3 times on transient failures. Propagates error to caller after exhaustion.
+    // Build sendApprovalRequest callback (posts approval embed to #admin channel).
+    // Rejects when the card was neither sent nor queued.
     const sendApprovalRequest = async (
         text:         string,
         targetHandle: string,
@@ -147,25 +127,11 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
             parentText,
         });
 
-        // When capability is available, use it for outbox fallback; otherwise retry channel.send() up to 3 times
-        await (options.discordCapability
-            ? options.discordCapability.sendToChannel(
-                adminDiscordChannelId,
-                { embeds: [embed], components: [actionRow] },
-                { priority: 'high', type: 'bsky_approval' }
-            )
-            : retryAsync(async () => {
-                const channel = await client.channels.fetch(adminDiscordChannelId);
-                if(isSendableChannel(channel)) {
-                    await channel.send({ embeds: [embed], components: [actionRow] });
-                } else {
-                    throw new ChannelNotAccessibleError(adminDiscordChannelId);
-                }
-            }, retryDeps));
+        await sendApprovalCard(discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval');
     };
 
-    // Build sendDMApprovalRequest callback (posts DM approval embed to #admin channel)
-    // Retries up to 3 times on transient failures. Propagates error to caller after exhaustion.
+    // Build sendDMApprovalRequest callback (posts DM approval embed to #admin channel).
+    // Rejects when the card was neither sent nor queued.
     const sendDMApprovalRequest = async (
         text:          string,
         targetHandles: string[],
@@ -178,21 +144,7 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
             convoId,
         });
 
-        // When capability is available, use it for outbox fallback; otherwise retry channel.send() up to 3 times
-        await (options.discordCapability
-            ? options.discordCapability.sendToChannel(
-                adminDiscordChannelId,
-                { embeds: [embed], components: [actionRow] },
-                { priority: 'high', type: 'bsky_approval' }
-            )
-            : retryAsync(async () => {
-                const channel = await client.channels.fetch(adminDiscordChannelId);
-                if(isSendableChannel(channel)) {
-                    await channel.send({ embeds: [embed], components: [actionRow] });
-                } else {
-                    throw new ChannelNotAccessibleError(adminDiscordChannelId);
-                }
-            }, retryDeps));
+        await sendApprovalCard(discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval');
     };
 
     // Create the outbound approval operations and their Discord adapter (handles bsky-send-*
