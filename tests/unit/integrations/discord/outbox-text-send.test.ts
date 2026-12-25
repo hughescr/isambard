@@ -601,7 +601,7 @@ describe('outbox replay of an email approval card', () => {
         ['has live controls for the draft, without a code', () => historyEntry('untagged', '', { components: controls(7) })],
     ])('a card in history that %s is delivered: not sent again, and not discarded though its draft is gone', async (_name, posted) => {
         const item = makeCardItem({ progress: unknownProgress });
-        const channel = makeReplayChannel(ok, async () => new Map([posted(item)]));
+        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('later', 'Something else'), posted(item)]));
 
         await replayWith(channel, makeCards(true))(item);
 

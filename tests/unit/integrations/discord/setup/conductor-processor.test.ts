@@ -270,14 +270,13 @@ describe('createConductorProcessor', () => {
         flushMicrotasks();
 
         expect(processSpy.mock.calls).toEqual(batch.map(context => [context]));
-        const images = attached.flatMap(message => message.images);
         expect(conductor.submitCalls.map(({ envelope }) => envelope)).toEqual([{
             id:   expect.any(String) as string,
             mode: 'query',
             kind: 'discord',
             text: `[DISCORD ${where} · ${formatEnvelopeStamp(new Date(1000), 'America/Los_Angeles')} · @ann · channelId=chan-1 · authorId=user-first · messageIds=[msg-1]]`
               + `\n\nthe time in America/Los_Angeles\n\n[Channels]\ngeneral\nrandom\n\n  padded first \n${additions[0]}\n\n second  ${additions[1]}`,
-            images:       isDM ? images : undefined,
+            images:       attached.flatMap(message => message.images),
             channelId:    createChannelId('chan-1'),
             authorId:     createUserId('user-first'),
             origin:       { role: 'human', platform: 'discord' },
@@ -608,11 +607,15 @@ describe('createConductorProcessor', () => {
         ['interrupted', envelopeId => ({
             status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: PARTIAL_WORK, cancellationSource: 'human_preempt',
         }), { response: null, wasInterrupted: true, partialWork: PARTIAL_WORK }],
+        ['interrupted', envelopeId => ({
+            status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: undefined, cancellationSource: 'human_preempt',
+        }), { response: null, wasInterrupted: true, partialWork: undefined }],
         ['withdrawn', envelopeId => ({
             status: 'withdrawn', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: PARTIAL_WORK, cancellationSource: 'caller_signal',
         }), { response: null, wasInterrupted: true, partialWork: PARTIAL_WORK }],
-    ])('maps a %s TurnResult onto the ProcessResult', async (_status, build, expected) => {
-        const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
+    ])('maps a %s TurnResult onto the ProcessResult, without the earlier work that its prompt told of', async (_status, build, expected) => {
+        const earlier = { partialWork: { ...PARTIAL_WORK, text: 'from an earlier run' } };
+        const resultPromise = processor([makeContext({ messageId: 'msg-1' })], earlier, new AbortController().signal);
         flushMicrotasks();
         const envelope = conductor.settleOldestWith(build);
 

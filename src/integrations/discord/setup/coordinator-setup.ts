@@ -24,29 +24,13 @@ interface SetupCoordinatorParams extends Pick<ConversationSession, 'conductor' |
     activityLogger?:   ActivityLogger
     discordCapability: DiscordCapability
     /**
-     * Advances each channel's HANDLED watermark (`recordHandled`) once a batch's envelope has
+     * Advances the channel's HANDLED watermark (`recordHandled`) once a batch's envelope has
      * finished being handled (sent, `@@NO_RESPONSE@@` skip, or outbox-queued).
      */
     inboxManager?:     InboxManager
     envelopeProvider:  DiscordEnvelopeDeps
     /** `createConductorProcessor`'s own dependency. */
     contextBuilder?:   Pick<ContextBuilder, 'loadUserTimezone' | 'loadUserMemories'>
-}
-
-/**
- * The message with the highest ID per channel: the one to which the HANDLED watermark of the channel
- * advances. A batch normally has one channel.
- */
-function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
-    const newest = new Map<string, Message>();
-    for(const message of batch) {
-        const existing = newest.get(message.channelId);
-        // Stryker disable next-line llm: Map.get returns Message or undefined, and every Message object is truthy, so both guards are equivalent.
-        if(!existing || BigInt(message.id) > BigInt(existing.id)) {
-            newest.set(message.channelId, message);
-        }
-    }
-    return newest;
 }
 
 /**
@@ -89,17 +73,16 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
             logger.error({ err, envelopeId, msg: 'Conductor response delivery failed' });
         }
 
-        // A settled response advances each channel's watermark even when delivery queued or skipped.
-        // The writes need no order here: the coordinator starts a channel's next turn only after this
-        // one is recorded, and CheckpointManager.updateHandled never moves a watermark back.
+        // A settled response advances the channel's watermark even when delivery queued or skipped, up
+        // to the message with the highest ID. A batch has at least one message, and all are of one
+        // channel. CheckpointManager.updateHandled never moves a watermark back.
         if(inboxManager) {
-            await Promise.all([...newestMessagePerChannel(batch)].map(async ([channelId, message]) => {
-                try {
-                    await inboxManager.recordHandled(createChannelId(channelId), message.id, message.createdAt.toISOString());
-                } catch (err) {
-                    logger.warn({ err, channelId, msg: 'Failed to record handled watermark' });
-                }
-            }));
+            const { channelId, id, createdAt } = batch.toSorted((a, b) => Number(BigInt(a.id) - BigInt(b.id))).at(-1)!;
+            try {
+                await inboxManager.recordHandled(createChannelId(channelId), id, createdAt.toISOString());
+            } catch (err) {
+                logger.warn({ err, channelId, msg: 'Failed to record handled watermark' });
+            }
         }
     }
 

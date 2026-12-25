@@ -23,13 +23,7 @@ const DELIVERY_CODE = appendDeliveryCode('', 'iz0');
 
 class TestOutboundApprovalHandler extends DiscordOutboundApprovalInteractionHandler<string> {
     readonly dispatchApprovedButtonImpl = mock(async (_prefix: string, _interaction: ButtonInteraction, _id: string): Promise<void> => { /* no-op by default */ });
-    readonly performRejectionImpl       = mock(async (
-        _prefix: string,
-        _embed: { description?: string | null, fields?: { name: string, value: string }[] } | undefined,
-        _reason: string,
-        _interaction: ModalSubmitInteraction,
-        _id: string
-    ): Promise<void> => { /* no-op by default */ });
+    readonly performRejectionImpl       = mock(async (_reason: string, _interaction: ModalSubmitInteraction, _id: string): Promise<void> => { /* no-op by default */ });
 
     protected isKnownButtonPrefix(prefix: string): boolean {
         return prefix === 'known-btn';
@@ -51,14 +45,8 @@ class TestOutboundApprovalHandler extends DiscordOutboundApprovalInteractionHand
         await this.dispatchApprovedButtonImpl(prefix, interaction, id);
     }
 
-    protected async performRejection(
-        prefix: string,
-        embed: { description?: string | null, fields?: { name: string, value: string }[] } | undefined,
-        reason: string,
-        interaction: ModalSubmitInteraction,
-        id: string
-    ): Promise<void> {
-        await this.performRejectionImpl(prefix, embed, reason, interaction, id);
+    protected async performRejection(reason: string, interaction: ModalSubmitInteraction, id: string): Promise<void> {
+        await this.performRejectionImpl(reason, interaction, id);
     }
 
     protected rejectModalCustomId(buttonPrefix: string, rawId: string): string {
@@ -268,9 +256,8 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
 
             expect(deferUpdate).toHaveBeenCalledTimes(1);
             expect(handler.performRejectionImpl).toHaveBeenCalledTimes(1);
-            const call = handler.performRejectionImpl.mock.calls[0] as unknown as [string, unknown, string, ModalSubmitInteraction, string];
             // rawId is parts[1] — the segment after the first colon.
-            expect(call[4]).toBe('id1');
+            expect(handler.performRejectionImpl.mock.calls[0][2]).toBe('id1');
         });
 
         test('short-circuits when customId has fewer than two parts', async () => {

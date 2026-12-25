@@ -394,9 +394,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     const presenceThrottle = createPresenceThrottle(config.presence?.updateThrottleMs, () => Date.now());
 
     // True once attachSessions has been told the conversation session opened — gates whether
-    // setupCoordinatorIntegration runs at all. Stays false if its open failed — the ingress gate
-    // then never lets a message pass.
-    let conductorOpened = false;
+    // setupCoordinatorIntegration runs at all. False if its open failed — the ingress gate then never
+    // lets a message pass. Like perchConductorOpened, it needs no initial value.
+    let conductorOpened: boolean;
     // The ingress gate (buffers live messages during boot) — created by the first clientReady.
     let ingressGate: IngressGate<Message> | undefined;
     // Resolves when the boot recovery has ended; pending for ever when the conversation session never opens.

@@ -365,6 +365,6 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             return !looks || !await recordPostedPing(action);
         }
         // The one admin ping goes out only after the card shows the controls it points to.
-        return ping !== undefined || await pingAdmin(action, report.escalation.alert, card.url);
+        return ping !== undefined || pingAdmin(action, report.escalation.alert, card.url);
     };
 }

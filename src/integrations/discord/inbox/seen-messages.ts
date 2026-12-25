@@ -5,12 +5,12 @@
  */
 export class SeenMessages {
     /** When each id was added, in epoch milliseconds, and on which connection; the oldest first. */
-    private readonly added = new Map<string, { at: number, connection: number }>();
+    private readonly added = new Map<string, { at: number, connection: object }>();
 
     constructor(private readonly maxAgeMs: number) {}
 
-    /** Adds an id with the number of the connection to Discord, and drops those that no search can find any more. */
-    add(messageId: string, connection: number): void {
+    /** Adds an id with the object that stands for the connection to Discord, and drops those that no search can find any more. */
+    add(messageId: string, connection: object): void {
         const now = Date.now();
         this.added.set(messageId, { at: now, connection });
         for(const [id, { at }] of this.added) {
@@ -26,7 +26,7 @@ export class SeenMessages {
     }
 
     /** The connection that an id was added with; undefined for an unknown id. */
-    connectionOf(messageId: string): number | undefined {
+    connectionOf(messageId: string): object | undefined {
         return this.added.get(messageId)?.connection;
     }
 }

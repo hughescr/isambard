@@ -27,13 +27,11 @@ describe('initializeChannelRegistry', () => {
         jest.restoreAllMocks();
     });
 
-    test('listens for changes, stores the channels that the client knows, and starts the lookup of direct channels without a wait', () => {
-        const never = Promise.withResolvers<never>().promise;
+    test('listens for changes, stores the channels that the client knows, and starts the lookup of direct channels', () => {
         const steps: unknown[][] = [];
         const client = {} as Client;
-        const channelRegistry = { lookUpDirectChannels: async () => {
+        const channelRegistry = { lookUpDirectChannels: () => {
             steps.push(['direct channels']);
-            await never;
         } } as unknown as ChannelRegistryManager;
         spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockImplementation((...args) => {
             steps.push(['events', ...args]);

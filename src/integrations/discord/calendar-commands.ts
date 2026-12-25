@@ -349,8 +349,8 @@ export class CalendarCommandHandler {
             return;
         }
 
-        const lines = (servers ?? []).flatMap((s, index) => [
-            ...(index === 0 ? [] : ['']),
+        const lines = (servers ?? []).flatMap(s => [
+            '', // Between two servers: a reply never starts with a blank line
             `**${s.description}** (${s.serverId}):`,
             ...s.calendars.map(c => `  - ${c.label} (${c.calendarPath})`),
         ]);

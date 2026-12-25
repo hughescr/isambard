@@ -88,27 +88,8 @@ function splitByWords(text: string, maxLength: number): string[] {
     return splitUnits(text.split(/\s+/), maxLength, ' ', splitWordByCharacters);
 }
 
-function extractSentences(text: string): string[] {
-    const sentenceBoundary = /[.!?](?=\s)/g;
-    const sentences: string[] = [];
-    let sentenceStart = 0;
-
-    while(sentenceBoundary.exec(text) !== null) {
-        const boundaryEnd = sentenceBoundary.lastIndex;
-        // Stryker disable next-line llm: 0 <= sentenceStart <= boundaryEnd (lastIndex strictly increases per match), so substring and slice are identical here
-        sentences.push(text.slice(sentenceStart, boundaryEnd).trim());
-        sentenceStart = boundaryEnd;
-    }
-
-    const remaining = text.slice(sentenceStart).trim();
-    sentences.push(remaining);
-
-    return sentences;
-}
-
 function splitBySentences(text: string, maxLength: number): string[] {
-    const sentences = extractSentences(text);
-    return splitUnits(sentences, maxLength, ' ', splitByWords);
+    return splitUnits(text.split(/(?<=[.!?])\s+/), maxLength, ' ', splitByWords);
 }
 
 /**

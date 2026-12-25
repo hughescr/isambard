@@ -50,7 +50,8 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
     }
 
     protected isRejectButtonPrefix(prefix: string): boolean {
-        return prefix.endsWith('-reject');
+        // Only a reject button has a form for the reason, see rejectModalCustomId.
+        return this.isKnownModalPrefix(`${prefix}-reason`);
     }
 
     protected isKnownModalPrefix(prefix: string): boolean {
@@ -68,7 +69,7 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
     }
 
     protected rejectModalTitle(buttonPrefix: string): string {
-        return buttonPrefix.endsWith('-dm-reject') ? 'Reject Bluesky DM' : 'Reject Bluesky Reply';
+        return buttonPrefix.includes('-dm-') ? 'Reject Bluesky DM' : 'Reject Bluesky Reply';
     }
 
     /**
@@ -101,7 +102,7 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
         return { err, uuid, msg: 'Failed to persist Bluesky rejection to the database — Discord message left active for retry' };
     }
 
-    protected async performRejection(_prefix: string, _embed: unknown, reason: string, interaction: ModalSubmitInteraction, uuid: string): Promise<void> {
+    protected async performRejection(reason: string, interaction: ModalSubmitInteraction, uuid: string): Promise<void> {
         // Gate: persist (then notify) — must succeed before updating Discord to "Rejected"
         const rejection = await this.approvals.reject(uuid, reason);
         if(rejection === undefined) {

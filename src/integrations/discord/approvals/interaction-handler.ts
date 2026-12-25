@@ -52,15 +52,8 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
     /**
      * Execute the rejection logic: persist to backend, update Discord embed.
      * Called inside the modal-submit try block after deferUpdate.
-     * `embed` may be undefined when the message has no embed; subclasses decide whether to proceed.
      */
-    protected abstract performRejection(
-        prefix:      string,
-        embed:       { description?: string | null, fields?: { name: string, value: string }[] } | undefined,
-        reason:      string,
-        interaction: ModalSubmitInteraction,
-        id:          TId,
-    ): Promise<void>;
+    protected abstract performRejection(reason: string, interaction: ModalSubmitInteraction, id: TId): Promise<void>;
 
     /**
      * Return the modal customId to use for the reject modal.
@@ -140,9 +133,8 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
         try {
             // Use || so an empty reason field stores 'No reason given' instead of empty string
             const reason = interaction.fields.getTextInputValue('reject-reason') || 'No reason given';
-            const embed  = interaction.message?.embeds[0];
 
-            await this.performRejection(prefix, embed, reason, interaction, id);
+            await this.performRejection(reason, interaction, id);
         } catch (err) {
             // The card stays as it is: with its buttons for another try, or as something else left it since the form opened.
             logger.error(this.buildRejectionFailedLog(err, id));

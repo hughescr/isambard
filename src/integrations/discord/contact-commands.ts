@@ -409,8 +409,8 @@ export class ContactCommandHandler {
     /** Add (`link`) or remove (`unlink`) one identifier. The reply is sent once the change has worked or failed, so a lost reply never reads as a failed change. */
     private async handleIdentifier(interaction: ChatInputCommandInteraction, change: 'link' | 'unlink'): Promise<void> {
         const personRaw   = interaction.options.getString('person', true);
-        const platformRaw = interaction.options.getString('platform', true);
-        const idValue     = interaction.options.getString('id', true);
+        const platformRaw = interaction.options.getString('platform');
+        const idValue     = interaction.options.getString('id');
 
         let content: string;
         try {

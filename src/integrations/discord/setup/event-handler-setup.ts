@@ -22,7 +22,7 @@ import { safeAsyncHandler } from '@/utils';
 export function initializeChannelRegistry(client: Client, channelRegistry: ChannelRegistryManager): void {
     setupChannelEventHandlers(client, channelRegistry);
     discoverAllChannels(client, channelRegistry);
-    void channelRegistry.lookUpDirectChannels();
+    channelRegistry.lookUpDirectChannels();
 }
 
 /**

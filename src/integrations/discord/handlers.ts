@@ -464,9 +464,10 @@ async function settlePerchTurn(message: Message, result: TurnResult | undefined,
     let isSettled = !response;
     if(response) {
         try {
-            // A closing conductor returns without calling this.
-            await perch.conductor.deliver(envelopeId, async () => {
-                const outcome = await sendEnvelopeResponse({
+            // A closing conductor returns without calling this. A send that fails rejects the delivery.
+            await perch.conductor.deliver(envelopeId, () => {
+                isSettled = true;
+                return sendEnvelopeResponse({
                     envelopeId,
                     kind:              'discord',
                     channelId,
@@ -474,8 +475,6 @@ async function settlePerchTurn(message: Message, result: TurnResult | undefined,
                     responseRouter:    perch.responseRouter,
                     discordCapability: perch.discordCapability,
                 });
-                isSettled = true;
-                return outcome;
             });
         } catch (err) {
             isSettled = !(err instanceof ResponseUnavailableError);

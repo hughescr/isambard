@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:
 import { EventEmitter } from 'node:events';
 import { ChannelType, Collection, type Channel, type Client } from 'discord.js';
 import { writeChannel } from '../../../../helpers/channel-rows';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import { ChannelNotFoundByNameError, ItemNotFoundError } from '@/errors';
@@ -381,19 +382,37 @@ describe('ChannelRegistryManager', () => {
                 return channel;
             });
 
-            await manager.lookUpDirectChannels();
+            manager.lookUpDirectChannels();
+            flushMicrotasks();
 
             expect(fetch.mock.calls).toEqual([[bob], [carol]]);
             expect(manager.getAllChannels().map(({ channelName }) => channelName)).toEqual(['@alice', '@carol']);
             expect(mockLogger.warn.mock.calls).toEqual([[{ err, channelId: bob, msg: 'Cannot look up a direct-message channel: it has no name until the next message in it' }]]);
         });
 
-        test('logs when the channels cannot be read', async () => {
+        test('looks up at most five channels at a time, and all in the end', () => {
+            const direct = ['21', '22', '23', '24', '25', '26'].map(id => createChannelId(id));
+            for(const id of direct) {
+                store(id, { guildId: DM_SCOPE });
+            }
+            const lookup = Promise.withResolvers<null>();
+            fetch.mockReturnValue(lookup.promise);
+
+            manager.lookUpDirectChannels();
+            flushMicrotasks();
+            expect(fetch.mock.calls.flat()).toEqual(direct.slice(0, 5));
+
+            lookup.resolve(null);
+            flushMicrotasks();
+            expect(fetch.mock.calls.flat()).toEqual(direct);
+        });
+
+        test('logs when the channels cannot be read', () => {
             const err = new Error('disk gone');
             spyOn(backend, 'channelIdsInScope').mockImplementation(() => {
                 throw err;
             });
-            await manager.lookUpDirectChannels();
+            manager.lookUpDirectChannels();
             expect(mockLogger.error.mock.calls).toEqual([[{ err, msg: 'Cannot read the stored direct-message channels: those that Discord has not told us about have no name' }]]);
         });
 
@@ -403,8 +422,9 @@ describe('ChannelRegistryManager', () => {
             cache.set(garden, discordChannel('garden'));
             const lookup = Promise.withResolvers<null>();
             fetch.mockReturnValue(lookup.promise);
-            void manager.lookUpDirectChannels();
+            manager.lookUpDirectChannels();
             const listed = manager.getChannelsByScope(DM_SCOPE);
+            flushMicrotasks();
             cache.set(alice, directChannel('alice'));
             // The setting of the end counts, not that of the call.
             backend.setMuted(alice, false);
