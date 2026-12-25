@@ -283,6 +283,10 @@ describe('SQLite on a real file', () => {
     test('an existing-only open configures, checks and migrates a private file, then permits writes', () => {
         const file = path.join(dir, 'existing.sqlite');
         writeFileSync(file, '', { mode: 0o600 });
+        const raw = track(new Database(file));
+        raw.run(SCHEMA_V1_SQL);
+        raw.run('PRAGMA user_version = 1');
+        raw.close();
         const db = track(openExistingDatabase(file));
         expect(readUserVersion(db)).toBe(4);
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
@@ -290,6 +294,29 @@ describe('SQLite on a real file', () => {
         expect(() => db.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');
         db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
         expect(db.query('SELECT session_id FROM session_resume').values()).toEqual([['s']]);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test.each([
+        ['an empty file', 'PRAGMA user_version'],
+        ['a file of another program', 'CREATE TABLE notes (id INTEGER)'],
+    ])('an existing-only open refuses %s at version 0, and makes no schema in it', (_what, sql) => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, '', { mode: 0o600 });
+        const raw = track(new Database(file));
+        raw.run(sql);
+        const before = raw.query('SELECT name FROM sqlite_schema').all();
+        expect(() => track(openExistingDatabase(file))).toThrow(new DatabaseOpenRefusedError(
+            file, 'empty-database', "user_version: 0, and no memories table: the file is empty or is not Izzy's database"
+        ));
+        expect(readUserVersion(raw)).toBe(0);
+        expect(raw.query('SELECT name FROM sqlite_schema').all()).toEqual(before);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open does not call a version 0 file with a memories table empty', () => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, '', { mode: 0o600 });
+        track(new Database(file)).run(SCHEMA_V1_SQL);
+        expect(() => track(openExistingDatabase(file))).toThrow('table memories already exists');
     }, REAL_FILE_TIMEOUT_MS);
 
     test('an existing-only open applies the same privacy checks before SQLite can write', () => {

@@ -19,15 +19,15 @@ Everything that Izzy stores is in one SQLite file. This guide says what to do wi
 
 - **Do the steps in order, in one terminal.** Each step says what success looks like. If you see something else, stop and read it.
 - **Work in the checkout that Izzy starts from**, normally `running/`. Its tools fit the database. A tool that writes, taken from a newer checkout, upgrades the file, and then the deployed Izzy refuses it.
-- **Read this guide in the repository root**: the copy in `running/` changes with the build.
+- **Read this guide in the repository root**: the copy in `running/` changes with the build. The root must be on `develop`: there, `git branch --show-current` prints `develop`. If not, run `git switch develop`. If git refuses that, read the guide with `git show develop:docs/storage-operations.md`.
 - **Start Izzy**: run `bun run start` in the same checkout. In a held zellij pane, press Space. Nothing else starts them again.
 
 ### Set the variables
 
-Every procedure needs `DB` and `S`. Set them again in each new terminal.
+Every procedure needs `DB` and `S`. Set them again in each new terminal, and also the others that the procedure has set (such as `Q`, `R`, `B`, `OLD`), to the paths that you wrote down.
 
 1. Go to the checkout, from the repository root: `cd running`.
-2. Look for another file name: `grep ISAMBARD_DB_PATH isambard.local.env; echo "${ISAMBARD_DB_PATH-not set}"`. Normally it prints only `not set`. A value in the file, or in the shell that starts Izzy, is the path of the database.
+2. Look for another file name: `grep ISAMBARD_DB_PATH isambard.local.env; echo "${ISAMBARD_DB_PATH-not set}"`. Normally it prints only `not set`. A value in the file, or in the shell that starts Izzy, is the path of the database. If both have one, the one in the file counts. Ignore a line that begins with `#`. An empty value counts as not set.
 3. Set the variables. If step 2 showed a path, put that path into `DB` instead.
 
    ```sh
@@ -69,9 +69,10 @@ The log shows `Fatal: application failed to start`, and in it `Refusing to open 
 | Reason | What to do |
 |---|---|
 | `missing-file` | There is no file at `<path>`. If that is not the path you expect, correct `ISAMBARD_DB_PATH`; do not create a file. If an existing Izzy lost the file, follow [Restore the whole file](#restore-the-whole-file). Only for a new or reset instance, follow [A new instance](#new-instance). |
+| `empty-database` | The file at `<path>` is empty, or another program made it. If that is not the path you expect, correct `ISAMBARD_DB_PATH`. If an existing Izzy lost their data, follow [Restore the whole file](#restore-the-whole-file). Only for a new instance, follow [Reset to base state](#reset-to-base-state), which sets this file aside. |
 | `unsafe-permissions` | The message names what is too open, and the command that repairs it. Directory: `chmod 700 "$(dirname "$DB")"`. File: `chmod 600 "$DB"`. Side file: `chmod 600 "$DB-wal"` or `chmod 600 "$DB-shm"`. Then start Izzy. |
-| `wal-unavailable` | Another program held the file for more than 5 seconds, or the disk is read-only or not local (`cause` in the log has SQLite's code). Close every other program that has the file open, and start again. Otherwise stop, and move the file **with its side files** to a local disk. |
-| `quick-check-failed` | `PRAGMA quick_check failed` means that the check could not run: close every other program that has the file open, and start again. `PRAGMA quick_check reported damage` means damage: see the report with `"$S" -readonly "$DB" "PRAGMA quick_check;"`, and follow [Restore the whole file](#restore-the-whole-file). |
+| `wal-unavailable` | Look at `code` under `cause` in the log. `SQLITE_CORRUPT` or `SQLITE_NOTADB`: the file is damaged. Follow [Restore the whole file](#restore-the-whole-file). Any other code, or none: another program held the file for more than 5 seconds, or the disk is read-only or not local. Close every other program that has the file open, and start again. Otherwise stop, and move the file **with its side files** to a local disk. |
+| `quick-check-failed` | `PRAGMA quick_check failed` means that the check could not run: with `SQLITE_CORRUPT` under `cause`, the file is damaged; otherwise close every other program that has the file open, and start again. `PRAGMA quick_check reported damage` means damage: see the report with `"$S" -readonly "$DB" "PRAGMA quick_check;"` (it can itself end with `database disk image is malformed`). For damage, follow [Restore the whole file](#restore-the-whole-file). |
 | `foreign-key-check-failed` | A row points at a row that does not exist. See the list with `"$S" -readonly "$DB" "PRAGMA foreign_key_check;"`, and follow [Restore the whole file](#restore-the-whole-file). |
 | `schema-too-new` | A newer build has upgraded the file, and this build is older. Install the newer build again ([A file from a newer build](#a-file-from-a-newer-build)), or follow [Go back to an older build](#go-back-to-an-older-build). Never change `user_version` by hand. |
 
@@ -132,7 +133,7 @@ These steps put the old file back as it is. **To undo a [restore](#restore-the-w
    - `[ ! -e "$OLD/isambard.sqlite-wal" ] || mv "$OLD/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
    - `[ ! -e "$OLD/isambard.sqlite-journal" ] || mv "$OLD/isambard.sqlite-journal" "$DB-journal"; echo "exit code: $?"`
 5. Check: `ls -la "$OLD" "$(dirname "$DB")"`. Success: `$OLD` is empty or holds only `isambard.sqlite-shm`. Every other file of step 1 is beside `$DB` and named after it.
-6. Check the content: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: the row counts that you expect, and at the end `CLEAN` and `exit code: 0`. `NOT CLEAN:` is acceptable only when its sole problem is a **lower** `user_version`. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build).
+6. Check the content: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: the row counts that you expect, and at the end `CLEAN` and `exit code: 0`. `NOT CLEAN:` is acceptable only when its sole problem is a **lower** `user_version` that is not 0. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build).
 7. Start Izzy. The log line `Memory system initialized with SQLite: <path>` must name `$DB`.
 
 ## Checking a database
@@ -146,13 +147,14 @@ The check only reads, and is safe while Izzy runs. It needs free memory of up to
 |---|---|---|
 | 0 | last line before the exit code: `CLEAN` | The file is sound, and its schema version is the one of this build. |
 | 1 | `NOT CLEAN:`, then one line for each problem | See the next table. |
-| 1 | `Storage check failed: <error>` | The file could not be opened or read. Check the path. |
+| 1 | `Storage check failed: <error>` | `unable to open database file`: check the path. `database disk image is malformed` or `file is not a database`: damage. Follow [Restore the whole file](#restore-the-whole-file). |
 | 2 | `UsageError: …` | Nothing was opened. Name one plain file path. |
 
 | Problem or line | What to do |
 |---|---|
 | `integrity_check: …` or `foreign_key_check: … references a missing … row` | Damage. Izzy may refuse the next start. Follow [Restore the whole file](#restore-the-whole-file). |
-| `user_version: N, but this code expects M`, N lower | The file is from an older build. If this is the only problem, the file is sound, and this build upgrades it when Izzy starts. |
+| `user_version: 0, …` | The file is empty, or another program made it. Do not start Izzy with it: an older build would begin with an empty memory. Check the path. If it is right, follow [Restore the whole file](#restore-the-whole-file). |
+| `user_version: N, but this code expects M`, N lower but not 0 | The file is from an older build. If this is the only problem, the file is sound, and this build upgrades it when Izzy starts. |
 | `user_version: N, but this code expects M`, N higher | See [A file from a newer build](#a-file-from-a-newer-build). |
 | `keyword index …` or `revision keyword index …` is incomplete | The next start rebuilds it. |
 | `keyword index integrity-check: …` or `revision keyword index integrity-check: …` | The index is wrong, the memories are not. [Rebuild it](#rebuild-the-index-by-hand). |
@@ -259,20 +261,20 @@ The next `bun run deploy:running` installs the newer build again. Repair or reve
 
 [Restore the whole file](#restore-the-whole-file) and [Restore one memory](#restore-one-memory) use these steps. Set the variables first.
 
-1. Make a private directory: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`.
+1. Make a private directory: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`. **Write the path down.**
 2. Open the folder in Finder, which hides `~/Library`: `open "$(dirname "$DB")"`. In Time Machine, choose the backup, and select the database file under its real name (`basename "$DB"`, or its name at that time). **Look for a file of that name with `-wal` at the end, and select it too.** Both must come from the same backup. Without the `-wal` file the newest writes are missing, and no check reports that. Do not select `-shm`. If there is a `-journal` file, choose another backup. Then choose "Restore to…" and `$R`.
 3. Give both files the standard name. Each command must print `exit code: 0`.
    - `N=$(basename "$DB"); echo "$N"` (if the file had another name in the backup, set `N` to that name)
    - `[ "$N" = isambard.sqlite ] || mv "$R/$N" "$R/isambard.sqlite"; echo "exit code: $?"`
    - `[ "$N" = isambard.sqlite ] || [ ! -e "$R/$N-wal" ] || mv "$R/$N-wal" "$R/isambard.sqlite-wal"; echo "exit code: $?"`
 4. Check: `ls -la "$R"`. Success: `isambard.sqlite`, also `isambard.sqlite-wal` if the backup had one, and nothing else.
-5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`, or `NOT CLEAN:` when the **only** problem is a `user_version` lower than this build expects. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build). For any other problem, start again with another backup and a new `$R`.
+5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`, or `NOT CLEAN:` when the **only** problem is a `user_version` lower than this build expects, but not 0. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build). For any other problem, start again with another backup and a new `$R`.
 
 ### Restore the whole file
 
 **What you lose:** everything that Izzy wrote after the backup. The current file is set aside, not deleted. Messages, emails and posts that went out after the backup stay out, but the restored file can still list them as unsent. Steps 4 to 7 prevent a second sending, so do not leave them out. Izzy can get a notice twice, or miss one.
 
-1. If the copy is a directory of files that you set aside earlier, name it first, for example `OLD="$HOME/isambard-set-aside.a1B2c3"`. Then follow [Set the current files aside](#set-the-current-files-aside).
+1. If the copy is a directory of files that you set aside earlier, name it first, for example `OLD="$HOME/isambard-set-aside.a1B2c3"`. Then follow [Set the current files aside](#set-the-current-files-aside). If `ls` says that the database directory does not exist, make it: `mkdir -p -m 700 "$(dirname "$DB")"; echo "exit code: $?"`. Success: `exit code: 0`.
 2. Get the copy.
    - From Time Machine: follow [Get a copy from Time Machine](#get-a-copy-from-time-machine).
    - From before an upgrade: set `B` to the directory that you wrote down. Then `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`, then `cp "$B/isambard.sqlite" "$R/isambard.sqlite"; echo "exit code: $?"` (success: `exit code: 0`), then step 5 of [Get a copy from Time Machine](#get-a-copy-from-time-machine).
@@ -285,7 +287,7 @@ The next `bun run deploy:running` installs the newer build again. Repair or reve
    ```
 
    - It lists nothing, and `exit code: 0`: go to step 7.
-   - It lists rows: check the file that you set aside, with the tools **of the build that wrote it**: `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"; echo "exit code: $?"`. When you go back to an older build, the newer one is in the repository root: use `../tools/storage-check.ts`. If it says `CLEAN`, or its only problem is a `user_version` lower than expected, go to step 5.
+   - It lists rows, and `exit code: 0`: check the file that you set aside, with the tools **of the build that wrote it**: `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"; echo "exit code: $?"`. When you go back to an older build, the newer one is in the repository root: use `../tools/storage-check.ts`. If it says `CLEAN`, or its only problem is a `user_version` lower than expected, go to step 5.
    - The check says anything else, or the command fails, or `$Q` has no `isambard.sqlite`: go to step 6, and decide **every** row that it lists. Never change `user_version` to make a check pass.
 5. Only if step 4 sent you here: take what the file that you set aside knows about these rows into the copy.
 

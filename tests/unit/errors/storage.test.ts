@@ -5,6 +5,7 @@ import { DatabaseOpenRefusedError, TransactionRollbackFailedError, IdentityUnrea
 describe('DatabaseOpenRefusedError', () => {
     test.each([
         ['unsafe-permissions', 'Correct the permissions as described in docs/storage-operations.md.'],
+        ['empty-database', 'See "When Izzy refuses to start" in docs/storage-operations.md.'],
         ['wal-unavailable', 'See "When Izzy refuses to start" in docs/storage-operations.md.'],
         ['schema-too-new', 'Use a build that supports this schema version; see docs/storage-operations.md.'],
         ['foreign-key-check-failed', 'Follow the restore procedure in docs/storage-operations.md.'],

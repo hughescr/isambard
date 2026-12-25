@@ -24,6 +24,7 @@ import path from 'node:path';
 import { checkVectors, formatVectorCheck, type VectorCheckOptions, type VectorCheckResult } from './vectors';
 import {
     checkFtsIntegrity,
+    EMPTY_DATABASE_DETAIL,
     inspectMemoryFts,
     inspectMemoryRevisionsFts,
     inspectRevisionCapture,
@@ -185,6 +186,9 @@ export function problems(result: StorageCheckResult): string[] {
     const tableProblem = 'revision history table memory_revisions is missing: the history of identity, state and users memories is gone, and changing or deleting those memories will fail';
     // A file from before the revision history has none of it, and that is not a problem of its own: the schema version is.
     const revisions = hasRevisionHistory(result);
+    const versionProblem = result.userVersion === 0 && !result.tables.some(({ table }) => table === 'memories')
+        ? EMPTY_DATABASE_DETAIL
+        : `user_version: ${result.userVersion}, but this code expects ${SCHEMA_VERSION}`;
     return [
         ...integrityCheck === 'ok' ? [] : [`integrity_check: ${integrityCheck}`],
         ...keywordIndexProblems(KEYWORD_INDEX_TITLE, result.keywordIndex),
@@ -193,7 +197,7 @@ export function problems(result: StorageCheckResult): string[] {
         ...revisions && missingTriggers.length > 0 ? [captureProblem] : [],
         ...result.foreignKeyViolations
             .map(({ table, rowid, parent }) => `foreign_key_check: ${table} row ${rowid} references a missing ${parent} row`),
-        ...result.userVersion === SCHEMA_VERSION ? [] : [`user_version: ${result.userVersion}, but this code expects ${SCHEMA_VERSION}`],
+        ...result.userVersion === SCHEMA_VERSION ? [] : [versionProblem],
     ];
 }
 
