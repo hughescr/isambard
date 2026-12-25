@@ -148,7 +148,7 @@ describe('setupEmail', () => {
                 refreshPerson:   mock(async () => {}),
             } as unknown as PersonAllowlist,
             allowlistInteractionHandler: {
-                startFromApproval: mock(async () => ({ allowlistSuffix: '' })),
+                startFromApproval: mock(async () => undefined),
                 handleButton:      mock(async () => {}),
                 handleModalSubmit: mock(async () => {}),
             } as unknown as AllowlistInteractionHandler,
@@ -443,7 +443,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
                 refreshPerson:   mock(async () => {}),
             } as unknown as PersonAllowlist,
             allowlistInteractionHandler: {
-                startFromApproval: mock(async () => ({ allowlistSuffix: '' })),
+                startFromApproval: mock(async () => undefined),
                 handleButton:      mock(async () => {}),
                 handleModalSubmit: mock(async () => {}),
             } as unknown as AllowlistInteractionHandler,

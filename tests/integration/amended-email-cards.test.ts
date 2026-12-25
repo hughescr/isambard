@@ -161,7 +161,7 @@ function startApp() {
             },
         }),
     });
-    const adapter = new EmailApprovalInteractionAdapter({ approvals, allowlist: { startFromApproval: async () => ({ allowlistSuffix: '' }) }, cardEdits: gate });
+    const adapter = new EmailApprovalInteractionAdapter({ approvals, allowlist: { startFromApproval: async () => undefined }, cardEdits: gate });
     const tools = createEmailMCPServer({ wildDuckClient, approvalCards: presenter, draftLocks: gate });
     /** What a click or a form on `card` gives the handler: the card as it was when the admin opened it. */
     const interactionOn = (card: Card, customId: string) => ({

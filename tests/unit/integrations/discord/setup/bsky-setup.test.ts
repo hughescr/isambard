@@ -37,7 +37,7 @@ describe('setupBsky', () => {
                 refreshPerson:   mock(async () => {}),
             } as unknown as PersonAllowlist,
             allowlistInteractionHandler: {
-                startFromApproval: mock(async () => ({ allowlistSuffix: '' })),
+                startFromApproval: mock(async () => undefined),
                 handleButton:      mock(async () => {}),
                 handleModalSubmit: mock(async () => {}),
             } as unknown as AllowlistInteractionHandler,
@@ -196,7 +196,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
                 refreshPerson:   mock(async () => {}),
             } as unknown as PersonAllowlist,
             allowlistInteractionHandler: {
-                startFromApproval: mock(async () => ({ allowlistSuffix: '' })),
+                startFromApproval: mock(async () => undefined),
                 handleButton:      mock(async () => {}),
                 handleModalSubmit: mock(async () => {}),
             } as unknown as AllowlistInteractionHandler,

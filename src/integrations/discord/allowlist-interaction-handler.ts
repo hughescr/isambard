@@ -161,7 +161,7 @@ export class AllowlistInteractionHandler {
         platform: 'email' | 'bsky',
         identifierValue: string,
         displayNameHint?: string
-    ): Promise<{ allowlistSuffix: string }> {
+    ): Promise<void> {
         try {
             const result = await this.deps.executor.start(platform, identifierValue, displayNameHint);
 
@@ -169,7 +169,6 @@ export class AllowlistInteractionHandler {
             if(result.action === 'completed') {
                 // Contact already exists: all of it is allowed now, not only this address.
                 await replyPrivately(interaction, await this.buildCompletedEmbed(result));
-                return { allowlistSuffix: ` + ${result.displayName} allowlisted` };
             }
 
             if(result.action === 'need_name') {
@@ -190,7 +189,6 @@ export class AllowlistInteractionHandler {
                 .setDescription(`Your approval counts, but the allowlist step failed for ${addressText({ platform, value: identifierValue })}. To add a contact yourself, use \`/allowlist add\`.`)
                 .setColor(RED));
         }
-        return { allowlistSuffix: '' };
     }
 
     /**

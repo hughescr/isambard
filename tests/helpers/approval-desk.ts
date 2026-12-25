@@ -202,13 +202,12 @@ export function openDesk(db: Database) {
     };
 
     const allowlist = {
-        startFromApproval: async (interaction: unknown, platform: string, person: string): Promise<{ allowlistSuffix: string }> => {
+        startFromApproval: async (interaction: unknown, platform: string, person: string): Promise<void> => {
             if(!interactions.has(interaction)) {
                 throw new Error('The allowlist flow must answer the interaction that asked for it');
             }
             await settle();
             note(`allowlist ${platform} ${person}`);
-            return { allowlistSuffix: '' };
         },
     };
 

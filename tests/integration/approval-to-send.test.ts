@@ -111,7 +111,7 @@ test.each([
     const backend = new ApprovedOutboundActionBackend(db);
     const cardEdits = new ApprovalCardEditGate();
     const mailbox = makeMailbox();
-    const allowlist = { startFromApproval: mock(async () => ({ allowlistSuffix: '' })) };
+    const allowlist = { startFromApproval: mock(async () => undefined) };
     const adapter = buildCard === emailCard
         ? new EmailApprovalInteractionAdapter({ approvals: new EmailOutboundApprovals({ wildDuckClient: mailbox, actionWriter: backend, actionReader: backend, draftLocks: cardEdits, notify: () => true }), allowlist, cardEdits })
         : new BskyApprovalInteractionAdapter({ approvals: new BskyOutboundApprovals({ requests: new BskyApprovalRequestBackend(db), actionWriter: backend, rejectionBackend: new BskyRejectionBackend(db) }), allowlist, cardEdits });

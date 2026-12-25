@@ -71,7 +71,7 @@ function makeWildDuck(email?: EmailMetadata): {
 
 function makeAllowlistInteractionHandler(): AllowlistInteractionHandler {
     return {
-        startFromApproval: mock(async () => ({ allowlistSuffix: '' })),
+        startFromApproval: mock(async () => undefined),
         handleButton:      mock(async () => {}),
         handleModalSubmit: mock(async () => {}),
     } as unknown as AllowlistInteractionHandler;
@@ -602,7 +602,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
         test('finishes the approval saga before sending the allowlist success edit', async () => {
             const approvalStarted = Promise.withResolvers<void>();
-            const approvalGate    = Promise.withResolvers<{ allowlistSuffix: string }>();
+            const approvalGate    = Promise.withResolvers<void>();
             const wildDuck        = makeWildDuck();
             const allowlistHandler = makeAllowlistInteractionHandler();
             allowlistHandler.startFromApproval = mock(() => {
@@ -617,7 +617,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 await approvalStarted.promise;
                 expect(editReply).not.toHaveBeenCalled();
             } finally {
-                approvalGate.resolve({ allowlistSuffix: '' });
+                approvalGate.resolve();
                 await operation;
             }
         });

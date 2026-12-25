@@ -520,15 +520,14 @@ describe('AllowlistInteractionHandler', () => {
     // -----------------------------------------------------------------------
 
     describe('startFromApproval', () => {
-        test('sends ephemeral followUp and returns suffix when executor returns completed', async () => {
+        test('sends ephemeral followUp when executor returns completed', async () => {
             const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
             deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'completed', personId: PERSON_ID, displayName: DISPLAY_NAME }));
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
+            await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
 
             expect(followUp.mock.calls).toEqual([[{ embeds: [expect.anything()], flags: MessageFlags.Ephemeral }]]);
             expect(repliedEmbed(followUp)).toEqual(ADDED_CARD);
-            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
         });
 
         test('a confirmation that Discord does not take is only logged, and is not reported as a failed step', async () => {
@@ -538,19 +537,18 @@ describe('AllowlistInteractionHandler', () => {
                 throw failure;
             });
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com');
+            await handler.startFromApproval(interaction, 'email', 'alice@example.com');
 
             expect(followUp).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Failed to send a private reply to an approval click' }]]);
             expect(mockLogger.error).not.toHaveBeenCalled();
-            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
         });
 
         test('sends followUp with button when executor returns need_name', async () => {
             const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
             deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'need_name', sagaId: SAGA_ID, hint: DISPLAY_NAME }));
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value, DISPLAY_NAME);
+            await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value, DISPLAY_NAME);
 
             expect(followUp).toHaveBeenCalledTimes(1);
             const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, components: { components: { data: { custom_id?: string, style?: ButtonStyle, label?: string } }[] }[], flags: MessageFlags };
@@ -561,7 +559,6 @@ describe('AllowlistInteractionHandler', () => {
             expect(btn.data.style).toBe(ButtonStyle.Primary);
             // Kills llm mutant: 'Set up allowlist entry' -> 'Cancel' on the button's label.
             expect(btn.data.label).toBe('Set up allowlist entry');
-            expect(allowlistSuffix).toBe('');
         });
 
         test('names the address on one line, so a line break in it cannot pass for a second address', async () => {
@@ -589,12 +586,11 @@ describe('AllowlistInteractionHandler', () => {
                 throw failure;
             });
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value);
+            await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value);
 
             expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, platform: 'email', identifierValue: ADDRESS.value, msg: 'Allowlist saga: failed to start from approval' }]]);
             expect(followUp.mock.calls).toEqual([[{ embeds: [expect.anything()], flags: MessageFlags.Ephemeral }]]);
             expect(repliedEmbed(followUp)).toEqual(NOT_ADDED);
-            expect(allowlistSuffix).toBe('');
         });
 
         test('says privately that nobody was added when Discord does not take the set-up message', async () => {
@@ -670,13 +666,12 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com');
+            await handler.startFromApproval(interaction, 'email', 'alice@example.com');
 
             expect(repliedEmbed(followUp)).toEqual({
                 ...ADDED_CARD,
                 fields: [{ name: 'Now allowed', value: `This list could not be read. \`/contact show person:${PERSON_ID}\` shows it.`, inline: false }, UNDO_FIELD],
             });
-            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
             expect(mockLogger.error).not.toHaveBeenCalled();
             expect(mockLogger.warn.mock.calls).toEqual(failure === undefined ? [] : [[{ err: failure, personId: PERSON_ID, msg: 'Allowlist: cannot list what is now allowed' }]]);
         });
@@ -928,9 +923,9 @@ describe('AllowlistInteractionHandler', () => {
             const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
             followUp.mockImplementation(() => followUpGate.promise);
             let settled = false;
-            const pending = handler.startFromApproval(interaction, 'email', 'alice@example.com').then((result) => {
+            const pending = handler.startFromApproval(interaction, 'email', 'alice@example.com').then(() => {
                 settled = true;
-                return result;
+                return undefined;
             });
             try {
                 flushMicrotasks();
@@ -938,7 +933,7 @@ describe('AllowlistInteractionHandler', () => {
                 expect(settled).toBe(false);
             } finally {
                 followUpGate.resolve();
-                expect(await pending).toEqual({ allowlistSuffix: ` + ${DISPLAY_NAME} allowlisted` });
+                await pending;
             }
         });
 
@@ -957,9 +952,9 @@ describe('AllowlistInteractionHandler', () => {
             deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'need_name', sagaId: SAGA_ID }));
             followUp.mockImplementation(() => followUpGate.promise);
             let settled = false;
-            const pending = handler.startFromApproval(interaction, 'email', 'alice@example.com').then((result) => {
+            const pending = handler.startFromApproval(interaction, 'email', 'alice@example.com').then(() => {
                 settled = true;
-                return result;
+                return undefined;
             });
             try {
                 flushMicrotasks();
@@ -967,7 +962,7 @@ describe('AllowlistInteractionHandler', () => {
                 expect(settled).toBe(false);
             } finally {
                 followUpGate.resolve();
-                expect(await pending).toEqual({ allowlistSuffix: '' });
+                await pending;
             }
         });
 
