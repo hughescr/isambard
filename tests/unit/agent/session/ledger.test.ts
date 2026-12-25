@@ -10,6 +10,8 @@ import { mockLogger } from '../../../setup';
 import {
     type Ledger,
     type LedgerEvent,
+    type LedgerTask,
+    type TaskOwner,
     initialLedger,
     reduceLedger as reduceWithChanges
 } from '@/agent/session/ledger';
@@ -737,6 +739,58 @@ describe('reduceLedger: tasks', () => {
         const ledger = startTask(secondTurn, { task_id: 'task-1' }, T3);
 
         expect(ledger.tasks[0]).toMatchObject({ channelId: createChannelId('chan-9'), turnId: 'turn-7' });
+    });
+
+    describe('a task of a turn that is not the ledger\'s own (#304)', () => {
+        const listed = frames.backgroundTasksChanged([{ task_id: 'task-1', run_id: 'run-1', task_type: 'local_bash', description: 'private' }]);
+        const waiting = reduceLedger(initialLedger('conversation'), {
+            type: 'turn_submitted', at: T1, envelope: envelope({ id: 'turn-waiting', channelId: createChannelId('chan-waiting') }),
+        });
+
+        /** The ledger's record of task-1 after `events`, each frame with the owner that it names. */
+        function recordAfter(events: { frame: SDKMessage, owner?: TaskOwner | null }[]): Partial<LedgerTask> | undefined {
+            let ledger = waiting;
+            for(const { frame, owner } of events) {
+                ledger = reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at: T2, frame, owner }));
+            }
+            expect(ledger.turn).toMatchObject({ id: 'turn-waiting', channelId: createChannelId('chan-waiting') });
+            return ledger.tasks.find(task => task.id === 'task-1');
+        }
+
+        const paths: [string, SDKMessage[]][] = [
+            ['its start', [frames.taskStarted({ task_id: 'task-1' })]],
+            ['the list of background tasks', [listed]],
+            ['the list and then its start', [listed, frames.taskStarted({ task_id: 'task-1', run_id: 'run-1' })]],
+            ['the start of a new run', [frames.taskStarted({ task_id: 'task-1', run_id: 'run-0' }), frames.taskStarted({ task_id: 'task-1', run_id: 'run-1' })]],
+        ];
+
+        it.each(paths)('known from %s belongs to its own turn', (_name, started) => {
+            const owner = { id: 'turn-ahead', channelId: createChannelId('chan-ahead') };
+
+            expect(recordAfter(started.map(frame => ({ frame, owner })))).toMatchObject({ turnId: 'turn-ahead', channelId: createChannelId('chan-ahead') });
+        });
+
+        it.each(paths)('known from %s has no channel when its turn has none', (_name, started) => {
+            const record = recordAfter(started.map(frame => ({ frame, owner: { id: 'turn-ahead' } })));
+
+            expect(record).toMatchObject({ id: 'task-1', turnId: 'turn-ahead' });
+            expect(record?.channelId).toBeUndefined();
+        });
+
+        it.each(paths)('known from %s has neither turn nor channel when its turn is not known', (_name, started) => {
+            const record = recordAfter(started.map(frame => ({ frame, owner: null })));
+
+            expect(record).toMatchObject({ id: 'task-1' });
+            expect(record?.turnId).toBeUndefined();
+            expect(record?.channelId).toBeUndefined();
+        });
+
+        it('gets no channel from a later turn that names it again', () => {
+            const record = recordAfter([{ frame: listed, owner: { id: 'turn-ahead' } }, { frame: frames.taskStarted({ task_id: 'task-1', run_id: 'run-1' }) }]);
+
+            expect(record).toMatchObject({ turnId: 'turn-ahead' });
+            expect(record?.channelId).toBeUndefined();
+        });
     });
 
     it.each(['completed', 'failed', 'stopped'] as const)('task_notification with status %s moves the task to finishedTasks', (status) => {

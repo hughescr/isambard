@@ -43,6 +43,9 @@ export interface LedgerTurn {
     synopsis?:   string
 }
 
+/** The turn that a new task belongs to. */
+export type TaskOwner = Pick<LedgerTurn, 'id' | 'channelId'>;
+
 /** The latest `task_progress` payload for a task, plus the final `usage` a `task_notification` carries. */
 export interface LedgerTaskProgress {
     summary?:      string
@@ -175,7 +178,11 @@ export interface Ledger {
 
 /** Every fact the conductor can fold into a {@link Ledger}. Every member carries `at: Date`. */
 export type LedgerEvent
-    = | { type: 'sdk_frame', frame: SDKMessage, at: Date }
+    /*
+     * `owner` is the running turn, when that is not {@link Ledger.turn}: `null` when nothing is
+     * known of it. A task that starts then never takes the turn or the channel of `Ledger.turn`.
+     */
+    = | { type: 'sdk_frame', frame: SDKMessage, at: Date, owner?: TaskOwner | null }
       | { type: 'turn_submitted', envelope: EnvelopeMeta, at: Date }
       /*
        * The three compaction lifecycle events. The conductor is their only dispatcher (its
@@ -465,10 +472,11 @@ const TASK_STARTED_FIELDS = ['runId', 'toolUseId', 'label', 'channelId', 'turnId
  * entry a tick earlier, carrying only what that payload holds — fills in the fields only the start
  * frame knows, and overwrites nothing already recorded (the payload's description, kind and
  * `startedAt` stay). `background` is the exception: the start frame is authoritative about it.
+ * A task that has a turn already keeps that turn's channel, also when it has none.
  * Returns `ledger` by reference when there is nothing to add, so a plain duplicate frame is a
  * no-op.
  */
-function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStartedFrame): Ledger {
+function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStartedFrame, owner: TaskOwner | null): Ledger {
     const kind = taskKindFor(frame.task_type);
     const enriched: LedgerTask = {
         ...current,
@@ -476,8 +484,8 @@ function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStart
         runId:      current.runId ?? frame.run_id,
         toolUseId:  current.toolUseId ?? frame.tool_use_id,
         label:      current.label ?? taskLabelFor(kind, frame),
-        channelId:  current.channelId ?? ledger.turn?.channelId,
-        turnId:     current.turnId ?? ledger.turn?.id,
+        channelId:  current.turnId === undefined ? owner?.channelId : current.channelId,
+        turnId:     current.turnId ?? owner?.id,
         background: frame.is_backgrounded === true,
     };
     if(!TASK_STARTED_FIELDS.some(field => current[field] !== enriched[field])) {
@@ -486,8 +494,8 @@ function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStart
     return { ...ledger, tasks: ledger.tasks.map(task => (task.id === enriched.id ? enriched : task)) };
 }
 
-/** A fresh running record for the run a `task_started` announces, stamped with the open turn and `at`. */
-function startedTaskOf(ledger: Ledger, frame: TaskStartedFrame, at: Date): LedgerTask {
+/** A fresh running record for the run a `task_started` announces, stamped with its `owner` and `at`. */
+function startedTaskOf(frame: TaskStartedFrame, at: Date, owner: TaskOwner | null): LedgerTask {
     const kind = taskKindFor(frame.task_type);
     return {
         id:          frame.task_id,
@@ -497,8 +505,8 @@ function startedTaskOf(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledge
         description: frame.description,
         label:       taskLabelFor(kind, frame),
         background:  frame.is_backgrounded === true,
-        channelId:   ledger.turn?.channelId,
-        turnId:      ledger.turn?.id,
+        channelId:   owner?.channelId,
+        turnId:      owner?.id,
         startedAt:   at,
         status:      'running',
     };
@@ -510,8 +518,8 @@ function startedTaskOf(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledge
  * (the way a task vanishing from `background_tasks_changed` does) and the new run takes its place
  * in the list.
  */
-function replaceStartedRun(ledger: Ledger, current: LedgerTask, frame: TaskStartedFrame, at: Date): Ledger {
-    const replacement = startedTaskOf(ledger, frame, at);
+function replaceStartedRun(ledger: Ledger, current: LedgerTask, frame: TaskStartedFrame, at: Date, owner: TaskOwner | null): Ledger {
+    const replacement = startedTaskOf(frame, at, owner);
     return {
         ...ledger,
         tasks:         ledger.tasks.map(task => (task === current ? replacement : task)),
@@ -524,13 +532,13 @@ function replaceStartedRun(ledger: Ledger, current: LedgerTask, frame: TaskStart
  * `task_id` of the same run). A frame naming an OLDER run than the tracked one is dropped; one
  * naming a NEWER run replaces the tracked record (see {@link replaceStartedRun}).
  */
-function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledger {
+function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date, owner: TaskOwner | null): Ledger {
     if(frame.ambient === true) {
         return ledger;
     }
     const current = ledger.tasks.find(task => task.id === frame.task_id);
     if(current === undefined) {
-        return { ...ledger, tasks: [...ledger.tasks, startedTaskOf(ledger, frame, at)] };
+        return { ...ledger, tasks: [...ledger.tasks, startedTaskOf(frame, at, owner)] };
     }
     const relation = runRelation(current.runId, frame.run_id);
     if(relation === 'older') {
@@ -538,9 +546,9 @@ function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date): Le
         return ledger;
     }
     if(relation === 'newer') {
-        return replaceStartedRun(ledger, current, frame, at);
+        return replaceStartedRun(ledger, current, frame, at, owner);
     }
-    return enrichStartedTask(ledger, current, frame);
+    return enrichStartedTask(ledger, current, frame, owner);
 }
 
 /** The usage numbers of a `task_progress`/`task_notification` frame, in {@link LedgerTaskProgress} terms. */
@@ -748,7 +756,7 @@ function applyTaskNotification(ledger: Ledger, frame: TaskNotificationFrame, at:
  * tracked record's marks the whole listing stale for that id: the record is left as it was (logged)
  * rather than stopped for being absent.
  */
-function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChangedFrame, at: Date): Ledger {
+function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChangedFrame, at: Date, owner: TaskOwner | null): Ledger {
     const byId = new Map<string, BackgroundTasksChangedFrame['tasks'][number]>();
     for(const entry of frame.tasks) {
         // A task id listed twice in one payload is one task: the FIRST listing wins, as it does for
@@ -795,8 +803,8 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
                 kind:        taskKindFor(entry.task_type),
                 description: entry.description,
                 background:  true,
-                channelId:   ledger.turn?.channelId,
-                turnId:      ledger.turn?.id,
+                channelId:   owner?.channelId,
+                turnId:      owner?.id,
                 startedAt:   at,
                 status:      'running',
             });
@@ -974,12 +982,12 @@ function reduceQuota(ledger: Ledger, windows: QuotaWindows, observedAt: Date): L
  * `compact_boundary` frame is deliberately not reduced here — the conductor observes it and
  * dispatches `compaction_completed`, the one event that ends a compaction.
  */
-function applyFrameSideEffects(ledger: Ledger, frame: SDKMessage, at: Date): Ledger {
+function applyFrameSideEffects(ledger: Ledger, frame: SDKMessage, at: Date, owner: TaskOwner | null): Ledger {
     if(frame.type === 'user') {
         return applyToolResults(ledger, frame, at);
     }
     if(frame.type === 'system' && frame.subtype === 'task_started') {
-        return applyTaskStarted(ledger, frame, at);
+        return applyTaskStarted(ledger, frame, at, owner);
     }
     if(frame.type === 'system' && frame.subtype === 'task_progress') {
         return applyTaskProgress(ledger, frame, at);
@@ -988,7 +996,7 @@ function applyFrameSideEffects(ledger: Ledger, frame: SDKMessage, at: Date): Led
         return applyTaskNotification(ledger, frame, at);
     }
     if(frame.type === 'system' && frame.subtype === 'background_tasks_changed') {
-        return applyBackgroundTasksChanged(ledger, frame, at);
+        return applyBackgroundTasksChanged(ledger, frame, at, owner);
     }
     if(frame.type === 'rate_limit_event') {
         return reduceQuota(ledger, quotaWindowsFromFrame(frame), at);
@@ -1011,14 +1019,14 @@ function applyPhaseToOpenTurn(ledger: Ledger, frame: SDKMessage, at: Date): Ledg
     return { ...ledger, turn: { ...ledger.turn, phase } };
 }
 
-function reduceSdkFrame(ledger: Ledger, frame: SDKMessage, at: Date): Ledger {
+function reduceSdkFrame(ledger: Ledger, { frame, at, owner = ledger.turn }: Extract<LedgerEvent, { type: 'sdk_frame' }>): Ledger {
     if(frame.type === 'result') {
         return reduceResultFrame(ledger, frame, at);
     }
     if(frame.type === 'assistant') {
         return reduceAssistantFrame(ledger, frame, at);
     }
-    const afterSideEffects = applyFrameSideEffects(ledger, frame, at);
+    const afterSideEffects = applyFrameSideEffects(ledger, frame, at, owner);
     return applyPhaseToOpenTurn(afterSideEffects, frame, at);
 }
 
@@ -1123,7 +1131,7 @@ function reduceTurnSynopsis(ledger: Ledger, event: Extract<LedgerEvent, { type: 
 function foldEvent(ledger: Ledger, event: LedgerEvent): Ledger {
     switch(event.type) {
         case 'sdk_frame': {
-            return reduceSdkFrame(ledger, event.frame, event.at);
+            return reduceSdkFrame(ledger, event);
         }
         case 'turn_submitted': {
             return reduceTurnSubmitted(ledger, event.envelope, event.at);

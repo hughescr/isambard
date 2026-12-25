@@ -45,7 +45,7 @@ import {
     toSynopsisSeed
 } from './envelope';
 import { InputQueue } from './input-queue';
-import type { LedgerEvent, LedgerStore, LedgerTaskChange } from './ledger';
+import type { LedgerEvent, LedgerStore, LedgerTaskChange, TaskOwner } from './ledger';
 import type { SessionJournal, ResumeStore } from './ports';
 import { computeRecovery } from './recovery';
 import { echoedUserMessageUuids, sdkStartedOrigin, type SdkStartedOrigin } from './result-echo';
@@ -855,6 +855,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * SDK works on something, although no assistant message may have come yet.
      */
     let sdkAtWork = false;
+    /** True while {@link onLiveFrame} handles a result. */
+    let handlingResult = false;
     /**
      * Accumulate-only envelopes appended while a reopen was in flight, flushed onto the
      * replacement session's queue once it opens. Buffered rather than dropped because the caller's
@@ -961,10 +963,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * write-only ledger state, and starts the queue that the compaction held. On a `'timeout'`
      * failure with the `/compact` turn still running, also interrupts it — releasing the guard's
      * own bookkeeping alone leaves `processQueue` blocked on `currentTurn !== null` forever.
-     *
-     * A `'no-boundary'` failure comes from a result that {@link onFrame} is still working on, so
-     * {@link afterResult} starts the queue: a turn that began here would be taken for the one that
-     * the result ends.
      */
     function noteCompactionEnd(event: LedgerEvent): void {
         // Stryker disable next-line llm: event.type is a string-literal discriminant, so == and === agree
@@ -974,12 +972,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
             if(event.reason === 'timeout' && currentTurn?.kind === 'compact') {
                 void interruptCurrentTurnInternal('compaction_ceiling', 'compaction ceiling exceeded');
             }
-            if(event.reason !== 'no-boundary') {
-                processQueue();
-            }
-            return;
+        } else {
+            journal.append({ type: 'compaction_completed', at: now() });
         }
-        journal.append({ type: 'compaction_completed', at: now() });
         processQueue();
     }
 
@@ -1151,7 +1146,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // twice would narrow it to `false` for the rest of this function, hiding the fact that
         // `maybeStartRequestedReopen()` can flip it (TypeScript does not reset a `let`'s narrowing
         // across a call). `maybeStartRequestedReopen` is itself a no-op while `reopening`.
-        if(currentTurn !== null || shuttingDown) {
+        if(currentTurn !== null || handlingResult || shuttingDown) {
             return;
         }
         // A controlled reopen the host is owed outranks starting anything new: the reopen is what
@@ -1397,7 +1392,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             isCurrent: () => currentHandleRef === handle,
             isIdle:    () => currentTurn === null && pendingQueue.length === 0,
         });
-        processQueue();
     }
 
     /**
@@ -1644,20 +1638,27 @@ export function createConductor(params: CreateConductorParams): Conductor {
      *    missing echo cannot leave a turn open.
      *
      * Rules 1 to 3 need a current turn that the host pushed. Without one, the result ends the turn
-     * that the SDK runs, which {@link nameSdkTurn} opens or names first.
+     * that the SDK runs, which {@link nameSdkTurn} opens or names first. The result of a notice that
+     * was handed on ends no turn at all: only its announcement ends, and its cost is counted.
      * @returns whether `frame` ends the current turn (rules 1 and 4)
      */
     function endsCurrentTurn(frame: ResultFrame): boolean {
         const origin = sdkStartedOrigin(frame);
         const turn = currentTurn;
+        const echoed = echoedUserMessageUuids(frame);
+        const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
+        if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
+            const notice = announcedBy(origin);
+            pendingAdoptions = pendingAdoptions.filter(entry => entry !== notice);
+            ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
+            return false;
+        }
         if(turn?.wireUuid === undefined) {
             if(origin !== undefined) {
-                nameSdkTurn(frame, origin);
+                nameSdkTurn(origin);
             }
             return true;
         }
-        const echoed = echoedUserMessageUuids(frame);
-        const namesTurn = echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn) {
             settleTurnAhead(turn, frame, announcedBy(origin));
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
@@ -1679,7 +1680,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * its own result settles it. The turn ends in any case. If it stayed open for the other one,
      * the queue could wait in vain, because the SDK may have put that notice into this very turn.
      */
-    function nameSdkTurn(frame: ResultFrame, origin: SdkStartedOrigin): void {
+    function nameSdkTurn(origin: SdkStartedOrigin): void {
         const assumed = currentTurn?.announcement;
         if(assumed !== undefined) {
             pendingAdoptions.unshift(assumed);
@@ -1691,10 +1692,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const announced = entry === undefined ? undefined : announcedTurn(entry);
         if(currentTurn === null) {
-            if(!isHandedOn(frame)) {
-                // Set: no turn runs, so none was assumed, and an equal `undefined` returned above.
-                openTurn(announced!);
-            }
+            // Set: no turn runs, so none was assumed, and an equal `undefined` returned above.
+            openTurn(announced!);
             return;
         }
         if(assumed !== undefined) {
@@ -1730,8 +1729,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. */
     function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): void {
         const ahead = entry === undefined ? undefined : announcedTurn(entry);
-        if(isHandedOn(frame)) {
-            return;
+        if(turn.kind !== 'compact') {
+            // A compaction that was reported in the turn that ended is over. The host's own ends with `turn`.
+            guard.onFrame(frame);
         }
         // After `entry` is consumed, so a turn that still runs ahead is another one's.
         const assumed = takeBackTurnAhead();
@@ -1756,6 +1756,14 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 stopOnceStarted(currentTurn, currentHandleRef!);
             }
         }
+    }
+
+    /**
+     * The turn that a task belongs to when the SDK has not begun the current turn's message: the one
+     * that runs ahead of it, or `null` when none is known. `undefined` when the task is the current turn's.
+     */
+    function otherTaskOwner(): TaskOwner | null | undefined {
+        return currentTurn?.wireUuid === undefined || currentTurn.started ? undefined : turnAhead()?.ahead ?? null;
     }
 
     /**
@@ -1805,7 +1813,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             // notification that changes the ledger.
             wakeSettleFrom = clock.now();
         }
-        ledgerStore.dispatch({ type: 'sdk_frame', frame, at: now() });
+        ledgerStore.dispatch({ type: 'sdk_frame', frame, at: now(), owner: otherTaskOwner() });
         if(frame.type === 'system' && frame.subtype === 'compact_boundary') {
             // After the frame's own fold, so everything that hears of the completion (the journal,
             // processQueue) sees the ledger with this frame applied. The
@@ -1815,6 +1823,24 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         if(frame.type === 'result') {
             afterResult(frame);
+        }
+    }
+
+    /**
+     * Handles a frame of the live session. The queue starts nothing while a result is handled,
+     * because that result would then be taken for the one of the new turn. It is served once afterwards.
+     */
+    function onLiveFrame(frame: SDKMessage): void {
+        if(frame.type !== 'result') {
+            onFrame(frame);
+            return;
+        }
+        handlingResult = true;
+        try {
+            onFrame(frame);
+        } finally {
+            handlingResult = false;
+            processQueue();
         }
     }
 
@@ -1875,7 +1901,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 onFrame: (frame) => {
                     if(!pending) {
                         if(handle === currentHandleRef) {
-                            onFrame(frame);
+                            onLiveFrame(frame);
                         }
                         return;
                     }

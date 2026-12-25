@@ -23,6 +23,8 @@ import { createChannelId, createUserId } from '@/agent/types';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
 import { ResponseUnavailableError, SessionError } from '@/errors';
+import { composeTaskBoards } from '@/integrations/discord/task-board/compose';
+import { renderTaskBoardEmbed } from '@/integrations/discord/task-board/render';
 import type { ErrorClassification, RetryPolicy } from '@/utils';
 
 /** Flushes enough microtask ticks for the conductor's promise chains (reader loop, guard.onTurnEnd, retry scheduling) to settle. */
@@ -6475,6 +6477,173 @@ describe('createConductor', () => {
             expect(handshakeOf(h.instances[1])).not.toContain('was cut off');
         });
 
+        describe('on whose task board a task appears that starts while a message waits (#304)', () => {
+            const started = { task_id: 'task-new', run_id: 'run-new', tool_use_id: 'tool-new', description: 'private' };
+
+            /** Each board that shows the new task: its channel, its turn and what a reader sees of the task. */
+            function boardsWithNewTask(h: Harness): { channelId: string, turnId: string, rows: string[] }[] {
+                const at = new Date(h.clock.now());
+                return composeTaskBoards([h.ledgerStore.get()], at, { fallbackChannelIds: { conversation: 'chan-fallback' } })
+                    .map(view => ({ channelId: view.channelId, turnId: view.turnId, rows: renderTaskBoardEmbed(view, at).fields.map(field => field.name).filter(name => name.includes('private')) }))
+                    .filter(({ rows }) => rows.length > 0);
+            }
+
+            /** The running turn starts a background task, with the frames in their recorded order. */
+            async function startTask(h: Harness): Promise<void> {
+                h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-new'));
+                h.instances[0].emit(frames.backgroundTasksChanged([{ ...started, task_type: 'local_bash' }]));
+                h.instances[0].emit(frames.taskStarted({ ...started, is_backgrounded: true }));
+                await flush();
+            }
+
+            it('of an announced turn: the board of that turn, also when the task ends in the turn of the message', async () => {
+                const { h, settled, envelope, message } = await humanBehindTask();
+                await startTask(h);
+
+                const turnId = h.conductor.status().turnAhead?.envelopeId ?? 'no turn runs ahead';
+                expect(boardsWithNewTask(h)).toEqual([{ channelId: launchChannel, turnId, rows: [expect.stringContaining('private')] }]);
+                expect(h.ledgerStore.get().turn).toMatchObject({ id: envelope.id, channelId: human });
+
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a')));
+                h.instances[0].emit(initFor(message));
+                h.instances[0].emit(frames.taskNotification('completed', started));
+                await flush();
+                expect(settled.mock.calls[0]?.[0]).toMatchObject({ id: turnId });
+                expect(h.ledgerStore.get().tasks).toEqual([]);
+                expect(boardsWithNewTask(h)).toEqual([{ channelId: launchChannel, turnId, rows: [expect.stringContaining('private')] }]);
+            });
+
+            it('of an announced turn without a channel: the fallback board', async () => {
+                const { h } = await humanBehindTask({ taskLaunches: createTaskLaunchRegistry() });
+                await startTask(h);
+
+                expect(boardsWithNewTask(h)).toEqual([{ channelId: 'chan-fallback', turnId: h.conductor.status().turnAhead?.envelopeId ?? 'no turn runs ahead', rows: [expect.stringContaining('private')] }]);
+            });
+
+            it('of a turn that nobody announced: none', async () => {
+                const h = build();
+                await openWith(h);
+                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
+                await flush();
+                h.instances[0].emit(frames.init('sess-1'));
+                await startTask(h);
+
+                expect(h.ledgerStore.get().tasks).toMatchObject([{ id: 'task-new' }]);
+                expect(boardsWithNewTask(h)).toEqual([]);
+            });
+
+            it('of a background agent, before the SDK begins the message: none', async () => {
+                const h = build();
+                await openWith(h);
+                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
+                await flush();
+                h.instances[0].emit(frames.taskStarted({ ...started, is_backgrounded: true }));
+                await flush();
+
+                expect(h.ledgerStore.get().tasks).toMatchObject([{ id: 'task-new' }]);
+                expect(boardsWithNewTask(h)).toEqual([]);
+            });
+
+            it('of the message\'s own turn: the board of the message', async () => {
+                const { h, envelope, message } = await humanBehindTask();
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a')));
+                h.instances[0].emit(initFor(message));
+                await flush();
+                await startTask(h);
+
+                expect(boardsWithNewTask(h)).toEqual([{ channelId: human, turnId: envelope.id, rows: [expect.stringContaining('private')] }]);
+            });
+        });
+
+        describe('what a result does to a compaction that the PreCompact hook reported (#304)', () => {
+            const taskB = { taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' };
+            const handedOn = frames.resultSuccess({ result: '', num_turns: 0, total_cost_usd: 0.1, ...frames.taskOrigin('run-a') });
+
+            /** Tasks a and b have ended together, and both are announced. */
+            async function twoEndedTasks(): Promise<TaskHarness> {
+                const both = await openWithEndedTask();
+                endTask(both.h, 'b');
+                await flush();
+                both.h.conductor.adoptWakeTurn(task);
+                both.h.conductor.adoptWakeTurn(taskB);
+                return both;
+            }
+
+            it('the empty result of a notice that was handed on: the compaction runs on, and holds the message', async () => {
+                const { h, settled } = await twoEndedTasks();
+                h.conductor.compactionStarted('auto');
+                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
+
+                h.instances[0].emit(handedOn);
+                await flush();
+                expect(h.ledgerStore.get()).toMatchObject({ compaction: 'compacting', cost: { cumulativeUsd: 0.1 } });
+                expect(turnPrompts(h.instances[0])).toEqual([]);
+
+                h.instances[0].emit(frames.compactBoundary());
+                await flush();
+                expect(h.journal.byKind('compaction_failed')).toEqual([]);
+                expect(turnPrompts(h.instances[0])).toHaveLength(1);
+                expect(settled).not.toHaveBeenCalled();
+            });
+
+            it('the empty result of a notice that was handed on does not end the turn of the other notice', async () => {
+                const { h, settled } = await twoEndedTasks();
+                h.instances[0].emit(frames.assistantText('about both'));
+                await flush();
+                const { turn } = h.conductor.status();
+                expect(turn).toMatchObject({ kind: 'task' });
+
+                h.instances[0].emit(handedOn);
+                await flush();
+                expect(h.conductor.status().turn).toEqual(turn);
+                expect(h.ledgerStore.get()).toMatchObject({ turn: { id: turn?.envelopeId }, cost: { cumulativeUsd: 0.1 } });
+
+                h.instances[0].emit(frames.resultSuccess({ result: 'about both', ...frames.taskOrigin('run-b') }));
+                await flush();
+                expect(settled.mock.calls).toEqual([[expect.objectContaining({ id: turn?.envelopeId, text: 'task b finished' }), expect.objectContaining({ response: 'about both' })]]);
+                expect(h.logger.warn).toHaveBeenCalledTimes(1); // that b took the place of a
+            });
+
+            it.each([
+                ['an announced', 'run-a'],
+                ['an unannounced', 'run-unknown'],
+            ])('the result of %s turn that ran ahead of a message ends the compaction, and the message still waits for its own', async (_name, runId) => {
+                const { h, envelope, reply, message } = await humanBehindTask();
+                h.conductor.compactionStarted('auto');
+
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin(runId)));
+                await flush();
+
+                expect(h.ledgerStore.get()).toMatchObject({ compaction: 'none', turn: { id: envelope.id } });
+                expect(h.journal.byKind('compaction_failed')).toEqual([{ type: 'compaction_failed', at: expect.any(Date), error: 'no-boundary' }]);
+                h.instances[0].emit(frames.resultSuccess({ result: 'hello', ...frames.echoOf(message) }));
+                await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'hello' });
+            });
+
+            it('an empty result that names the message ends its turn and the compaction, also with the origin of a task', async () => {
+                const { h, reply, message } = await humanBehindTask();
+                h.conductor.compactionStarted('auto');
+
+                h.instances[0].emit({ ...handedOn, ...frames.echoOf(message) });
+
+                await expect(reply).resolves.toMatchObject({ status: 'completed', response: '' });
+                expect(h.ledgerStore.get()).toMatchObject({ compaction: 'none', turn: null });
+            });
+
+            it('the empty result of a notice that was handed on ahead of a message: the compaction runs on', async () => {
+                const { h } = await openWithEndedTask();
+                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
+                await flush();
+                h.conductor.adoptWakeTurn(task);
+                h.conductor.compactionStarted('auto');
+
+                h.instances[0].emit(handedOn);
+                await flush();
+
+                expect(h.ledgerStore.get().compaction).toBe('compacting');
+            });
+        });
+
         describe('the turn that runs ahead is that of an earlier notice than the one assumed (#304)', () => {
             const taskB = { taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' };
 
@@ -7897,6 +8066,49 @@ describe('createConductor', () => {
             expect(others).toEqual([]);
             h.instances[0].emit(frames.resultSuccess({ result: 'for the person', ...frames.echoOf(message) }));
             await expect(held).resolves.toMatchObject({ status: 'completed', envelopeId: envelope.id, response: 'for the person' });
+        });
+
+        it('a message that a listener submits while a result ends the compaction does not start before that result is dealt with (#304)', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.conductor.compactionStarted('auto');
+            const envelope = discordEnvelope();
+            const held = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            const later = discordEnvelope();
+            let submitted: Promise<TurnResult> | undefined;
+            h.ledgerStore.subscribe((_ledger, event) => {
+                if(event.type === 'compaction_failed') {
+                    submitted = h.conductor.submit(later, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+                }
+            });
+
+            h.instances[0].emit(frames.resultSuccess({ result: 'not for the person', ...frames.taskOrigin('run-a') }));
+            await flush();
+
+            expect(h.journal.byKind('turn_completed')).toEqual([]);
+            expect(turnPrompts(h.instances[0])).toHaveLength(1);
+            h.instances[0].emit(frames.resultSuccess({ result: 'the first', ...frames.echoOf(turnPrompts(h.instances[0])[0]) }));
+            await expect(held).resolves.toMatchObject({ envelopeId: envelope.id, response: 'the first' });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'the second', ...frames.echoOf(turnPrompts(h.instances[0])[1]) }));
+            await expect(submitted).resolves.toMatchObject({ envelopeId: later.id, response: 'the second' });
+        });
+
+        it('a result that the conductor fails to deal with does not stop the queue (#304)', async () => {
+            const maxAttempts = jest.fn((): number => {
+                throw new Error('no retry policy');
+            });
+            const h = build({ retryPolicy: Object.defineProperty({ ...FAST_RETRY_POLICY }, 'maxAttempts', { get: maxAttempts }) });
+            await openWith(h, 'sess-1');
+            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await flush();
+
+            expect(maxAttempts).toHaveBeenCalled();
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
         });
 
         it('the ceiling of a reported compaction does not interrupt the turn that it is part of (#304)', async () => {
