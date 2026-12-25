@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { createToolMaker, mcpJsonResult } from './mcp-helpers';
 import type { UserId, UserResolveResult } from './types';
 import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent, FailedCalendarEvent, UnavailableCalendar } from '@/integrations/caldav';
-import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
+import type { ServiceHealthRegistry } from '@/services';
 
 /**
  * The fields that mark an event read as incomplete: which registered calendars could not be read
@@ -48,11 +48,10 @@ function describeFailure({ uid, calendarLabel }: FailedCalendarEvent): string {
 }
 
 interface CaldavMCPServerOptions {
-    client:            CalDAVClient
-    registry:          CalendarRegistryBackend
-    resolveUser:       (name: string) => Promise<UserResolveResult>
-    healthRegistry?:   ServiceHealthRegistry
-    reconnectionLoop?: ReconnectionLoop
+    client:          CalDAVClient
+    registry:        CalendarRegistryBackend
+    resolveUser:     (name: string) => Promise<UserResolveResult>
+    healthRegistry?: ServiceHealthRegistry
 }
 
 /**
@@ -68,8 +67,8 @@ interface CaldavMCPServerOptions {
  * so the agent never sees raw CalDAV URLs, credentials, or Discord user IDs.
  */
 export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
-    const { client, registry, resolveUser, healthRegistry, reconnectionLoop } = options;
-    const tool = createToolMaker({ needs: { service: 'caldav', healthRegistry, reconnectionLoop } });
+    const { client, registry, resolveUser, healthRegistry } = options;
+    const tool = createToolMaker({ needs: { service: 'caldav', healthRegistry } });
 
     /**
      * Resolves a user name to a Discord user ID for registry lookup.
