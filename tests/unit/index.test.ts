@@ -410,8 +410,7 @@ describe('createApp', () => {
 
         expect(withhold.mock.calls).toHaveLength(1);
         // Compared as booleans: a failed comparison of the objects would print the environment.
-        expect(withhold.mock.calls[0][0] === globalThis).toBe(true);
-        expect(withhold.mock.calls[0][1] === process.env).toBe(true);
+        expect(withhold.mock.calls[0][0] === process.env).toBe(true);
         expect(withhold.mock.results[0].value === app.config).toBe(true);
     });
 

@@ -205,7 +205,7 @@ interface AppLifecycle extends Omit<App, 'start'> {
 async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void, appStop: AppStop): Promise<AppLifecycle> {
     // Load configuration (required). The database key then leaves the environment, before anything
     // below can start a child process.
-    const config = withholdDatabaseKey(globalThis, process.env, () => loadConfig());
+    const config = withholdDatabaseKey(process.env, () => loadConfig());
     const gateway = configureAgentGateway(config);
     // Create health registry for service lifecycle tracking
     const healthRegistry = new ServiceHealthRegistryImpl({ logger });

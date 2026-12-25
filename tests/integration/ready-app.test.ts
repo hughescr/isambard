@@ -153,19 +153,6 @@ function preserveEnvironment(): () => void {
     };
 }
 
-/** Saves the database key that `withholdDatabaseKey` keeps on the global object, and returns what puts it back. */
-function preserveDatabaseKey(): () => void {
-    const host = globalThis as { __isambardDatabaseEncryptionKey?: string };
-    const saved = host.__isambardDatabaseEncryptionKey;
-    return () => {
-        if(saved === undefined) {
-            delete host.__isambardDatabaseEncryptionKey;
-        } else {
-            host.__isambardDatabaseEncryptionKey = saved;
-        }
-    };
-}
-
 describe('an application whose bot becomes ready', () => {
     let app: App | undefined;
     let db: Database;
@@ -181,7 +168,6 @@ describe('an application whose bot becomes ready', () => {
         const query = mockQuery.getMockImplementation()!;
         restore = [
             preserveEnvironment(),
-            preserveDatabaseKey(),
             // Put back by hand, because a reset leaves the shared mock without its default generator.
             () => mockQuery.mockReset().mockImplementation(query),
         ];
