@@ -2895,21 +2895,23 @@ export function createConductor(params: CreateConductorParams): Conductor {
             await reopenInFlight;
             if(currentTurn !== null) {
                 await raceAgainstTimeout(waitForTurnEnd(), options.turnWaitMs);
-                // The turn may have ended while awaiting the waiter; avoid adding another await
-                // on the no-op interrupt path because the hard-deadline race observes that turn.
-                // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the await lets afterResult set currentTurn back to null despite TypeScript retaining the outer narrowing
-                if(currentTurn !== null) {
-                    await interruptCurrentTurnInternal('shutdown', 'shutdown turn-wait elapsed');
-                }
+                // Does nothing when the turn has ended.
+                await interruptCurrentTurnInternal('shutdown', 'shutdown turn-wait elapsed');
             }
-            // A turn that completes in the grace period still owns its reply. An accepted
-            // delivery can register while a previous batch settles, so drain to quiescence
-            // and close admission in the same synchronous step as the empty check.
-            while(deliveries.size > 0) {
+            // A turn that completes in the grace period still owns its reply, but its submitter
+            // only starts the delivery some promise steps after the turn ended, or after an earlier
+            // delivery of its channel (#281). One turn of the event loop runs all those steps, so
+            // give it one after each batch, and close admission in the same synchronous step as the
+            // empty check.
+            while(!deliveriesClosed) {
                 // eslint-disable-next-line no-await-in-loop -- the next snapshot must follow settlement of this batch
                 await Promise.allSettled(deliveries);
+                // eslint-disable-next-line no-await-in-loop -- the check below must follow this turn of the event loop
+                await new Promise<void>((resolve) => {
+                    setImmediate(resolve);
+                });
+                deliveriesClosed ||= deliveries.size === 0;
             }
-            deliveriesClosed = true;
         })();
 
         // Only the winner owns the terminal entries. A late interrupt, reopen or delivery can

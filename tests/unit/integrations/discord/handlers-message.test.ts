@@ -2664,3 +2664,66 @@ describe('Discord Event Handlers', () => {
         });
     });
 });
+
+describe('whether a perch-channel message counts as handled follows from what happened to its answer (#281)', () => {
+    type Send = () => Promise<SendOutcome>;
+
+    const GARDEN = createChannelId('333333333333333333');
+    const SENT = { status: 'sent', messageIds: ['m-1'], chunkCount: 1 };
+
+    /** Izzy answers a message with `response`; the conductor does `deliver` with it, and Discord takes it with `sendText`. */
+    async function answer(deliver: (envelopeId: string, send: Send) => Promise<unknown>, sendText: () => Promise<unknown>, response = 'I will water them') {
+        const coordinator = createMockCoordinator();
+        const recordHandled = mock(async () => undefined);
+        const send = mock(sendText);
+        const message = { id: '1', cleanContent: 'The roses are out', author: { id: '111111111111111111', username: 'craig' }, channel: { id: GARDEN, name: 'garden' }, createdAt: new Date('2025-01-15T12:00:00.000Z') };
+        const submit = async (envelope: { id: string }) => ({ envelopeId: envelope.id, sessionId: 'perch-1', contextUsagePercent: 0, status: 'completed', response });
+        await dispatchAdmittedMessage(message as unknown as Message, '999999999999999999' as UserId, coordinator, { // boundary cast: only the fields that the dispatch reads
+            channelRegistry: { wellKnownChannelId: () => GARDEN } as unknown as ChannelRegistryManager,
+            inboxManager:    { recordHandled } as unknown as InboxManager,
+            perch:           {
+                conductor:         { submit, deliver } as unknown as Conductor,
+                responseRouter:    { resolveEnvelopeTarget: async () => ({ targetChannelId: GARDEN, shouldSend: response !== '@@NO_RESPONSE@@', content: response }) } as unknown as ResponseRouter,
+                discordCapability: { sendText: send } as unknown as DiscordCapability,
+            },
+        });
+        // The turn completed, so the conversation never gets the message: it would answer a second time.
+        expect(coordinator.handleMessage).not.toHaveBeenCalled();
+        return { handled: recordHandled.mock.calls.length, sends: send.mock.calls.length };
+    }
+
+    const deliverNow = async (_envelopeId: string, send: Send): Promise<unknown> => ({ outcome: 'committed', sent: await send() });
+    const refuse = async (): Promise<unknown> => ({ outcome: 'skipped' });
+
+    it('stays unhandled when the closing session refuses the answer', async () => {
+        mockLogger.warn.mockClear();
+        expect(await answer(refuse, async () => SENT)).toEqual({ handled: 0, sends: 0 });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ envelopeId: expect.any(String), channelId: GARDEN, msg: 'Perch-channel response was neither sent nor queued; the next start replays the message' });
+    });
+
+    it.each(['unavailable', 'failed'])('stays unhandled when the answer was neither posted nor queued: %s', async (status) => {
+        expect(await answer(deliverNow, async () => ({ status, sentMessageIds: [], chunkCount: 1 }))).toEqual({ handled: 0, sends: 1 });
+    });
+
+    it.each([
+        ['sent', deliverNow, async () => SENT],
+        ['queued', deliverNow, async () => ({ status: 'queued', outboxId: 'o-1', mayBePosted: false, sentMessageIds: [], chunkCount: 1 })],
+        ['sent, but too late for the journal of the closing session', async (_envelopeId: string, send: Send) => {
+            await send();
+            return refuse();
+        }, async () => SENT],
+        ['sent, but not journaled', async (_envelopeId: string, send: Send) => {
+            await send();
+            throw new Error('disk I/O error');
+        }, async () => SENT],
+        ['perhaps posted in part, and not queued', deliverNow, async () => {
+            throw new Error('disk I/O error');
+        }],
+    ])('is handled when the answer was %s', async (_what, deliver, sendText) => {
+        expect(await answer(deliver, sendText)).toEqual({ handled: 1, sends: 1 });
+    });
+
+    it.each([['chooses not to answer', '@@NO_RESPONSE@@'], ['says nothing', '']])('is handled when Izzy %s', async (_what, response) => {
+        expect(await answer(deliverNow, async () => SENT, response)).toEqual({ handled: 1, sends: 0 });
+    });
+});

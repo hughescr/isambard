@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { Collection, type Client } from 'discord.js';
 import { writeChannel } from '../helpers/channel-rows';
+import { eventLoopTurn } from '../helpers/event-loop';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import { networkGuard } from '../helpers/network-guard';
 import * as frames from '../helpers/sdk-frames';
@@ -38,7 +39,7 @@ const GARDEN = createChannelId('800000000000000003');
 const SLOW = createChannelId('800000000000000004');
 const HOME = createGuildId('111222333444555666');
 const AT = '2026-01-01T00:00:00.000Z';
-/** The time at which each test starts. The next perch slot is an hour away, so none starts during a test. */
+/** The time at which each test starts. The next perch slot is an hour away, so none starts during a test that does not set another time. */
 const START = Date.parse('2026-01-15T12:00:00.000Z');
 const SESSION = createSessionId('11111111-1111-4111-8111-111111111111');
 const PERCH_SESSION = createSessionId('22222222-2222-4222-8222-222222222222');
@@ -63,7 +64,7 @@ const CONFIG = {
     adminDiscordChannelId: ADMIN,
 } as unknown as Config; // boundary cast: plain strings stand for the branded ids of a parsed configuration
 
-/** Runs pending promise steps until `condition` holds, and moves the clock by `stepMs` now and then. A missing step fails instead of waiting for ever. */
+/** Runs pending promise steps until `condition` holds, and now and then moves the clock by `stepMs` and lets the event loop turn once. A missing step fails instead of waiting for ever. */
 async function until(what: string, condition: () => boolean, stepMs = 25): Promise<void> {
     for(let turn = 0; turn < 3000; turn += 1) {
         if(condition()) {
@@ -73,6 +74,8 @@ async function until(what: string, condition: () => boolean, stepMs = 25): Promi
         await Promise.resolve();
         if(turn % 50 === 0) {
             jest.advanceTimersByTime(stepMs);
+            // eslint-disable-next-line no-await-in-loop -- a stop waits for a turn of the event loop
+            await eventLoopTurn();
         }
     }
     throw new Error(`never happened: ${what}; errors ${JSON.stringify(mockLogger.error.mock.calls)}`);
@@ -293,14 +296,14 @@ describe('an application whose bot becomes ready', () => {
         app = await createApp();
     }
 
-    /** Stops the application, and builds the next one over what the first one left in the database and in Discord. */
-    async function rebuild(config: Config = CONFIG): Promise<void> {
+    /** Stops the application, or lets the stop that is under way end, and builds the next one over what the first one left in the database and in Discord. */
+    async function rebuild(config: Config = CONFIG, stopping?: ReturnType<typeof stop>): Promise<void> {
         const closing = jest.spyOn(db, 'close');
         const close = closing.getMockImplementation()!;
         // The database is in memory only, so a real close would empty it.
         closing.mockImplementation(() => undefined);
         // Big steps, because a stop waits a while for a turn that has not ended.
-        await finish(stop(), 10_000);
+        await finish(stopping ?? stop(), 10_000);
         closing.mockImplementation(close);
         jest.spyOn(storage, 'openExistingDatabase').mockReturnValue(db);
         discord = fakeDiscord(discord.history);
@@ -361,8 +364,8 @@ describe('an application whose bot becomes ready', () => {
         await until('the sessions are attached', () => discord.events.listenerCount('guildDelete') > 0);
     }
 
-    /** Every prompt that the session read after its opening one, as text. */
-    const prompts = (session: FakeQuery): string[] => session.consumedPrompts.slice(1).map(prompt => JSON.stringify(prompt.message.content));
+    /** Every prompt that the session read after its opening one and has to answer, as text. A note that it only has to know, such as that a perch slot started, is not one. */
+    const prompts = (session: FakeQuery): string[] => session.consumedPrompts.slice(1).filter(prompt => prompt.shouldQuery !== false).map(prompt => JSON.stringify(prompt.message.content));
 
     /** Craig writes `text`, and the session reads it as its next prompt. */
     async function ask(session: FakeQuery, text: string): Promise<void> {
@@ -392,15 +395,19 @@ describe('an application whose bot becomes ready', () => {
         writeChannel(db, { channelId, guildId: HOME, isMuted, isWellKnown, createdAt: AT, updatedAt: AT });
     }
 
-    /** Ends each turn as it comes, until there is no new one for 20 seconds: a slow channel can hold a search up for 15. Returns all prompts after the opening one. */
+    /** Ends each turn as it comes, and acknowledges each note, until there is no new one for 20 seconds: a slow channel can hold a search up for 15. Returns all {@link prompts}. */
     async function answerAll(session: FakeQuery): Promise<string[]> {
-        for(let answered = session.consumedPrompts.length - 1, idle = 0; idle < 20; idle += 1) {
+        for(let read = session.consumedPrompts.length, idle = 0; idle < 20; idle += 1) {
             // eslint-disable-next-line no-await-in-loop -- one turn after the other
             await settle();
             jest.advanceTimersByTime(1000);
-            if(session.consumedPrompts.length - 1 > answered) {
-                answered = session.consumedPrompts.length - 1;
+            const added = session.consumedPrompts.slice(read);
+            if(added.length > 0) {
+                read += added.length;
                 idle = 0;
+            }
+            for(const note of added.filter(prompt => prompt.shouldQuery === false)) {
+                session.emitAck(note);
             }
             session.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
         }
@@ -1300,6 +1307,86 @@ describe('an application whose bot becomes ready', () => {
         const next = await becomeReadyWithPerch();
         expect(await answerAll(next.conversation)).toEqual(isAnswered ? [] : [expect.stringMatching(/#garden .*The roses are out/s)]);
         expect(prompts(next.perch)).toEqual([]);
+    });
+
+    test.each([
+        ['just before a perch slot', '13:04:59', false],
+        ['during a perch slot', '13:04:59', true],
+        ['far from a perch slot', '12:00:00', false],
+    ])('a message in the perch channel %s, whose turn ends while the application stops, is answered exactly once', async (_when, time, isDuringSlot) => {
+        jest.setSystemTime(Date.parse(`2026-01-15T${time}.000Z`));
+        const withPerch = { ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } };
+        await build(withPerch);
+        await storeChannel(GARDEN, false, 'perch-time');
+        const { perch } = await becomeReadyWithPerch();
+        await settle();
+        if(isDuringSlot) {
+            await until('the slot starts', () => prompts(perch).length === 1, 100);
+        }
+        discord.say('The roses are out', 'garden');
+        await settle();
+        if(isDuringSlot) {
+            perch.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
+        }
+        await until('the message reaches the perch session', () => prompts(perch).some(prompt => prompt.includes('The roses are out')));
+
+        const stopping = stop();
+        await settle();
+        expect(stopping.done).toBe(false);
+        const { posts } = discord;
+        perch.emit(frames.resultSuccess({ result: 'I will water them' }));
+        await rebuild(withPerch, stopping);
+        expect(posts).toEqual([{ channel: GARDEN, content: 'I will water them' }]);
+        expect(outbox()).toEqual([]);
+
+        const next = await becomeReadyWithPerch();
+        expect(await answerAll(next.conversation)).toEqual([]);
+        expect(await answerAll(next.perch)).not.toContainEqual(expect.stringContaining('The roses are out'));
+    });
+
+    test('two answers in the perch channel, the second of which waits for a slow post of the first, both go out while the application stops', async () => {
+        const withPerch = { ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } };
+        await build(withPerch);
+        await storeChannel(GARDEN, false, 'perch-time');
+        const { perch } = await becomeReadyWithPerch();
+        await settle();
+        const posting = Promise.withResolvers<undefined>();
+        discord.gate.accept = () => posting.promise;
+        discord.say('The roses are out', 'garden');
+        discord.say('So are the tulips', 'garden');
+        await until('the first message reaches the perch session', () => prompts(perch).length === 1);
+        perch.emit(frames.resultSuccess({ result: 'I will water the roses' }));
+        await until('the second message reaches the perch session', () => prompts(perch).length === 2);
+
+        const stopping = stop();
+        await settle();
+        perch.emit(frames.resultSuccess({ result: 'I will water the tulips' }));
+        await settle();
+        expect(stopping.done).toBe(false);
+        const { posts } = discord;
+        posting.resolve(undefined);
+        await rebuild(withPerch, stopping);
+        expect(posts).toEqual([{ channel: GARDEN, content: 'I will water the roses' }, { channel: GARDEN, content: 'I will water the tulips' }]);
+        const { conversation } = await becomeReadyWithPerch();
+        expect(await answerAll(conversation)).toEqual([]);
+    });
+
+    test('a message that waits behind a perch slot when the application stops is replayed at the next start', async () => {
+        jest.setSystemTime(Date.parse('2026-01-15T13:04:59.000Z'));
+        const withPerch = { ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } };
+        await build(withPerch);
+        await storeChannel(GARDEN, false, 'perch-time');
+        const { perch } = await becomeReadyWithPerch();
+        await until('the slot starts', () => prompts(perch).length === 1, 100);
+        discord.say('The roses are out', 'garden');
+        await settle();
+
+        const stopping = stop();
+        await settle();
+        perch.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
+        await rebuild(withPerch, stopping);
+        const next = await becomeReadyWithPerch();
+        expect(await answerAll(next.conversation)).toEqual([expect.stringMatching(/#garden .*The roses are out/s)]);
     });
 
     test('a report of a lost session that the admin channel cannot take is logged as an error', async () => {
