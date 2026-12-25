@@ -85,12 +85,9 @@ function expired(message: WildDuckMessage, ttlMs: number, now: number): boolean 
 
 /**
  * The inbound preview request handler: what Izzy would read for a message in Review or Quarantine,
- * and its attachments. It only reads: every request fetches the message live from WildDuck, and
- * nothing is flagged, saved or written. Checks, in order: GET only (405); the optional Tailscale
- * login allowlist (403); the path (404); the message read (502 when WildDuck fails); a missing
- * message or a token that is not bound to this folder and uid (one identical 404); the TTL (410).
- * Then the page, or an attachment. A failure building the page is a plain 500 and one error line.
- * Logs carry the folder, uid and status, never the token.
+ * and its attachments. It only reads, live from WildDuck: nothing may be flagged, saved or written.
+ * A missing message and a wrong token must give the same 404, and only a valid token learns that the
+ * link has expired (410). Logs carry the folder, uid and status, never the token.
  */
 export function createInboundPreviewHandler(deps: InboundPreviewHandlerDeps): (request: Request) => Promise<Response> {
     const { wildDuckClient, ttlMs, allowedLogins, mountPath, now } = deps;

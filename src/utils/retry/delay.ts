@@ -1,14 +1,11 @@
 import type { RetryPolicy } from './types';
 
 /**
- * Calculates the retry delay for a given attempt using exponential backoff with jitter.
+ * The wait in milliseconds after a failed attempt: exponential backoff with jitter, capped at
+ * `maxDelayMs` after the jitter.
  *
- * Formula: min(baseDelayMs * backoffMultiplier^(attempt - 1) * (1 + jitterFraction * (random() * 2 - 1)), maxDelayMs)
- *
- * @param attemptNumber - The current attempt number (1-indexed)
- * @param policy - The retry policy containing backoff parameters
- * @param random - Optional random function (defaults to Math.random). Returns value in [0, 1]
- * @returns The calculated delay in milliseconds
+ * @param attemptNumber - The attempt that failed, counted from 1
+ * @param random - Returns a value in [0, 1]
  */
 export const calculateDelay = (
     attemptNumber: number,

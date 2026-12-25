@@ -101,19 +101,14 @@ function changed(detail: string): ApprovedDraftChangedError {
 }
 
 /**
- * Sends an approved `email_send` action: reads its draft (under
- * {@link APPROVED_SEND_CHECK_TIMEOUT_MS} and the executor's `signal`) and submits it only when it
- * is still what the admin approved, so this check can only ever stop a send. It requires the
- * fingerprint recorded at approval, and a draft that is still a draft at the uid, with the
- * approved Message-ID and — on a first send — the approved Date, whose approval marker names this
- * action and which carries no rejection and no amend's `supersededBy`. A mismatch throws {@link ApprovedDraftChangedError}, which
- * settles the action as a permanent failure saying why, except on a resend (`attempt.firstSend`
- * false: the row was claimed before) of a draft that is gone, no longer a draft or another
- * message: an earlier partial submit may have sent it, so that throws an EmailProcessingError,
- * which the executor treats as an unknown outcome and checks Sent Mail for before any resend. A
- * read that fails or times out is logged at warn and re-thrown with a short message that keeps
- * its classification (the executor's ambiguous or retry handling); unparseable params throw a
- * ZodError before any read.
+ * Sends an approved `email_send` action, but only when its draft is still what the admin approved
+ * ({@link messageMismatch}, {@link approvalMismatch}).
+ *
+ * A mismatch throws {@link ApprovedDraftChangedError}, a permanent failure. The exception is any
+ * {@link messageMismatch} (gone, no longer a draft, or another Message-ID) on a resend
+ * (`attempt.firstSend` false): an earlier partial submit may have sent the draft, so that throws an
+ * EmailProcessingError, an unknown outcome, and the executor checks Sent Mail before any resend. A read that fails keeps its classification for the executor ({@link readFailure});
+ * unparseable params throw a ZodError before any read.
  */
 export async function submitApprovedDraft(client: Pick<WildDuckClient, 'getMessage' | 'submitMessage'>, params: Record<string, unknown>, attempt: SendAttempt, signal: AbortSignal): Promise<void> {
     const { uid, messageId, draftDate } = emailSendParamsSchema.parse(params);

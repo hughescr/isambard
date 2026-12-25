@@ -223,13 +223,8 @@ export class BlueskyClient {
     }
 
     /**
-     * Fetch posts from a named feed or AT URI feed.
-     *
-     * Feed name shortcuts:
-     * - `"following"` (or undefined) → user's timeline
-     * - `"for-you"` → Bluesky personal For You feed
-     * - `"discover"` → Bluesky What's Hot discover feed
-     * - Raw `at://` URI → passed through as-is
+     * Fetch posts from a feed: `following` (the default, the account's timeline), `for-you`,
+     * `discover`, or the `at://` URI of any other feed.
      */
     async getFeed(
         feedName?: string,

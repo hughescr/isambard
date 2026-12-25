@@ -1,14 +1,9 @@
 /**
- * Zotero file flows for the agent (#157, design §6.3–§6.4).
- *
- * - `storePdfs` is the one path that puts PDFs into the group: one batched create of the attachment
- *   items, the per-file three-step upload (Zotero's protocol is per file), then one cleanup call for
- *   the uploads that failed, which trashes only placeholders that are unchanged and still empty.
- * - `attachPdfs` gets the bytes from a URL (browser host policy and Zotero's file-size cap) or from
- *   a local file under Izzy's working directory (contained, no-follow read). It stages each PDF
- *   in a private temporary directory before passing the batch to `storePdfs`.
- * - `downloadAttachments` writes stored files to `<root>/zotero-files/<key>/<name>` with a
- *   contained atomic write, reusing an existing copy whose md5 still matches.
+ * Zotero file flows for the agent (#157). `storePdfs` is the one path that puts PDFs into the group.
+ * After a failed upload it trashes only placeholders that are unchanged and still empty. A URL is
+ * fetched under the browser host policy, and a local file is read only under Izzy's working
+ * directory, without following links. Downloads go to `<root>/zotero-files/<key>/<name>`; an
+ * existing copy is used again when its md5 still matches.
  */
 
 import { createHash } from 'node:crypto';

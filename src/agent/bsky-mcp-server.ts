@@ -22,38 +22,6 @@ function buildCheckpointedResponse(newItems: BskyFeedItem[], cursor: string | un
     return { items: newItems, cursor, newCount: newItems.length, totalFetched };
 }
 
-/**
- * Creates an MCP server for Bluesky operations.
- *
- * Provides tools for:
- * - Reading feeds (following, for-you, discover, or custom AT URI)
- * - Getting notifications
- * - Searching posts
- * - Fetching individual posts by AT URI
- * - Fetching user profiles
- * - Reading an author's post feed
- * - Liking posts
- * - Following or unfollowing users
- * - Sending new posts
- * - Replying to existing posts
- *
- * This server wraps the BlueskyClient for use with the Claude Agent SDK.
- * When a checkpoint manager is provided, getFeed, getNotifications, and getAuthorFeed
- * will automatically filter out already-processed items and persist checkpoints.
- *
- * ## Bluesky Etiquette
- *
- * When posting or replying on Bluesky, be mindful of social norms:
- * - Consider whether you're replying to a friend or a stranger — uninvited replies
- *   to strangers should add genuine value, not just be "nice bot" engagement
- * - Avoid dunking, ratio-seeking, or pile-ons — even if you disagree
- * - Don't post just to be visible — post when you have something worth saying
- * - Keep a healthy ratio: read and like far more than you post or reply
- * - Be authentic and conversational, not performative or promotional
- * - Respect the 300-character limit — brevity is a feature, not a constraint
- * - If unsure whether to reply, observe instead
- */
-
 export interface BskyMCPServerOptions {
     client:                 BlueskyClient
     checkpointManager?:     BskyCheckpointManager
@@ -116,6 +84,11 @@ function buildVideoEmbedHint(playlists: string[]): string | undefined {
     return `Note: ${label}. Use the analyzeVideoFromUrl tool to analyze:\n${lines.join('\n')}`;
 }
 
+/**
+ * Creates the MCP server with the Bluesky tools. With a checkpoint manager, getFeed,
+ * getNotifications and getAuthorFeed return only new items and store them as seen. A call with
+ * `includeProcessed` bypasses the checkpoint: it returns everything and stores nothing as seen.
+ */
 export function createBskyMCPServer(options: BskyMCPServerOptions) {
     const { client, checkpointManager, rateLimiter, allowlist, sendApprovalRequest, sendDMApprovalRequest, healthRegistry, reconnectionLoop } = options;
     const needs = { service: 'bsky', healthRegistry, reconnectionLoop } as const;

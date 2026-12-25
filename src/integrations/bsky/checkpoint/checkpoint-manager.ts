@@ -46,16 +46,12 @@ function rememberIds<T>(remembered: readonly string[] | undefined, items: readon
 }
 
 /**
- * Manages Bluesky checkpoints for tracking processed feed posts, notifications and DMs.
- * Persists them in the operational-state store (src/storage/operational-state.ts), not as memories.
- * An absent or invalid stored checkpoint counts as an empty one.
+ * Remembers which feed posts, notifications and DMs were processed, in the operational-state store. An
+ * absent or invalid stored checkpoint counts as an empty one.
  *
- * Each write reads the row, changes it and stores it without an `await` in between, so that two
+ * Each write must read the row, change it and store it without an `await` in between, so that two
  * calls at the same time lose nothing of each other. The methods are `async` only so that a
  * failure of the store rejects instead of throwing at the call.
- *
- * Keys, all in the `bsky` partition: `feeds/{sanitizedFeedName}/checkpoint`,
- * `notifications/checkpoint` and `dm/checkpoint`.
  */
 export class BskyCheckpointManager {
     private readonly store: OperationalStateStore;
@@ -122,12 +118,8 @@ export class BskyCheckpointManager {
      * The conversations with an unread message that is not stored as seen yet. Only reads: call
      * {@link markDirectMessagesSeen} once the batch has been handed over.
      *
-     * Dedupe is per-message (`lastMessage.id`), not per-conversation: a new message arriving in
-     * an already-seen conversation raises the conversation again rather than being permanently
-     * suppressed by a stale convo-id key. A conversation with `unreadCount === 0` or no
-     * `lastMessage` is never a new event.
-     *
-     * @param convos - All fetched conversations
+     * What counts as seen is the newest message, not the conversation, so that a new message in a
+     * conversation already seen raises it again.
      */
     async findNewDirectMessages(convos: BskyConversation[]): Promise<ConversationWithMessage[]> {
         const { value: stored } = this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);

@@ -1,8 +1,5 @@
 /**
- * Zotero Error Classes
- *
- * Hierarchical error classes for the Zotero Web API v3 integration (#157), plus the Crossref and
- * arXiv metadata lookups it uses. All errors extend ZoteroError which extends IsambardError.
+ * The errors of the Zotero integration (#157) and of the Crossref and arXiv lookups it uses.
  *
  * Messages are written for Izzy to act on. No message or context ever carries the API key or a
  * request header, nor the text of a server's answer: that goes into the text for the reader

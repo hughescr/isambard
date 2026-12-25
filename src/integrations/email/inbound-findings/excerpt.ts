@@ -18,14 +18,12 @@ const MAX_EXCERPT_UNITS = 1000;
 const HIGH_SURROGATE = /[\uD800-\uDBFF]/u;
 
 /**
- * The excerpt the Discord card shows (`truncate` from lodash-es, exactly as the card builds it) and
- * where it ends in `bodyText`. Text that is still over 1000 UTF-16 units after that is cut again, on
- * a code-point boundary, to at most 1000 units including the omission.
+ * The excerpt the Discord card shows, at most 1000 UTF-16 units including the omission, and where it
+ * ends in `bodyText`.
  *
- * `end` is the number of UTF-16 units of `bodyText` that `text` reproduces before the omission
- * lodash appended. lodash counts Unicode symbols, so `end` cannot be computed from `length` alone;
- * it is read off the returned text instead. `size` counts symbols the way `truncate` does, which
- * tells a cut string apart from one that merely ends in dots.
+ * `end` is the number of UTF-16 units of `bodyText` that `text` reproduces before the omission. lodash
+ * counts Unicode symbols, so `end` cannot be computed from `length`. `size` counts as `truncate` does,
+ * which tells a cut string apart from one that merely ends in dots.
  */
 export function cardExcerpt(bodyText: string, length: number = DEFAULT_EXCERPT_LENGTH): { text: string, end: number } {
     const text = truncate(bodyText, { length });

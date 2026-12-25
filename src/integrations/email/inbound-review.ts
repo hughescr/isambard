@@ -17,15 +17,13 @@ export interface InboundReview {
 }
 
 /**
- * The review of an email as `getEmailContent` gives it to Izzy: `email` is what
- * `wildDuckClient.getFullMessage` returns, so the text, the cut and the attachments are the ones
- * Izzy gets. The card excerpt is taken from the cut `bodyText`, as the card builds it, but ends no
- * later than the cut: the generated "[body truncated: …]" line after the cut is not in the body.
+ * The review of an email as `getEmailContent` gives it to Izzy: `email` must be what
+ * `wildDuckClient.getFullMessage` returns. The card excerpt ends no later than the cut, because the
+ * generated "[body truncated: …]" line after it is not in the body.
  *
- * The tool joins its lines with newlines and trims the whole answer. The body is the last thing in
- * it only when it was not cut (no full-body line follows) and the message has no attachments (an
- * attachment always adds the heading and at least one line, even when saving it failed); then
- * whatever `trim` removes from its end never reaches Izzy, so it is not shown here either.
+ * The tool trims its whole answer, and the body is the last thing in it when it was not cut and the
+ * message has no attachments. Then what `trim` removes never reaches Izzy, so it is not shown here
+ * either.
  */
 export function analyzeInboundEmail(email: WildDuckEmailMetadata): InboundReview {
     const body = email.fullBodyText ?? (email.attachmentMeta.length === 0 ? email.bodyText.trimEnd() : email.bodyText);

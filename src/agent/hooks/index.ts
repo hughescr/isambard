@@ -7,23 +7,8 @@
 import type { HookCallbackMatcher, HookEvent } from '@anthropic-ai/claude-agent-sdk';
 
 /**
- * Merges multiple hook maps into a single map, concatenating arrays for any
- * overlapping HookEvent keys.
- *
- * When two maps both register callbacks on the same event, both sets of
- * HookCallbackMatchers are preserved in the output in the order the maps were
- * provided. Empty or undefined maps are skipped.
- *
- * @param maps - Two or more partial hook maps to merge
- * @returns A single merged partial hook map
- *
- * @example
- * ```typescript
- * const merged = mergeHookMaps(
- *   createSessionLifecycleHooks(),
- *   createCompactionHooks(sink),
- * );
- * ```
+ * Merges hook maps into one. Maps that register on the same event all keep their callbacks, in the
+ * order given.
  */
 export function mergeHookMaps(...maps: (Partial<Record<HookEvent, HookCallbackMatcher[]>> | null | undefined)[]): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     const result: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {};

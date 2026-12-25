@@ -51,13 +51,9 @@ async function cancelQuietly(body: ReadableStream<Uint8Array>): Promise<void> {
 }
 
 /**
- * Returns `response` with its deadline tied to its body: the deadline stands down when the body
- * ends, fails or is cancelled, so the deadline keeps covering a slow body read by the caller yet
- * never outlives the response. A response with no body has nothing left to guard, so its deadline
- * stands down at once and the response is returned as is.
- * @param response The response whose body the deadline guards
- * @param deadline The deadline that was armed for the request
- * @returns A response with the same status, status text and headers whose body settles the deadline
+ * Returns `response` with the request's deadline tied to its body, so that the deadline still covers a
+ * slow body read by the caller but never outlives the response. It stands down when the body ends,
+ * fails or is cancelled, or at once when there is no body.
  */
 export function clearDeadlineWhenBodySettles(response: Response, deadline: Deadline): Response {
     if(response.body === null) {

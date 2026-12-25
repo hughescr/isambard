@@ -1,23 +1,17 @@
 /**
- * HTTP core for the Zotero Web API v3 (#157, design §4.1).
+ * HTTP core for the Zotero Web API v3 (#157).
  *
- * - **Library pinning.** Every API URL is `<baseUrl>/groups/<groupId><path>`, with the prefix
- *   computed once from a validated positive integer, or the one global schema endpoint
- *   `/items/new`. There is no code path that builds `/users/...`, and there is no DELETE or PUT verb:
- *   the method type excludes them and a runtime guard rejects them through a cast.
- * - **Headers.** `Zotero-API-Key`, `Zotero-API-Version: 3` and a `User-Agent` on every API call. The
- *   key never appears in a log, an error message or an error context: errors are built from the
- *   status, the library-relative path and the response body only. Requests to a storage host
+ * - **One library.** Every API URL is under `/groups/<groupId>`, or is the one global schema endpoint
+ *   `/items/new`. Nothing may build `/users/...`, and there is no DELETE or PUT verb.
+ * - **The key** must never appear in a log, an error message or an error context, so errors are built
+ *   from the status, the library-relative path and the response body only. Requests to a storage host
  *   (`external`) carry no Zotero header at all.
  * - **One shared deadline.** `Backoff` (any response) and `Retry-After` (429/503) extend a single
- *   not-before time and never shorten it. A gate runs immediately before every send, retries and
- *   concurrent requests included; if the remaining wait exceeds `maxWaitMs` the call fails fast with
- *   `ZoteroRateLimitError({ overBudget: true })` instead of sleeping.
- * - **Retry.** `retryAsync` with its default policy (3 attempts, 1 s base, 30 s cap). Within-budget
- *   rate limits are retried for every method (the server did not process the request) after the
- *   usual backoff, because the gate waits for the rest. Server errors, timeouts and network failures
- *   are retried only for idempotent requests: a retried write after an unseen success would fail or
- *   show a false conflict.
+ *   not-before time and never shorten it. Every send waits for it, retries included; a wait longer
+ *   than `maxWaitMs` fails at once with `ZoteroRateLimitError({ overBudget: true })`.
+ * - **Retry.** Rate limits are retried for every method, because the server did not process the
+ *   request. Server errors, timeouts and network failures are retried only for idempotent requests: a
+ *   retried write after an unseen success would fail or show a false conflict.
  */
 
 import type { z } from 'zod';

@@ -29,18 +29,11 @@ interface WindowAppendResult {
 type ConversationSearch = { conversation: BskyConversation } | { conversation?: undefined, truncated: boolean };
 
 /**
- * Bluesky history provider for the cross-platform history system.
+ * A person's Bluesky history: their DM conversation, or their posts (the default).
  *
- * Reads the source named by the coordinator's `BskyHistoryQuery` scope:
- * - `direct-conversation`: the DM conversation that includes `participantDid`.
- * - `author-feed` (and no scope): the person's author feed.
- *
- * Feed and DM cursors are scanned in reverse chronological order through the
- * requested inclusive window. Scans stop when their lower boundary proves older
- * pages irrelevant, their cursor exhausts, the entry cap is reached, or their
- * local page cap is reached; any potentially relevant remainder is `truncated`.
- * Conversation discovery follows a separately bounded cursor scan, so an absent
- * participant is only complete once discovery cursor exhaustion proves it.
+ * Every scan has a page cap. When a cap, and not the end of the window or of the data, stops it, the
+ * result is `truncated`. That includes the search for the conversation: a person without one is a
+ * complete answer only when all conversations were searched.
  *
  * A failed API call is reported as `unavailable`, never as an empty result.
  */

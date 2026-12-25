@@ -1,9 +1,5 @@
 /**
  * Process-level error boundary handlers.
- *
- * Registers handlers for `unhandledRejection` and `uncaughtException` so that
- * all unhandled async and synchronous errors are logged with structured context
- * before the process exits.
  */
 
 /**
@@ -24,18 +20,9 @@ export interface ErrorBoundaryRegistration {
 }
 
 /**
- * Registers process-level error boundary handlers to ensure all unhandled
- * rejections and uncaught exceptions are logged with structured context.
- *
- * - `unhandledRejection`: logs the rejection reason; does NOT exit (Node.js
- *   will terminate automatically if no other handler is present in newer versions).
- * - `uncaughtException`: logs the error then calls `process.exit(1)` to ensure
- *   the process terminates after an unrecoverable synchronous exception.
- *
- * Returns an `unregister()` function that removes both handlers.
- *
- * @param boundaryLogger - Structured logger to use for error output
- * @returns Registration object with an `unregister()` method
+ * Logs every unhandled rejection and uncaught exception of the process. After an uncaught exception
+ * the process exits with 1. After an unhandled rejection it goes on running: without this handler the
+ * runtime would end it.
  */
 export function registerErrorBoundaries(boundaryLogger: ErrorBoundaryLogger): ErrorBoundaryRegistration {
     const rejectionHandler = (reason: unknown, _promise: Promise<unknown>): void => {

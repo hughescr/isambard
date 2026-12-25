@@ -1,13 +1,10 @@
 /**
- * addPapers (#157, design §6.2): add papers by DOI, arXiv id or URL, batch-first.
+ * addPapers (#157): add papers by DOI, arXiv id or URL, in batches: at most two Crossref and two
+ * arXiv rounds (the second only for identifiers found on fetched pages), one create for all new
+ * papers, then their PDFs.
  *
- * Per call: at most two Crossref and two arXiv resolver rounds (the second round only for identifiers
- * found on fetched pages; each arXiv round is one export API request, or on fallback one abs-page
- * request per id), one paged scan of the library for duplicates, one create for all new parents,
- * then the PDFs through `storePdfs` (one create, per-file upload, one cleanup).
- *
- * Duplicates are found by identity keys (DOI, arXiv id, URL) compared against a complete transient
- * scan of the library, because Zotero's search does not look at DOI, archiveID, url or extra. An item
+ * Duplicates are found by identity keys (DOI, arXiv id, URL) compared against a complete scan of the
+ * library, because Zotero's search does not look at DOI, archiveID, url or extra. An item
  * added by a link that led to another address keeps the link in `extra`, as a key too. If the scan
  * fails nothing is created. The whole call holds the shared lock, so the two sessions cannot
  * race between the scan and the create. An item that a person adds in between is not seen.

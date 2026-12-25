@@ -1,18 +1,10 @@
 /**
- * Health-gated poller (Q8) that raises an accumulate notification exactly once per batch of
- * newly-unread Bluesky DM conversations. Mirrors `presence/manager.ts`'s idempotent
- * `start()`/`stop()` shape: a second `start()` while running is a no-op, and `stop()` before any
- * `start()` is a no-op.
+ * Polls Bluesky for new unread DMs, while the service is available, and raises one notification, which
+ * does not wake Izzy, for each batch of conversations with a new message. A second `start()`, or a
+ * `stop()` before any start, does nothing.
  *
- * Each tick is fully self-contained: skip entirely when `!healthRegistry.isAvailable('bsky')`,
- * otherwise list unread conversations, pick those whose newest message is not stored as seen
- * (`BskyCheckpointManager.findNewDirectMessages`), and store them as seen
- * (`markDirectMessagesSeen`) only after the notice about them was accepted. When the batch of
- * newly-unread conversations is non-empty, `notify()` is called exactly once (never per-convo),
- * keyed on every message id of the batch (under source `bsky-dm`), so the bridge's dedupe set drops
- * a repeat of the very same batch but never a batch with a message it has not announced. A tick that throws or rejects (a transient Bluesky API failure, most likely, or a
- * throwing health check) is caught and logged, never propagated into the `setInterval` callback;
- * the tick promise itself can never reject, even when the logger throws.
+ * The conversations are stored as seen only after the notification was accepted, so none is lost;
+ * its key ({@link batchKey}) keeps a repeat of the same batch from being announced again.
  *
  * @module integrations/bsky/dm-poller
  */

@@ -53,13 +53,10 @@ const DATABASE_OPEN_GUIDANCE = {
 } satisfies Record<DatabaseOpenRefusalReason, string>;
 
 /**
- * Error thrown when the SQLite database fails a startup check: its directory, file or side files
- * are open to other users, WAL cannot be set, `quick_check` or `foreign_key_check` reports a
- * problem or fails to run (the SQLite error is the `cause`), or the file's schema version is newer
- * than the code knows, or the existing-only opener was given a missing file. The store fails
- * closed; the message gives guidance for the particular reason. What SQLite says (the text of the
- * `cause`, or the damage `report` of a check) is only in the text for the reader
- * ({@link withReaderText}), because the log must not hold it.
+ * Error thrown when the SQLite database fails a startup check (`src/storage/sqlite/open.ts`). The
+ * message gives guidance for the reason. What SQLite says (the text of the `cause`, or the damage
+ * `report` of a check) is only in the text for the reader ({@link withReaderText}), because the log
+ * must not hold it.
  */
 export class DatabaseOpenRefusedError extends StorageError {
     declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };

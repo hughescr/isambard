@@ -301,11 +301,10 @@ function loadCandidates(db: Database, source: MemoryQuerySource, candidates: rea
 }
 
 /**
- * Scores every live state memory from compact rows and returns the best `maxItems` (default 50),
- * best first; ties keep their order in the layer listing. A memory's recency is measured from the
- * later of its last access and its `updatedAt`, so an edit counts as recent as much as a read does,
- * and a never-read memory is measured from `updatedAt`. Only the winners' bodies and tags are
- * loaded; a winner that fails validation or vanishes is replaced by the next-ranked candidate.
+ * The best `maxItems` (default 50) live state memories by score, best first; ties keep their order in
+ * the layer listing. A memory's recency counts from the later of its last access and its `updatedAt`,
+ * so an edit counts as much as a read. Only the winners' bodies are loaded, and a winner that fails
+ * validation is replaced by the next one.
  * @throws {ValidationError} If `maxItems` is not a non-negative integer
  * @internal
  */

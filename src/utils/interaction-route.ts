@@ -32,13 +32,8 @@ interface EncodeCustomIdParams {
 }
 
 /**
- * Encode a Discord interaction route as `prefix:id` or `prefix:id:value`.
- *
- * `prefix` and `id` are each validated as a single route segment (non-empty, no embedded `:`)
- * so the result round-trips unambiguously through `parseCustomId` — an id containing a `:` would
- * otherwise be mistaken for an id/value split on decode. `value`, if given, is appended verbatim
- * and is never validated or re-split, since it is read directly by the handler that owns it (a
- * free-text question answer, an email folder name).
+ * Encode a Discord interaction route as `prefix:id` or `prefix:id:value`, so that `parseCustomId` gives
+ * the same parts back.
  *
  * @throws {z.ZodError} If `prefix` or `id` is empty or contains a `:`.
  */
@@ -50,13 +45,9 @@ export function encodeCustomId(params: EncodeCustomIdParams): CustomId {
 }
 
 /**
- * Parse a raw Discord customId into `{ prefix, id, value? }`.
- *
- * Splits on the FIRST `:` (the prefix boundary) and then the SECOND `:` (the id boundary);
- * `value` is everything after the second `:`, taken verbatim and never re-split, which preserves
- * embedded colons in free-text values (e.g. a question's typed-in answer). Neither `id` nor
- * `value` is trimmed. Returns `undefined` when `raw` has no `:`, or when the prefix or id
- * segment it implies would be empty.
+ * Parse a raw Discord customId into `{ prefix, id, value? }`. `value` is everything after the second
+ * `:`, verbatim, because it can be free text that contains colons. Neither `id` nor `value` is
+ * trimmed. Returns `undefined` when `raw` has no `:`, or when its prefix or id is empty.
  */
 export function parseCustomId(raw: string): ParsedCustomId | undefined {
     const firstColon = raw.indexOf(':');

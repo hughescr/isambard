@@ -32,14 +32,8 @@ interface ImageContentBlock {
 type ContentBlock = TextContentBlock | ImageContentBlock;
 
 /**
- * Build multimodal content blocks for Anthropic API.
- *
- * Images are placed before the text block as this is optimal for Claude's processing.
- * The order matches Anthropic's best practices for multimodal input.
- *
- * @param text The text content
- * @param images Optional array of fetched images to include
- * @returns Array of content blocks (images first, then text)
+ * Build the content blocks of a message with images. The images come before the text, as Anthropic
+ * recommends for multimodal input.
  */
 export function buildMultimodalContent(
     text: string,

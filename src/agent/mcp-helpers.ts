@@ -42,16 +42,8 @@ export function mcpTextResult(text: string): CallToolResult {
 }
 
 /**
- * Creates a structured error result for when a service is unavailable.
- *
- * Derives an error category from the health state, includes last error and
- * offline duration, and speaks of reconnection only when the service has a loop for it, which it
- * triggers.
- *
- * @param service          - The service name (e.g. 'bsky', 'email')
- * @param entry            - The current health entry for the service
- * @param reconnectionLoop - The reconnection loop of the service to trigger immediately, if it has one
- * @returns CallToolResult with isError: true and a human-readable description
+ * The error result for a tool whose service is unavailable. It also triggers `reconnectionLoop` at
+ * once, and speaks of reconnection only when the service has such a loop.
  */
 export function mcpServiceUnavailableResult(
     service: ServiceName,
@@ -96,16 +88,8 @@ export function mcpServiceUnavailableResult(
 }
 
 /**
- * Checks whether a service is available and returns a structured error result if not.
- *
- * Returns `undefined` when the service is available so callers can proceed.
- * Returns a {@link CallToolResult} with `isError: true` when the service is
- * unavailable, optionally triggering an immediate reconnection.
- *
- * @param registry         - The service health registry
- * @param service          - The service name to check
- * @param reconnectionLoop - Optional reconnection loop to trigger if offline
- * @returns `undefined` if available, otherwise an error {@link CallToolResult}
+ * `undefined` when the service is available, else its error result, after triggering
+ * `reconnectionLoop` ({@link mcpServiceUnavailableResult}).
  */
 export function checkServiceHealth(
     registry: ServiceHealthRegistry,
@@ -120,18 +104,10 @@ export function checkServiceHealth(
 }
 
 /**
- * Checks whether a primary service and its approval service are both available
- * for write operations that require admin approval via Discord.
+ * {@link checkServiceHealth} for a write that an admin may have to approve: it also refuses when only
+ * `approvalService`, which shows the approval card, is down.
  *
- * Returns `undefined` when both services are available. Returns a structured
- * error result if either service is unavailable, with a tailored message when
- * only the approval service is down.
- *
- * @param registry         - The service health registry
- * @param primaryService   - The service performing the write (e.g. 'bsky')
- * @param approvalService  - The service needed for admin approval (e.g. 'discord')
- * @param reconnectionLoop - Optional reconnection loop to trigger if primary is offline
- * @returns `undefined` if both available, otherwise an error {@link CallToolResult}
+ * @param reconnectionLoop - The loop of `primaryService`; nothing is triggered for `approvalService`
  */
 export function checkWriteServiceHealth(
     registry: ServiceHealthRegistry,

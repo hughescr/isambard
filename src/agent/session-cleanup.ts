@@ -7,13 +7,8 @@
 import type { SystemEvent } from './types';
 
 /**
- * Extracts session ID from a system init event.
- *
- * The Claude SDK emits a system event with subtype 'init' at the start of each query,
- * which contains the session_id field.
- *
- * @param event - Stream event from the SDK (unknown type for flexibility)
- * @returns Session ID if found, undefined otherwise
+ * The session ID in the 'init' system event that the SDK emits at the start of each query, or
+ * undefined for any other event.
  */
 export const extractSessionId = (event: unknown): string | undefined => {
     if(!(typeof event === 'object' && event !== null)) {

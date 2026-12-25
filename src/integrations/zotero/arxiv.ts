@@ -1,28 +1,21 @@
 /**
- * Batch arXiv lookup (#157, design §5.3; abs-page fallback #177): one Atom query to the export API
- * for every id in a call, parsed with htmlparser2 in XML mode and mapped to Zotero `preprint`
- * items. Ids arXiv does not know are simply absent (arXiv answers them with an error entry, which
- * is skipped).
+ * Batch arXiv lookup (#157): one query to the export API for all ids in a call. Ids arXiv does not know
+ * are absent from the result.
  *
- * When the export API is throttled (429), failing (5xx) or breaks in transit (a rejected fetch, a
- * timeout, or a body that fails mid-read), the lookup falls back to one `https://arxiv.org/abs/<id>`
- * request per id, read through the Highwire `citation_*` tags and mapped through the same
- * `mapEntry`, so both sources give the same item identity (preprint, `10.48550/arXiv.<id>` DOI,
- * `arXiv:<id>` archive id, abs URL). The abs page has no journal reference, and its journal DOI
- * (when one exists) only ever appears as `Published version DOI:` in `extra`. Any other API error
- * (a 4xx besides 429) is final: there is no fallback. When the abs page fails too, the one error
- * names both failures; partial fallback results are discarded.
+ * When the export API is throttled (429), failing (5xx) or breaks in transit, the lookup falls back
+ * to one `https://arxiv.org/abs/<id>` request per id (#177). Both sources must give the same item
+ * identity, so both go through `mapEntry`; the abs page has no journal reference. Any other API error
+ * is final. When the abs page fails too, the one error names both failures, and partial results are
+ * discarded.
  *
- * Both hosts are called through the injected `fetch` (the global one by default), the same trust as
- * the export API call. Abs URLs are built only from the fixed prefix and an id that already passed
- * `normalizeArxivId`; nothing the page says is ever fetched (`pdfUrl` is always built from the id).
+ * Abs URLs are built only from the fixed prefix and an id that already passed `normalizeArxivId`;
+ * nothing the page says may be fetched (`pdfUrl` is always built from the id).
  *
- * arXiv asks for at most one request every 3 s. Each request, API or abs, reserves its slot before
- * sending (`#reserveSlot`), so concurrent lookups queue behind each other instead of bursting, and
- * the 3 s spacing is shared by both hosts. An integer `Retry-After` on a non-OK response starts a
- * per-host cooldown held in memory (a restart clears it, a later shorter one never shortens it, and
- * there is no cap): during an API cooldown lookups go straight to the abs pages, and during an abs
- * cooldown a needed fallback fails at once. Nothing sleeps to wait out a `Retry-After`.
+ * arXiv asks for at most one request every 3 s. Both hosts share that spacing, and each request
+ * reserves its slot before sending, so concurrent lookups queue instead of bursting. An integer
+ * `Retry-After` on a non-OK response starts a cooldown of that host, held in memory only: during an
+ * API cooldown lookups go straight to the abs pages, and during an abs cooldown a needed fallback
+ * fails at once. Nothing sleeps to wait out a `Retry-After`.
  */
 
 import { DomUtils, parseDocument } from 'htmlparser2';

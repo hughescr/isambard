@@ -1,11 +1,9 @@
 /**
- * Citation metadata from the `<head>` of an arbitrary page (#157, design §5.4). Pure: the agent
- * layer fetches the page under the browser host policy and passes the (possibly truncated) HTML
- * prefix in. Parsing stops at `</head>` or `<body>`; a prefix cut mid-tag is not an error.
+ * Citation metadata from the `<head>` of an arbitrary page (#157). It never fetches: the agent layer
+ * does that under the browser host policy. The HTML may be cut off anywhere, also in a tag.
  *
- * The page may name a DOI (`citation_doi`, a DOI-shaped `dc.identifier`, `prism.doi`) or an arXiv id
- * (`citation_arxiv_id`), which the caller resolves through Crossref or arXiv. Otherwise the Highwire
- * `citation_*` tags, then `og:*` tags and `<title>`, describe the item directly.
+ * When the page names a DOI or an arXiv id, the caller resolves that through Crossref or arXiv.
+ * Otherwise the Highwire `citation_*` tags, then `og:*` tags and `<title>`, describe the item.
  */
 
 import { Parser } from 'htmlparser2';

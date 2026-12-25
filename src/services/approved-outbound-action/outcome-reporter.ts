@@ -56,21 +56,15 @@ export interface ApprovedActionOutcomeReporter {
 }
 
 /**
- * Report executed/failed approved actions from their durable outbox marker
- * (`outcomeReportPending`), independently of sending. Because every pass reads the outcome to
- * report from the row itself, a restart, an unavailable Discord or a conductor that refuses the
- * notification only delays the report — it is retried on a later pass — and never re-sends the
- * action. Passes run on a {@link createSingleFlightLoop}, so they never overlap and each card
- * edit (retries included) finishes before the next pass reads the rows again: a card therefore
- * always ends on the latest recorded outcome, never on an older attempt's.
+ * Report the outcomes of approved actions from their durable marker (`outcomeReportPending`),
+ * independently of sending: whatever fails here only delays the report and never sends the action
+ * again.
  *
- * The same pass escalates outcomes that have stayed unknown for {@link ESCALATE_AFTER_MS} (#125),
- * from the same listing query, so the scan costs no extra read: each such row — whether or not
- * its interim report has been delivered yet — is conditionally marked escalated with its report
- * pending, then delivered like any other report — its card
- * redrawn with the admin's controls, and the admin pinged once. Escalation edits a card only on
- * this loop, so it can never land over a later outcome. Nothing else changes: the row stays
- * `unverified` and its destination checks go on until a check or the admin decides it.
+ * The same pass escalates outcomes that have stayed unknown for {@link ESCALATE_AFTER_MS} (#125).
+ *
+ * Passes never overlap, and each card edit finishes before the next pass reads the rows again, so a
+ * card always ends on the latest recorded outcome. For the same reason an escalation may edit a card
+ * only on this loop.
  */
 export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeReporterDeps): ApprovedActionOutcomeReporter {
     const { backend, deliver, logger, now = Date.now } = deps;

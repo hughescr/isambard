@@ -229,13 +229,12 @@ export class ContactBackend {
     }
 
     /**
-     * Apply one change to an existing contact: the new identifiers are added (one that exists
-     * already, normalized, is skipped), then the named ones are removed, then the notes are
-     * replaced. The result is written once, so a refused change leaves the contact as it was.
+     * Apply one change to an existing contact. Identifiers are added before others are removed, and a
+     * refused change leaves the contact as it was.
      *
      * @param createdAt when the contact to change was created, when somebody chose it earlier. It
      *   stays the same through every edit, so only another contact under the id counts as not found
-     * @throws {ContactNotFoundError} if the contact does not exist
+     * @throws {ContactNotFoundError}
      * @throws {ContactLastIdentifierError} if the change would leave no identifiers
      * @throws {ZodError} if the changed contact is not a valid contact
      */
@@ -311,15 +310,9 @@ export class ContactBackend {
     }
 
     /**
-     * Resolve an identifier to an existing contact, or create a new contact if none exists. Call
+     * Resolve an identifier to an existing contact (the first by person id), or create one. Call
      * inside a transaction, so that the lookup, the choice of a free person id and the write
-     * cannot interleave with another writer.
-     *
-     * @param platform - The platform type of the identifier (e.g., 'email', 'bsky')
-     * @param value - The identifier value (e.g., 'alice@example.com')
-     * @param displayName - Display name for the new contact (used only if creating)
-     * @param opts - Optional notes for the new contact
-     * @returns The existing (first by person id) or newly created contact
+     * cannot interleave with another writer. `displayName` and `opts` apply only to a new contact.
      */
     findOrCreate(
         platform: PlatformType,
@@ -366,10 +359,9 @@ export class ContactBackend {
     }
 
     /**
-     * Stores a new contact under the first free person id among `baseId`, `baseId-2`, `baseId-3`,
-     * …, choosing the id and writing the contact and its identifiers in one transaction, so a
-     * concurrent writer cannot take the id in between. Unlike {@link findOrCreate} it never looks
-     * the identifiers up: an explicitly created contact may share an identifier with another.
+     * Stores a new contact under the first free person id among `baseId`, `baseId-2`, `baseId-3`, ….
+     * Unlike {@link findOrCreate} it never looks the identifiers up: an explicitly created contact may
+     * share an identifier with another.
      *
      * @returns The person id the contact was stored under
      * @throws {ContactNoIdentifiersError} if the contact has no identifiers

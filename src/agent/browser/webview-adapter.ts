@@ -1,16 +1,9 @@
 /**
- * WebView Adapter — wraps Bun.WebView behind the BrowserAdapter interface.
+ * {@link BrowserAdapter} over Bun.WebView, on macOS only.
  *
- * Key responsibilities:
- *  - Lazy init: constructs Bun.WebView only on first method call.
- *  - Platform precheck: rejects on non-macOS hosts.
- *  - Evaluate mutex: serializes evaluate() calls (Bun.WebView only allows one at a time).
- *  - Console ring buffer: captures up to 200 page console entries (cleared on reinit).
- *  - Idempotent close(): safe to call multiple times; re-initialises on next call.
- *  - Scroll pre-validation: rejects NaN/Infinity before touching the view.
- *  - Navigate timeout recovery: races navigate() against navigationTimeoutMs; on timeout
- *    calls reload() up to 2 more times; on third timeout closes the view so lazy-reinit
- *    fires on the next tool call.
+ * The view is created by the first call that needs it, and again after a close or after a navigation
+ * that timed out for good; the captured console entries start empty then. Bun.WebView allows one
+ * evaluate() at a time, so those calls wait for each other.
  */
 import { logger } from '@hughescr/logger';
 import type { BrowserAdapter, ClickOptions, ConsoleLogEntry } from './types';
@@ -99,11 +92,8 @@ const timerDelay: DelayFn = (ms, signal) => new Promise<void>((resolve) => {
 /**
  * Creates a BrowserAdapter wrapping a Bun.WebView instance.
  *
- * @param config         - Browser configuration (no size caps — those live in the MCP layer).
- * @param webViewFactory - Optional factory for tests to inject a fake WebView.
- *                         Defaults to `(opts) => new Bun.WebView(opts)`.
- * @param delayFn        - Optional async delay function for tests to inject a fake timer.
- *                         Defaults to a real setTimeout-based delay.
+ * @param webViewFactory - For tests: makes a fake WebView.
+ * @param delayFn        - For tests: a fake timer.
  */
 export function createWebViewAdapter(
     config: WebViewAdapterConfig,
@@ -209,16 +199,11 @@ export function createWebViewAdapter(
     }
 
     // ---- Navigate with timeout recovery ----
-    // Races navigate/reload against navigationTimeoutMs.
-    // On each timeout: log a warning, swallow the hanging promise to prevent unhandled rejection,
-    // then try again (reload or navigate retry depending on what the previous call did).
-    // After 3 consecutive timeouts: close the view and throw. Lazy-reinit on next call.
+    // Tries three times, each for at most navigationTimeoutMs; after the third it closes the view and throws.
     //
-    // Implementation note: Bun.WebView may use different pending slots for navigate()
-    // (m_pendingNavigate) and reload() (m_pendingMisc). If reload() throws a /pending/i
-    // error synchronously when the original navigate() is still outstanding, we fall back
-    // to closing+reiniting and calling navigate(url) again — same escalation shape, cleaner
-    // against a stuck pending slot.
+    // A retry is a reload(). Bun.WebView may use different pending slots for navigate()
+    // (m_pendingNavigate) and reload() (m_pendingMisc), so reload() can throw a /pending/i error while
+    // the first navigate() still hangs. startAttempt then navigates again in a new view.
     async function navigateWithTimeout(url: string): Promise<void> {
         let v = ensureView();
         const timeoutMs = config.navigationTimeoutMs;

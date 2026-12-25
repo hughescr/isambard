@@ -83,14 +83,10 @@ const htmlPartsSchema = z.array(z.string());
 
 /**
  * Whether a stored draft has a real HTML part. A non-empty `html` proves nothing: WildDuck's
- * indexer synthesises `<p>…</p>` HTML for every plain-text message. So a draft has an HTML part
- * only when its metaData carries a well-formed `htmlSha256` (written with the upload of a new UID
- * whose HTML Isambard rendered) and its stored HTML hashes to it. The stored HTML is WildDuck's
- * parts joined with a newline (as the draft summary and the preview join them) with CRLF read as
- * LF: the only change WildDuck makes to an HTML part Isambard uploads (trimmed, CR-free) is the
- * CRLF line breaks its MIME encoding gives quoted-printable and 7bit parts. No marker is `none`;
- * a marker that is malformed, or that a missing, empty or different HTML does not match, is
- * `unverified`. Never throws.
+ * indexer synthesises `<p>…</p>` HTML for every plain-text message. So the HTML counts only when it
+ * hashes to the `htmlSha256` that was stored with the upload; without that marker the state is
+ * `none`, and with one that does not match it is `unverified`. CRLF is read as LF, which is the only
+ * change WildDuck makes to an HTML part that Isambard uploads (trimmed, CR-free). Never throws.
  */
 export function readDraftHtmlPart(metaData: unknown, html: unknown): DraftHtmlPart {
     if(!Object.hasOwn(asRecord(metaData), 'htmlSha256')) {

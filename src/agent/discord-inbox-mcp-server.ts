@@ -24,24 +24,8 @@ Write 2-4 plain sentences, without a heading, label or list, that cover:
 Keep it factual and actionable. Izzy will decide whether to read full messages based on this summary.`;
 
 /**
- * Creates an MCP server for Discord inbox operations.
- *
- * Provides tools for:
- * - Getting high-level overview of unread messages across all channels
- * - Getting AI-generated summaries of unread messages in specific channels
- * - Fetching full content of specific messages by ID
- * - Marking messages as read
- * - Marking entire channels as read
- *
- * This server uses a two-tier approach:
- * 1. Tier 1: Quick overview and AI summaries to understand the gist
- * 2. Tier 2: Full message content on demand
- *
- * The inbox manager maintains an in-memory queue of unread messages,
- * loaded on startup by fetching messages since the last checkpoint.
- *
- * @param inboxManager - Inbox manager for accessing unread messages
- * @param channelRegistry - Channel registry for resolving channel names
+ * Creates the MCP server for unread Discord messages. To keep the context small, the agent first gets
+ * counts and AI summaries, and fetches the full text of single messages only when it needs them.
  */
 export function createDiscordInboxMCPServer(
     inboxManager: MCPInboxManager,

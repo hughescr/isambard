@@ -1,22 +1,14 @@
 /**
- * The expiry job (#155): deletes rows with `expires_at <= now` (epoch seconds) from a
- * fixed list of tables, at start and then hourly. Every delete the job runs itself is one
- * `BEGIN IMMEDIATE` transaction per table.
+ * The expiry job (#155): deletes rows with `expires_at <= now` (epoch seconds), at start and then
+ * hourly. A table whose delete fails is logged and the pass goes on with the others.
  *
- * Hooks let other modules take part without storage importing them; each is synchronous, and one
- * that returns a promise is refused at run time as well as by its type:
- * - `deleteExpiredOutbox(nowSeconds)` deletes the expired outbox rows: the outbox backend lives in
- *   another module and logs each expired item, so the job never deletes outbox rows itself, and
- *   the hook is required. It returns the number of rows deleted.
- * - `deleteExpiredApprovedActions(nowSeconds)` deletes the expired approved actions that are
- *   finished: their backend keeps one that still has to be closed or reported. An admin ping stays
- *   as long as its action. Without the hook every expired action goes.
- * - `deleteMemoryVectors(db, memoryIds)` runs inside the transaction that deletes expired
- *   memories, before the delete, with the ids about to go: the vector table is virtual, so no
- *   foreign key reaches it. Without the hook no vector statement runs.
- * - `afterPass()` runs after every completed pass (it wakes the embedding worker).
- * A table whose delete fails is logged and the pass goes on with the other tables. The hourly
- * timer does not keep an otherwise idle process alive.
+ * Hooks let other modules take part without storage importing them. Each is synchronous:
+ * - `deleteExpiredOutbox` is required: the job must not delete outbox rows itself, because the outbox
+ *   backend logs each expired item.
+ * - `deleteExpiredApprovedActions` keeps an action that still has to be closed or reported. Without
+ *   the hook every expired action goes.
+ * - `deleteMemoryVectors` runs inside the transaction, before the delete: the vector table is
+ *   virtual, so no foreign key reaches it.
  */
 import type { Database } from 'bun:sqlite';
 import { createEpochSeconds, type EpochSeconds } from '../expiry';

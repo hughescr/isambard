@@ -96,31 +96,20 @@ export interface ContextBuilder {
     loadHotState: (now?: Date) => Promise<string>
 
     /**
-     * Load the state top set: the same top-scored state items {@link loadHotState} renders
-     * (full tier + preview tier, `maxStateFullItems + maxStatePreviewItems` items — default
-     * 8 + 30 = 38), but as bare `{path, contentFingerprint}` entries instead of formatted text.
-     * Used by `ContextPolicy.stateTopSetDelta` to diff the set membership and per-path content
-     * fingerprint across turns, so it must use the exact same cap as `loadHotState` or the delta
-     * would report churn `loadHotState` never actually rendered. The fingerprint is derived from
-     * `item.content` itself (not `updatedAt`, which `create` and an ordinary `update` stamp even
-     * when the content is byte-identical) so a path rewritten with the same content is never
-     * reported as "changed".
+     * Load the state items that {@link loadHotState} renders, in score order, as paths and content
+     * fingerprints. `ContextPolicy.stateTopSetDelta` compares them across turns, so the cap must be
+     * the same as in `loadHotState` (`maxStateFullItems + maxStatePreviewItems`), or the delta would
+     * report changes that `loadHotState` never rendered.
      * @param now Optional reference time for scoring (defaults to current time)
-     * @returns Each item's path and content fingerprint, in score order, capped at
-     *   `maxStateFullItems + maxStatePreviewItems`
      */
     loadStateTopSet: (now?: Date) => Promise<StateTopSetItem[]>
 
     /**
-     * Load a user's raw calendar events for the given reference time, together with
-     * what the fetch could not cover, so a gap is never taken for an empty calendar. Used by
-     * `ContextPolicy.calendarAgenda` (Q12) to build the day's agenda.
-     * @param userId User whose registered calendar servers to fetch
-     * @param now Reference time passed through to `client.getContextEvents`
-     * @returns The events read, the events that could not be parsed and the calendars that could
-     *   not be read: a complete, empty read
-     *   when no calendar service is configured or the user has no registered servers, and
-     *   `unread: 'all'` when the whole fetch fails (logged at `warn`, never thrown)
+     * Load a user's raw calendar events for the agenda of the day (`ContextPolicy.calendarAgenda`),
+     * together with what the fetch could not cover, so a gap is never taken for an empty calendar.
+     * @returns A complete, empty read when no calendar service is configured or the user has no
+     *   registered servers, and `unread: 'all'` when the whole fetch fails (logged at `warn`, never
+     *   thrown)
      */
     loadCalendarAgenda: (userId: string, now: Date) => Promise<CalendarAgendaRead>
 

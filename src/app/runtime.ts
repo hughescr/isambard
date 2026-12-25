@@ -1,16 +1,12 @@
 /**
- * The session supervisor: the composition root's owner of session open, failure, shutdown and
- * crash-recovery POLICY. The primitives it composes all live in `src/agent/session/`
- * (`Conductor.open`, `createShutdown`, `computeRecovery`/`lastKnownAt`, `runBootSequence`); the
- * platform side (the Discord bot) only signals readiness, attaches its post-open wiring and
- * supplies a replay/ingress-gate {@link BootRecoveryAdapter}.
+ * The session supervisor: the owner of the POLICY for opening, losing and shutting down the sessions
+ * and for the recovery after a crash. The mechanisms are in `src/agent/session/`.
  *
  * Policy, per role:
- *  - conversation — opened first. A rejected
- *    open logs and calls the injected `exit(1)`: there is no fallback agent to degrade to. Nothing
- *    restarts the process; that is done by hand. Perch is not attempted.
- *  - perch — opened next. A failure logs and leaves perch disabled for the
- *    rest of the process, with no restart and no retry.
+ *  - conversation — opened first. When it cannot be opened, the process logs that and exits with 1:
+ *    there is no other agent to fall back to. Nothing restarts the process; that is done by hand.
+ *  - perch — opened next. When it cannot be opened, perch stays off until the next start of the
+ *    process.
  *
  * `Conductor.open()` limits the time of each attempt itself, so a child that hangs rejects too.
  *
@@ -18,9 +14,8 @@
  * ({@link SessionSupervisor.sessionLost}, #282), and its owner is told in Discord. The application
  * is running by then, so a lost conversation stops it in the normal way before the `exit(1)`.
  *
- * Every session open goes through `Conductor.open()`, whose `[BOOT]` handshake is what makes the
- * real SDK emit its `system/init` frame at all (see `src/agent/session/conductor.ts`). Lifecycle
- * cancellation joins an open already underway, but never begins the next role after abort.
+ * Every session open must go through `Conductor.open()`, whose `[BOOT]` handshake is what makes the
+ * real SDK emit its `system/init` frame at all (see `src/agent/session/conductor.ts`).
  *
  * @module app/runtime
  */
@@ -151,15 +146,10 @@ async function runWithin(run: () => Promise<unknown>, ms: number, message: strin
 }
 
 /**
- * Builds the runtime half of boot-time crash recovery over one session journal: the recovery
- * window read, the recovery computation and the boot sequence itself.
- * @param journal The conversation session's journal.
- * @param clock Supplies "now" for the recovery window.
- * @param logger Records boot-recovery completion milestones.
+ * Builds the runtime half of boot-time crash recovery over the journal of the conversation session.
  * @param openingAt When this process began to open the session. Only turns before it count for
  * `knownAt`: a replayed notice or a wake can finish a turn between the open and this read, and
  * would otherwise hide every event since the previous process's last turn.
- * @returns A {@link BootRecoveryRuntime} for a host's {@link BootRecoveryAdapter}.
  */
 export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince'>, clock: Clock, logger: Pick<Logger, 'info'>, openingAt: Date): BootRecoveryRuntime {
     return {
@@ -317,13 +307,10 @@ export interface StartSessionsParams {
 }
 
 /**
- * The startup sequence, in its one required order: wait for the host's readiness, open the
- * sessions, attach the host's post-open wiring, then run boot-time crash recovery. Cancellation
- * releases a never-ready host immediately; an in-flight stage is joined before returning, so the
- * stop path can shut down all opened sessions without racing attachment or recovery. Never rejects —
- * a failure is logged and the remaining steps are skipped, exactly as a throw inside the host's
- * readiness handler used to skip the rest of its setup.
- * @param params See {@link StartSessionsParams}.
+ * The startup sequence of the sessions; the order of its steps is required. After an abort it no
+ * longer waits for the host, but it does wait for a step that has begun, so that the stop path can
+ * shut down every opened session without a race. Never rejects: a failure is logged and the
+ * remaining steps are skipped.
  */
 export async function startSessions(params: StartSessionsParams): Promise<void> {
     const { host, supervisor, logger, signal = new AbortController().signal } = params;

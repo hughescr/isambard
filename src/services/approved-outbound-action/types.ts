@@ -54,66 +54,43 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * every row is born `approved`; rejections are never stored here (email rejections live in the
  * WildDuck draft's metadata, Bluesky rejections in BskyRejectionBackend).
  *
- * The whole lifecycle, enforced by `assertTransition` in the backend:
- * - before any external call, the executor claims the row: `approved → sending`, a conditional
- *   put that also stores a fresh random `claimId`, so of two processes that listed the same row
- *   exactly one wins the claim and sends;
- * - once the send's outcome is known, the claim's holder settles it: `sending → executed`, or
- *   `sending → failed` with a `failureKind`, conditioned on its own `claimId`;
+ * The lifecycle (`assertTransition` enforces it):
+ * - before any external call the executor claims the row, `approved → sending`, with a fresh
+ *   `claimId`, so of two processes that listed the same row exactly one sends;
+ * - the claim's holder settles it: `sending → executed`, or `sending → failed` with a `failureKind`;
  * - a refused send is tried again by a new claim, `failed(transient) → sending`;
  * - a row that is still `approved`, `failed(transient)` or `unverified` {@link SEND_WINDOW_MS}
  *   after its approval is closed as `failed(expired)`, and never sent or checked again. A row
  *   that is `sending` is never closed.
  *
- * A send whose outcome is unknown (#108) — an error that does not prove the request was refused,
- * the executor's send timeout, or a claim abandoned between claim and settle (the row is still
- * `sending` after the executor's claim lease) — is settled `sending → unverified`, and is never
- * resent blind. A send that reports success after the executor timed out conditionally resolves
- * the exact `unverified` revision it settled to `executed`; if a destination check or another
- * transition moved that revision first, the late success does nothing and normal destination
- * checking remains authoritative. The executor otherwise checks the destination (Sent Mail, the
- * account's own Bluesky posts, the DM conversation) and resolves the row: found means
- * `unverified → executed`; definitely absent means `unverified → approved`, so it is sent again;
- * a check that cannot decide leaves it `unverified` to be checked again later, until it expires.
- * `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so
- * the resends) as it grows; `firstClaimedAt` is when the row was first claimed, the earliest
- * moment any of its sends could have reached the destination. The claim records it, and every
- * later transition carries it. Only a row that was never claimed lacks it: one that is
- * `approved`, or that expired before its first try.
+ * A send whose outcome is unknown (#108) is settled `sending → unverified`, and must never be resent
+ * blind: an error that does not prove the request was refused, the executor's send timeout, or a claim
+ * that was abandoned. The destination decides: found means `unverified → executed`; definitely absent
+ * means `unverified → approved`, so it is sent again; a check that cannot decide leaves the row as it
+ * is. A send that reports success after the timeout resolves only the exact revision it settled.
+ * - `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so the
+ *   resends) as it grows.
+ * - `firstClaimedAt` is the earliest moment any send could have reached the destination. Only a row
+ *   that was never claimed lacks it: one that is `approved`, or that expired before its first try.
  *
- * `claimId` is present only on a `sending` row; every other transition drops it.
+ * The backend refuses to write a row that fails this schema. A stored one (written by an older build)
+ * is skipped with a warning by every listing, so it is never sent, retried or reported; while one
+ * exists, a destination match that another action could share stays undecided.
  *
- * `approvalCard` points at the Discord approval card the admin clicked, so the card can show
- * the real outcome.
- *
- * A row that breaks these rules (a `failed` row without `failureKind`, a row past `approved`
- * without `firstClaimedAt`, a row without `approvalCard`) fails validation. The backend refuses
- * to write one, throwing before any database call; a stored one (written by an older build)
- * is skipped with a warning by every listing, so it is never sent, retried or reported from;
- * while one exists, a destination match that another action could share stays undecided.
- *
- * `outcomeReportPending` is the durable outbox for outcome reporting: the backend sets it on
- * every outcome write (`executed`, `failed`, or the interim `unverified`) in the same put as the
- * state, drops it on a retry, and the outcome reporter clears it only once the card and
- * Izzy's durable notice have both been handled.
- * `outcomeNotified` is set in the transaction that queues Izzy's notice, independently of the
- * card edit. It is cleared with the pending marker or on a new revision. The notice survives
- * both changes until a turn consumes it, so retrying the card never queues the notice twice.
- * A restart or an unavailable Discord/conductor therefore retries the report, never the send.
+ * `outcomeReportPending` is the durable outbox for outcome reporting: it is set in the same write as
+ * the outcome and cleared only once the card and Izzy's durable notice have both been handled, so a
+ * restart or an unavailable Discord retries the report, never the send. `outcomeNotified` is set in
+ * the transaction that queues Izzy's notice, so that a retry of the card never queues it twice.
  *
  * Escalation (#125): a row still `unverified` 24 hours after it became so is escalated to the
- * admin. The clock is its `updatedAt`, which the transition into `unverified` writes and which no
- * marker update changes while the row stays undecided; the same `updatedAt` is the revision the
- * admin's buttons carry and the admin's resolution is conditioned on. Checks keep running.
- * - `escalated` belongs to one unknown episode: the outcome reporter sets it, reopening the
- *   episode's report (or joining the interim report still pending), so the card gains "Mark sent"
- *   and "Resend" controls. Every transition drops it, so a later unknown episode (after a Resend
- *   or a check's requeue) is escalated afresh.
+ * admin. The clock is its `updatedAt`, so a marker update must not change that while the row stays
+ * undecided; it is also the revision that the admin's buttons carry. Checks keep running.
+ * - `escalated` belongs to one unknown episode, and every transition drops it, so a later episode is
+ *   escalated afresh.
  * - The one admin ping belongs to the row's whole life, and is recorded apart from the row (see
- *   {@link adminPingSchema}): whole-row transition puts built from an earlier read can then never
- *   erase it, and recording it never contends with the row's own revision.
+ *   {@link adminPingSchema}), so that a write of the whole row from an earlier read cannot erase it.
  * - `resolvedBy: 'admin'` is set only on the `executed` row an admin marked sent, which the
- *   destination never confirmed; it is terminal, so nothing ever carries it further.
+ *   destination never confirmed.
  *
  * No `ttl` field: the persisted `expires_at` column is written directly by the backend via
  * `expiresAt`, never through this domain schema — see issue #88.

@@ -1,17 +1,13 @@
 /**
- * SessionStart boot-bundle hook: injects the compaction boot bundle (P6's
- * `createBootBundleBuilder`, `compact` kind) as `additionalContext` once a compaction has reset
- * working memory. A builder rejection degrades to a bare `{ continue: true }` with a warning
- * rather than blocking the session, and an empty string adds NO `additionalContext` at all.
+ * SessionStart hook that gives the session its boot bundle again once a compaction has reset working
+ * memory. A bundle that cannot be built is logged and does not block the session.
  *
- * Compact only (#98). The real Claude Agent SDK never invokes an SDK-callback SessionStart hook
- * for `startup` or `resume` in a streaming-input `query()` session
- * (anthropics/claude-agent-sdk-typescript#465; probed on SDK 0.3.258, 0.3.273 and 0.3.280), so
- * the fresh and restart-resume bundles travel in the conductor's opening `[BOOT]` handshake
- * instead (`buildBootBundle` in `../session/conductor.ts`). A `startup`/`resume` call reaching
- * this hook is therefore a tripwire: it logs a warning and adds nothing, so an upstream fix can
- * never deliver the bundle twice, and the log line says when to re-evaluate. `clear`/`fork` pass
- * through untouched.
+ * Compact only (#98). The real Claude Agent SDK never calls an SDK-callback SessionStart hook for
+ * `startup` or `resume` in a streaming-input `query()` session
+ * (anthropics/claude-agent-sdk-typescript#465; last checked on SDK 0.3.280), so those bundles travel
+ * in the conductor's opening `[BOOT]` handshake (`buildBootBundle` in `../session/conductor.ts`). If
+ * such a call ever arrives, the hook logs a warning and adds nothing, so that an upstream fix cannot
+ * deliver the bundle twice.
  *
  * The SDK writes hook output over about 45 KB to a file and leaves a pointer to it in the context.
  * That is intended for a large bundle: do not trim it to fit. Izzy reads the rest when needed, so a

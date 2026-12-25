@@ -33,7 +33,7 @@ function hostLocal(date: Date, format: string): string {
 
 /**
  * Classifies node-ical's decoded values into a checked {@link CalendarTimeRange}:
- * - a value node-ical could not parse is left as a raw string; it keeps the legacy `new Date(string)` instant reading;
+ * - a value node-ical could not parse is a raw string, which is read with `new Date(string)`;
  * - an all-day event's dates are its host-local calendar components (node-ical's exclusive DTEND);
  * - a `Date` carrying node-ical's runtime `tz` (a TZID, a borrowed VTIMEZONE, or `Etc/UTC` for a `Z` value) is a timed instant;
  * - any other `Date` is a floating wall-clock time. node-ical expands a floating RRULE in UTC, so an
@@ -198,13 +198,10 @@ interface EventOrigin {
 const CALENDAR_NOT_LISTED = 'the server does not list this calendar at its registered path';
 
 /**
- * A calendar's identity within one server account: its URL path, resolved against the server URL.
- * The host is deliberately ignored. tsdav 2.5.2 resolves listed calendar hrefs against the
- * account's calendar-home-set, which iCloud serves from a partition host (pNN-caldav.icloud.com),
- * while registrations made with earlier tsdav versions stored caldav.icloud.com URLs for the same
- * calendars; an exact URL comparison then matched none of them.
- *
- * `undefined` when the URL cannot be parsed against the server URL.
+ * A calendar's identity within one server account: its URL path, or `undefined` when the URL cannot
+ * be parsed. The host must not count: iCloud lists the calendars under a partition host
+ * (pNN-caldav.icloud.com), while older registrations stored caldav.icloud.com URLs for the same
+ * calendars.
  */
 function calendarPathKey(url: string, serverUrl: string): string | undefined {
     if(!URL.canParse(url, serverUrl)) {
@@ -327,15 +324,9 @@ export class CalDAVClient {
     }
 
     /**
-     * Fetch events from specified server entries in a date range.
-     * Groups by server to minimize connections.
-     *
-     * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each calendar
-     * object that could not be read or holds no complete event, and each event whose repeat rule
-     * could not be read or expanded or whose time could not be decoded, appears in `failed` with
-     * its identity and the reason; each registered calendar
-     * the read could not cover (its server failed, or the server does not list it) appears
-     * in `unavailable` with the reason.
+     * Fetch the events of the given calendars in a date range. Nothing is silently dropped: an object
+     * or event that could not be read, expanded or decoded is in `failed`, and a registered calendar
+     * whose server failed or does not list it is in `unavailable`, each with the reason.
      */
     async getEvents(servers: CalendarServerEntry[], start: Date, end: Date): Promise<CalendarEventsResult> {
         const allEvents: CalendarEvent[]             = [];

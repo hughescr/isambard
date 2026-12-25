@@ -8,22 +8,16 @@ function undetermined(reason: string): DeliveryCheck {
 }
 
 /**
- * Check an approved `email_send` action's destination, from the fingerprint recorded at
- * approval: the draft's Message-ID and its Date header then.
+ * Check an approved `email_send` action's destination, from the draft's Message-ID and Date recorded
+ * at approval.
  *
  * WildDuck's submit rewrites the draft's Date to the send time before it queues anything, then
- * moves the draft into Sent Mail with its Message-ID unchanged. So, in order:
- * - the Message-ID is in Sent Mail: delivered;
- * - the draft is gone from Drafts with no Sent copy found: undetermined — never absent, since a
- *   resend of a vanished draft could only fail the same way;
- * - the draft is no longer the same message, or no longer a draft: undetermined;
- * - the draft's Date has changed since approval: undetermined (a submit reached WildDuck);
- * - otherwise — the same, untouched draft is still waiting in Drafts: not delivered.
+ * moves the draft into Sent Mail with its Message-ID unchanged. So only the same, untouched draft in
+ * Drafts proves that nothing was sent. A draft that is gone, without a Sent copy, is undetermined
+ * and never absent, since a resend of it could only fail the same way.
  *
- * A Message-ID identifies one email: two actions sharing one are approvals of the same draft, so
- * whichever found it is right, and a Sent copy of that draft found at any time, inside the
- * delivery window or after it, means it went out and must not be sent again. So the window is
- * not used. Unparseable params throw.
+ * The delivery window is not used: a Message-ID identifies one email, so a Sent copy found at any
+ * time means that it went out and must not be sent again. Unparseable params throw.
  */
 export async function checkEmailSendDelivery(
     client: Pick<WildDuckClient, 'getMessage' | 'findMessageByMessageId'>,

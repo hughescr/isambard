@@ -18,15 +18,9 @@ import { createDeadline, type Deadline } from '@/utils';
 let tmpDirPromise: Promise<string> | null = null;
 
 /**
- * Lazily creates a temp directory for subprocess cwd.
- * The empty directory keeps the subprocess out of the repo (and whatever
- * working directory the bot was started from). Settings and CLAUDE.md
- * isolation comes from `settingSources: []` in executePrompt, not from the cwd.
- *
- * This is a process-lifetime singleton: once created, the same directory is reused
- * for all generateText calls. In tests, only the first call executes mkdtemp.
- *
- * On failure, the cached promise is cleared so the next call will retry.
+ * The empty directory that the subprocess runs in, which keeps it out of the repo and out of the
+ * directory the bot was started from. It does not keep settings and CLAUDE.md away:
+ * `settingSources: []` in executePrompt does. After a failure the next call tries again.
  */
 function getTmpDir(): Promise<string> {
     tmpDirPromise ??= mkdtemp(path.join(tmpdir(), 'isambard-textgen-')).catch((err: unknown) => {
@@ -145,29 +139,18 @@ function buildAbortController(options?: TextGeneratorOptions): { controller: Abo
 }
 
 /**
- * Which of the two abort sources wired into the internal controller by
- * {@link buildAbortController} ended this call. The caller's own controller is the only source
- * other than our deadline, so a caller signal that has fired means the caller cancelled and
- * anything else means the deadline did.
- *
- * @param callerSignal - The caller's own abort signal, when one was supplied
- * @returns `'aborted'` for a caller cancellation, `'timeout'` for our own deadline
+ * Whether the caller or our own deadline ended this call; {@link buildAbortController} has no other
+ * abort source.
  */
 function abortReason(callerSignal: AbortSignal | undefined): string {
     return callerSignal?.aborted ? 'aborted' : 'timeout';
 }
 
 /**
- * Warns that a generation produced nothing.
+ * Logs that a generation produced nothing. Callers take `''` as "no text this time", so without this
+ * line nothing would show that the call failed.
  *
- * Every caller already treats `''` as "no text this time" and degrades gracefully, so the empty
- * return stays; what did not exist before was any record that the call had failed at all. A
- * 16-second boot-time Haiku call silently swallowed by the 15s deadline surfaced only as a
- * Discord status rendered with an empty body.
- *
- * @param reason - `'timeout'`, `'aborted'` (logged at debug, see below), or the SDK result subtype that was not `'success'`
- * @param startedAt - `Date.now()` as of the start of this call
- * @param options - The caller's options, read for its diagnostic {@link TextGeneratorOptions.label}
+ * @param reason - `'timeout'`, `'aborted'`, or the SDK result subtype that was not `'success'`
  */
 function warnEmptyResult(reason: string | undefined, startedAt: number, options?: TextGeneratorOptions): void {
     // A caller cancellation is routine — the dynamic status generator aborts an in-flight call on
@@ -263,20 +246,9 @@ async function executePrompt(
 }
 
 /**
- * Lightweight text generation using Agent SDK V1 query().
+ * One model call with a small model and without tools, for short texts. It goes through the Agent SDK,
+ * so that it uses the Claude subscription.
  *
- * Design goals:
- * - Minimal overhead - just an LLM call
- * - Uses claude-4-5-haiku (lightest model)
- * - Reuses existing Claude Max token budget via OAuth
- * - No tools, agents, MCP servers, or streaming complexity
- *
- * @param prompt - The prompt to send to the LLM
- * @param options - Optional configuration
- * @param options.stripMarkdown - If true, strips markdown formatting from result
- * @param options.abortController - Optional AbortController for cancellation
- * @param options.timeoutMs - Hard timeout in ms (default 15000, 0 to disable)
- * @param options.label - Short call-site label included in the empty-result warning
  * @returns Generated text, trimmed of whitespace, or empty string on abort or a non-success result
  * @throws The SDK's error when the query throws or its result is flagged `is_error`
  */
@@ -288,16 +260,10 @@ export async function generateText(
 }
 
 /**
- * Generate text with separate system and user prompts for richer context.
+ * {@link generateText} with a separate system prompt.
  *
- * Passes systemPrompt as a dedicated SDK option for proper separation of concerns.
- * When systemPrompt is a string array (with optional SYSTEM_PROMPT_DYNAMIC_BOUNDARY
- * sentinel), the array is passed to the SDK for cross-session prompt caching.
- *
- * @param systemPrompt - Instructions for how the LLM should behave; string or string array
- * @param userPrompt - The actual user request/question
- * @param options - Optional configuration
- * @param options.stripMarkdown - If true, strips markdown formatting from result
+ * @param systemPrompt - An array, with an optional SYSTEM_PROMPT_DYNAMIC_BOUNDARY element, lets the
+ *   SDK cache the prompt across sessions
  * @returns Generated text, trimmed of whitespace, or empty string on abort or a non-success result
  * @throws The SDK's error when the query throws or its result is flagged `is_error`
  */

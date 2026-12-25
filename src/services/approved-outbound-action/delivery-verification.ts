@@ -95,22 +95,15 @@ function twinsOf(row: UnverifiedApprovedOutboundAction, key: string, verifier: D
 }
 
 /**
- * Build the destination checks the executor runs for its `unverified` rows (#108): found means
- * the row is recorded as sent; definitely absent means it is sent again; anything else leaves it
- * `unverified`, to be checked again later — never resent blind.
+ * Build the destination checks the executor runs for its `unverified` rows (#108). What each verdict
+ * does to the row is described at `approvedOutboundActionSchema`. The schedule of the rechecks is only
+ * in memory, so a restart checks sooner.
  *
- * A row is first checked {@link DEFAULT_VERIFY_DELAY_MS} after its outcome became unknown
- * (doubled per earlier unknown send), then — while checks cannot decide — again after a doubling
- * interval, never more than {@link MAX_VERIFY_INTERVAL_MS} apart. The recheck schedule lives in
- * memory, keyed by the row's revision, so a restart only checks sooner.
- *
- * A check cannot decide — and the row waits — when the check throws or times out, or when it
- * found a match but another action with identical content (per the verifier's `contentKey`) was
- * written close enough to this one's window that the match could be either's, or some stored
- * action could not be read (it might be such an action). The actions are listed only after the
- * destination answered, so any action whose message the check saw is in the listing. A definite
- * absence stands whatever identical or unreadable actions exist: the check saw no identical
- * message at all inside the window, neither this row's nor another's.
+ * A match does not decide when it could belong to another action: one with identical content that was
+ * written close enough to this one's window, or one that could not be read. The actions must be
+ * listed only after the destination answered, so that any action whose message the check saw is in
+ * the listing. A definite absence stands whatever such actions exist, because the check saw no
+ * identical message at all.
  */
 export function createDeliveryVerification(deps: DeliveryVerificationDeps): DeliveryVerification {
     const { backend, verifiers, logger, timeoutMs, delayMs, now } = deps;

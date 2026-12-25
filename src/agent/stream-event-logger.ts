@@ -2,11 +2,6 @@
  * Each long-lived session has its own stream-event logger so concurrent sessions never
  * share tool-correlation state.
  *
- * Also exports {@link createRoleLogger}, a tiny wrapper that stamps a `role` field onto every
- * field object passed to `debug`/`info`/`warn`/`error` — used so every log line the long-lived
- * session core emits carries which of the two concurrent sessions (`conversation`/`perch`) it
- * came from.
- *
  * @module agent/stream-event-logger
  */
 import type { SDKCompactBoundaryMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -74,13 +69,8 @@ function assistantText(message: AssistantEvent): string {
 /** A per-instance stream-event logger: `logStreamEvent` dispatches, `reset` clears pending tool-correlation state. */
 export interface StreamEventLogger {
     /**
-     * Logs stream events with descriptive messages based on event type.
-     *
-     * Provides enhanced logging for tool request/response flow:
-     * - When assistant event contains tool_use blocks -> logs "LLM requesting tool: {toolName}"
-     * - When user event arrives after a tool request -> logs "Tool result for LLM: {lastToolName}"
-     * - Keeps existing thinking/responding distinction for non-tool assistant events
-     * @param message Stream event to log
+     * Logs one stream event. A user event that comes after tool requests is taken as the results of
+     * all of them.
      */
     logStreamEvent: (message: AgentStreamEvent) => void
     /** Resets pending tool-correlation state, for testing purposes. */

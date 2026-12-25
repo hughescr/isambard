@@ -1,9 +1,7 @@
 /**
- * Continuation Prompt Builder Module
- *
- * {@link ContinuationContext} is `src/integrations/discord/message-coordinator.ts`'s own
- * interrupted-stream continuation-context shape (`setup/conductor-processor.ts` renders it as a
- * `[RESUME NOTE]` block via {@link buildContinuationNote}).
+ * The `[RESUME NOTE]` that tells the model what an interrupted turn had already done. The session
+ * conductor puts it into the envelope that continues background work, and the Discord processor
+ * into the one that carries an interrupted message again.
  */
 import type { StreamProgress } from './stream-tracker';
 
@@ -16,10 +14,7 @@ export interface ContinuationContext {
 }
 
 /**
- * Builds the short continuation note carried by a `continuation`-kind envelope (P6) when the
- * long-lived session's human-wait escalation interrupts a running turn: just the partial-work
- * blocks, with no events section and no new-messages section (those already arrive via their own
- * envelopes on the same session).
+ * Builds the note from the partial work alone: new events and messages reach the session in other ways.
  * @param progress Partial work captured from the interrupted stream; never empty (see `TurnResult.partialWork`)
  * @returns The continuation note
  */

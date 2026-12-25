@@ -4,17 +4,12 @@ import { formatAttachmentSize } from './draft-summary';
 
 /**
  * An outbound email body written in markdown, rendered from ONE markdown-it parse into a plain-text
- * part and a conservative HTML fragment in a single walk of its tokens. Every piece of visible text
- * goes to both parts at once, and a link's URL is always shown in the text, so every visible word
- * and every URL of the HTML is also in the text — the part the admin's approval card shows.
+ * part and an HTML part. Every visible word and every URL of the HTML must also be in the text,
+ * because the text is the part that the admin's approval card shows.
  *
- * Only composition constructs are recognised: ATX headings, emphasis and strong, links (inline,
- * reference, `<…>` autolinks and bare http(s)/mailto URLs), images, ordered, bullet and nested
- * lists, block quotes, code spans, fenced and indented code, tables, line breaks, rules and
- * entities. Raw HTML is literal text in both parts (`html: false`, and the HTML rules are never
- * enabled). Only absolute http(s) URLs with a host and no user, and `mailto:` one plain address,
- * become `<a>` elements; any other link renders as text showing its label and destination, and
- * every image as a link or text in the same way. The HTML has no scripts, no
+ * Raw HTML must stay literal text in both parts. Only absolute http(s) URLs with a host and no user,
+ * and `mailto:` one plain address, become `<a>` elements; any other link, and every image, is a link
+ * or text in the same way, with its label and destination. The HTML must have no scripts, no
  * external resources and no attributes but `style`, `href` and an ordered list's `start`.
  */
 
@@ -311,13 +306,11 @@ function tooLarge(version: 'plain-text' | 'HTML', limit: number): MarkdownBodyPr
 }
 
 /**
- * Render a markdown body into its text and HTML parts from one parse. Refused — nothing to upload
- * — when the markdown is over `limits.sourceBytes` (checked before parsing), nests lists or quotes
- * deeper than markdown-it's nesting limit, or renders more than `limits.textBytes` of text or
- * `limits.htmlBytes` of HTML; when both parts are too large, the text is the one reported.
+ * Render a markdown body into its text and HTML parts, or refuse it when it is over one of `limits` or
+ * nests lists or quotes deeper than markdown-it's limit.
  *
- * The parts are measured once built: markdown-it itself caps how far references and table cells
- * expand, so a body within `sourceBytes` builds about ten megabytes at most.
+ * It is safe to measure the parts only once they are built: markdown-it itself caps how far references
+ * and table cells expand, so a body within `sourceBytes` builds about ten megabytes at most.
  */
 export function renderMarkdownBody(source: string, limits: MarkdownLimits = MARKDOWN_LIMITS): Required<ComposedEmailBody> | MarkdownBodyProblem {
     if(Buffer.byteLength(source, 'utf8') > limits.sourceBytes) {

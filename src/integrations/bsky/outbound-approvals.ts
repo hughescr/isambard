@@ -11,12 +11,9 @@ import type { ApprovalCardRef, ApprovedOutboundAction, ApprovedRequestWriter } f
  * The stored params of an approved `bsky_reply` action, as the executor and its delivery check
  * read them.
  *
- * The wire shape stays flat (parentUri/parentCid/rootUri?/rootCid?) — the same shape the
- * approval flow has always written, and rows persist for up to 30 days. Reshaping it to the
- * nested `{ reply: BskyReplyInput }` domain shape would silently orphan any action already
- * `approved` at deploy time: the executor would throw on parse, the ZodError would mark it
- * failed(permanent), and it would never post. Instead, AT-URI/CID branding happens only here, at
- * the read boundary.
+ * Do not change the stored shape, for example to the nested `{ reply: BskyReplyInput }`: rows live for
+ * up to 30 days, and one approved before the deployment would fail to parse, be marked as failed for
+ * good, and never be posted.
  */
 export const bskyReplyParamsSchema = z.object({
     text:      z.string(),

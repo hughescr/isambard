@@ -245,13 +245,16 @@ function threadingFields(plan: ThreadingPlan): Pick<WildDuckUploadPayload, 'refe
 }
 
 /**
- * Whether the amended draft kept the original's reply threading: '' for a draft that was not a
- * reply; the threading-lost warning when neither the reference nor the original's own headers
- * could thread a reply, when the stored new draft's References are empty, or when both
- * References lists are non-empty and differ; a note when they match (saying, for one threaded by
- * its headers, that sending it will not mark the replied-to message answered); and otherwise —
- * the new draft not read back, either References unreadable, or an original with empty
- * References (nothing to compare the stored ones with) — a warning that it could not be confirmed.
+ * What the tool says about the reply threading of the amended draft: '' when the original was not a
+ * reply, else kept, lost or not confirmed. An original with no reply reference and unreadable
+ * References may have been a reply, so it is "not confirmed", not ''.
+ *
+ * For a new version uploaded with threading, "kept" needs the same non-empty References on both
+ * drafts. Unreadable ones on either side, or a draft that could not be read back, are "not
+ * confirmed". Readable but empty ones on the new draft are "lost", even when the original had none;
+ * if only the original's are empty, there is nothing to compare with, so "not confirmed". The note
+ * for a reply threaded by its headers adds that sending it will not mark the replied-to message as
+ * answered.
  */
 function threadingNote(plan: ThreadingPlan, stored: StoredDraft | undefined): string {
     if(plan.reference === undefined && plan.headers === undefined) {
@@ -305,17 +308,13 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
     const { wildDuckClient } = deps;
 
     /**
-     * Remove an amended draft's old UID that WildDuck's replace left behind: delete it (already
-     * gone counts), or failing that mark it superseded. False when both failed: the old UID can
-     * then still be approved. Runs holding
-     * `email-draft:<oldUid>`, so the supersede write is the held-lock one and never takes that key
-     * again. `signal` (the amend's budget) bounds the delete; once it has run out the delete fails
-     * at once and the old UID is marked instead, under the supersede write's own deadlines.
+     * Remove an amended draft's old UID that WildDuck's replace left behind: delete it, or failing
+     * that mark it superseded. False when both failed: the old UID can then still be approved. The
+     * caller holds `email-draft:<oldUid>`, so the supersede write must not take that key again.
      *
-     * Accepted limit (#211, closed as WONTFIX): the supersede write is not counted against
-     * {@link AMEND_DEADLINE_MS}, so an amend can outlast it by that write's request deadlines while
-     * still holding the key. It fails closed, and the acquire wait is covered at `withDraftLock` in
-     * email-mcp-server.ts.
+     * Accepted limit (#211): `signal` bounds only the delete. The supersede write runs under its own
+     * request deadlines, so an amend can hold the key for longer than {@link AMEND_DEADLINE_MS}. See
+     * `withDraftLock` in email-mcp-server.ts for those who wait for the key.
      */
     async function removeReplacedDraft(oldUid: number, newUid: number, signal: AbortSignal): Promise<boolean> {
         try {
@@ -336,17 +335,14 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
     }
 
     /**
-     * How an amend threads the new version of a reply, worked out before it uploads (#200). Its
-     * stored reply reference is re-passed only when it points into a mailbox `replyToEmail` may
-     * reply from, the new version's subject is not empty (WildDuck puts the replied-to message's
-     * subject on a draft uploaded with an empty one), and the message it points at is still there
-     * (one bounded read of it by mailbox and UID; once moved, WildDuck would upload the draft
-     * unthreaded). Otherwise a reply is threaded from the original draft's own In-Reply-To and
-     * References (WildDuck's message GET has no In-Reply-To, so one bounded search reads both),
-     * when they are well-formed ({@link threadingHeaders}). Its References are parsed leniently so
-     * nothing about them can throw once the old UID is gone. Both reads run under the amend's
-     * budget (`signal`) and holding the draft's key; a read that fails throws, before anything is
-     * uploaded.
+     * How an amend threads the new version of a reply, worked out before it uploads (#200): by the
+     * stored reply reference, else by the original draft's own In-Reply-To and References.
+     *
+     * The reference is passed again only when it points into a mailbox `replyToEmail` may reply from,
+     * the subject is not empty (WildDuck would put the replied-to message's subject on the draft),
+     * and the message it points at is still there (WildDuck would upload the draft unthreaded). The
+     * headers need a search, because WildDuck's message GET has no In-Reply-To. A read that fails
+     * throws, before anything is uploaded; References that cannot be parsed do not.
      */
     async function resolveThreading(uid: number, original: WildDuckMessage, subject: string, signal: AbortSignal): Promise<ThreadingPlan> {
         const reference = replyReferenceSchema.safeParse(original.reference).data;
@@ -419,20 +415,15 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
     }
 
     /**
-     * The locked section of an amend; the caller holds `email-draft:<uid>` throughout. Reads the
-     * draft fresh, refuses it when gone, not a draft, approved or already replaced, fetches the
-     * attachments it keeps and reads the files it adds, works out the reply threading
-     * ({@link resolveThreading}), uploads the new version built from THAT read (subject, body, To
-     * and Cc fall back to it; its attachments, its reply threading and, for a kept body, its
-     * verified HTML version ({@link htmlPlan}) are carried), removes the old UID — WildDuck's
-     * replace, else a delete, else `supersededBy` — so no decision can land on the old UID between
-     * the read and its removal, and reads the new version back once to check what it stores (Cc, attachments, the
-     * HTML version by its digest) and its reply threading.
-     * Returns the refusal as a tool result, or the new UID, the notes for the tool text and
-     * whether the old UID was removed. Every WildDuck call is bounded by `signal`, the amend's
-     * {@link AMEND_DEADLINE_MS} budget: one that runs out before or during the upload throws (the
-     * upload is never retried); after a successful upload nothing throws, so the new UID is
-     * reported with whatever could not be completed (the old UID's removal, the read-back).
+     * The locked section of an amend. The caller must hold `email-draft:<uid>` throughout, so that no
+     * decision can land on the old UID between the read of the draft and the removal of that UID.
+     * The new version is built only from THAT read and from `amendment`.
+     *
+     * Returns the refusal as a tool result, or the new UID, the notes for the tool text and whether
+     * the old UID was removed. `signal` is the amend's {@link AMEND_DEADLINE_MS} budget: when it runs
+     * out before or during the upload, this throws, and the upload is never retried. After a
+     * successful upload nothing throws, so that the new UID is always reported, with whatever could
+     * not be completed (the old UID's removal, the read-back).
      */
     async function replaceAmendedDraft(uid: number, draftRef: string, amendment: DraftAmendment, signal: AbortSignal): Promise<AmendedDraft | CallToolResult> {
         const original = await wildDuckClient.getMessage(EmailFolder.Drafts, uid, signal);

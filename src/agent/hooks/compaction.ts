@@ -1,11 +1,7 @@
 /**
- * Compaction Hooks
- *
- * Creates SDK hook callbacks for context compaction lifecycle events, sink-style: the hooks
- * report onCompactionStart/onCompactionEnd to whatever {@link CompactionSink} they were built
- * with, with no knowledge of what that sink does. The session layer's sink (`src/app/sessions.ts`)
- * is the sole consumer: it reports each event to its session's conductor, the sole writer of
- * compaction ledger events.
+ * SDK hooks that report the start and end of a compaction to a {@link CompactionSink}. The only sink
+ * is in `src/app/sessions.ts`: it passes each event to the conductor of its session, the only writer
+ * of compaction events in the ledger.
  */
 import type { HookCallbackMatcher, HookEvent, PostCompactHookInput, PreCompactHookInput } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
@@ -22,14 +18,8 @@ export interface CompactionSink {
 }
 
 /**
- * Creates hook matchers for compaction lifecycle observability.
- *
- * PreCompact reports onCompactionStart(trigger) to the sink; PostCompact reports
- * onCompactionEnd(summary). Both log unconditionally and swallow sink errors — a compaction
- * must continue even if the sink's downstream side effect fails.
- *
- * @param sink - Compaction lifecycle sink to report to
- * @returns A partial hook map for merging into query options
+ * Creates the PreCompact and PostCompact hooks that report to `sink`. An error that the sink throws is
+ * dropped: a compaction must continue.
  */
 export function createCompactionHooks(sink: CompactionSink): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     return {

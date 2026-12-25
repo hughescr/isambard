@@ -81,17 +81,7 @@ function formatDirectMemories(dirPath: string, memories: DirectoryListing): stri
 }
 
 /**
- * Creates an MCP server for memory operations.
- *
- * Provides tools for:
- * - Viewing memories by path
- * - Storing self memories (identity/state layers)
- * - Storing user memories (per-user context)
- * - Logging events (events layer)
- * - Searching memories by tag with optional layer/limit filters
- * - Searching memory content by words and by meaning (`search_content`, see `memory-content-search.ts`)
- *
- * This server wraps the SQLite memory backend for use with the Claude Agent SDK.
+ * Creates the MCP server with the memory tools.
  *
  * `options.keywordSearch` is required: the word search needs only the database connection, so the
  * content search tool is always registered. `vectors` and `embedder` together add the meaning side.

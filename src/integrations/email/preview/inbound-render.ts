@@ -191,13 +191,11 @@ function markedText(text: string, active: ReadonlySet<MarkedRange>, carrier: Mar
 }
 
 /**
- * The text Izzy reads, as HTML: the body cut at every drawn finding boundary, chip boundary and
- * marker position, each slice emitted exactly once, in one sweep over those positions in order
- * (O(n log n): the sort, then each range enters and leaves the active set once). A slice inside
- * drawn ranges is one mark carrying every covering finding's index; the id goes on the mark of the
- * lowest finding that starts there, and any other finding starting there gets an empty anchor
- * ahead of it. Chips are drawn for the invisible code points inside a character finding's range,
- * drawn or not, and nowhere else (emoji contain legitimate joiners).
+ * The text Izzy reads, as HTML: the body cut at every finding, chip and marker boundary, each slice
+ * emitted exactly once, in one sweep (O(n log n)). Where several findings start at the same place, the
+ * lowest one's id goes on the mark, and each other one gets an empty anchor ahead of it. Chips are
+ * drawn only for the invisible code points inside a character finding's range, because emoji contain
+ * legitimate joiners.
  */
 function bodyHtml(review: InboundReview, highlights: Highlights): string {
     const { body, cutIndex, excerptEnd } = review;

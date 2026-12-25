@@ -9,11 +9,10 @@ import type { Finding, InboundAnalysis, InboundAnalysisInput } from './types';
  * Everything a reader of this email's text could want flagged, with where each finding sits.
  * Pure and deterministic: no I/O, no model, no network. Findings only inform; nothing here blocks.
  *
- * Order: body findings by `range.start` (ties in the order the checks run: characters, links,
- * injection wording), then subject, from name, and attachments in their given order. The injection
- * wording check also reads the sender name and each attachment name: both are given to Izzy as
- * text. Each check lists at most 500 findings of one kind per field and says how many more it left
- * out; each is bounded in time and memory however large the email is.
+ * Order: body findings by `range.start`, then subject, from name, and attachments. The injection
+ * wording check also reads the sender name and each attachment name, because Izzy gets both as text.
+ * Each check lists at most 500 findings of one kind per field and says how many more it left out;
+ * each must be bounded in time and memory however large the email is.
  */
 export function analyzeInbound(input: InboundAnalysisInput): InboundAnalysis {
     const { subject, fromName, body, cutIndex, excerptEnd, attachments } = input;
