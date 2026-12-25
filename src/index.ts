@@ -909,7 +909,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             if(!(error instanceof IdentityUnreadableError)) {
                 throw error;
             }
-            logger.error({ error: error.message, msg: 'Perch session not built — perch disabled for this process, no restart' });
+            logger.error({ error, msg: 'Perch session not built — perch disabled for this process, no restart' });
             return undefined;
         });
         function getPerchSessionId(): string | undefined {

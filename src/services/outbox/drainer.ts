@@ -3,6 +3,7 @@ import type { ServiceLogger } from '../types';
 import type { OutboxBackend } from './backend';
 import { OUTBOX_FAILURE_FALLBACK, type OutboxFailureClassifier } from './failure-classifier';
 import type { DrainerDiscardReason, OutboxDiscardReporter, OutboxItem, OutboxService, OutboxDiscardReason } from './types';
+import { readerText } from '@/errors';
 
 /** Raised when an unknown result could not be verified safely. A failed send is its `cause`. */
 export class OutboxVerificationPendingError extends Error {
@@ -351,7 +352,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 }
                 // Behind an unclear send is the Discord error that says what went wrong.
                 const failure = err instanceof OutboxVerificationPendingError ? err.cause ?? err : err;
-                const message = failure instanceof Error ? failure.message : String(failure);
+                const message = readerText(failure);
                 if(err instanceof OutboxDiscardRequestedError) {
                     try {
                         // eslint-disable-next-line no-await-in-loop -- record the discard and any notice before later work

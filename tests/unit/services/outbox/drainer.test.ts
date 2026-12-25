@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { createChannelId } from '@/agent/types';
-import { ChannelNotFoundByIdError } from '@/errors';
+import { ChannelNotFoundByIdError, withReaderText } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { OutboxBackend } from '@/services/outbox/backend';
 import { createOutboxDrainer, OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
@@ -633,12 +633,12 @@ describe('createOutboxDrainer', () => {
         await retrying.stop();
     });
 
-    test('abandons a classified known rejection and records its decision', async () => {
+    test('abandons a classified known rejection by its fuller text and records its decision', async () => {
         const item = makeItem();
         const classify = mock(async () => ({ disposition: 'abandon' as const, confidence: 0.97 }));
         outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
         deliverFn.mockImplementationOnce(async (): Promise<void> => {
-            throw Object.assign(new Error('Missing Permissions'), { status: 403 });
+            throw Object.assign(withReaderText(new Error('short'), 'Missing Permissions'), { status: 403 });
         });
         const classified = createOutboxDrainer({ ...deps, failureClassifier: { classify } });
 

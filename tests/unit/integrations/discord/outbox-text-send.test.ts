@@ -1,6 +1,7 @@
 import { afterEach, describe, test, expect, mock } from 'bun:test';
 import type { Client, Message, TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
+import { withReaderText } from '../../../../src/errors';
 import { DiscordCapabilityImpl, type DiscordCapabilityLogger } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
@@ -905,9 +906,12 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(item.progress).toStrictEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Forbidden', lastAttemptAt: expect.any(String), deliveredParts: 0 });
     });
 
-    test('reports a non-Error rejection by its string form', async () => {
+    test.each<[string, unknown]>([
+        ['a non-Error rejection by its string form', 'odd failure'],
+        ['an Error by its fuller text', withReaderText(new Error('short'), 'odd failure')],
+    ])('reports %s', async (_label, thrown) => {
         const channel = makeSendChannel(async () => {
-            throw 'odd failure';
+            throw thrown;
         });
         const { cap } = makeTextCapability({ ready: true, channel, outbox: makeOutbox() });
 

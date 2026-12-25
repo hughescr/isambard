@@ -1,6 +1,6 @@
 import type { Client, Message, TextChannel, EmbedBuilder, ActionRowBuilder } from 'discord.js';
 import type { ChannelId } from '@/config';
-import { ChannelNotAccessibleError } from '@/errors';
+import { ChannelNotAccessibleError, readerText } from '@/errors';
 import { deliveryTokenFor, isIndeterminateDiscordError, isUnknownChannelError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxItemType } from '@/services';
@@ -250,7 +250,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 const message = await withDiscordRetry(() => channel.send(payload));
                 return { status: 'sent', message };
             } catch (err) {
-                const error = err instanceof Error ? err.message : String(err);
+                const error = readerText(err);
                 this.deps.logger.warn({ error: err, channelId }, 'Discord send failed, attempting outbox queue');
                 outboxItem.progress.outcome = 'unknown';
                 outboxItem.progress.lastError = error;
@@ -292,7 +292,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
             } catch (err: unknown) {
                 mayBePosted = err instanceof OutboxVerificationPendingError;
                 const failure = err instanceof OutboxVerificationPendingError ? err.cause : err;
-                const error = failure instanceof Error ? failure.message : String(failure);
+                const error = readerText(failure);
                 this.deps.logger.warn({ error: failure, channelId, sentParts: sentMessageIds.length }, 'Discord text send failed');
                 if(!shouldQueueTextFailure(err, options)) {
                     return { status: 'failed', error, sentMessageIds, chunkCount };

@@ -808,10 +808,10 @@ describe('createApp', () => {
             const botOptions = createBotSpy.mock.calls[0]?.[0];
             expect(botOptions.perchConductor).toBeUndefined();
             expect(botOptions.isPerchPaused()).toBe(true);
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                error: 'Izzy\'s identity could not be read in two attempts, so no session can open with it: Error (SQLITE_IOERR)',
-                msg:   'Perch session not built — perch disabled for this process, no restart',
-            });
+            const lines = printedCalls('error').join('\n');
+            expect(lines).toContain('Perch session not built — perch disabled for this process, no restart');
+            expect(lines).toContain('Izzy\'s identity could not be read in two attempts, so no session can open with it: Error (SQLITE_IOERR)');
+            expect(lines).not.toContain('PRIVATE');
         });
 
         test('any other failure to build perch still stops the start', async () => {

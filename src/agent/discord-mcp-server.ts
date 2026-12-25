@@ -200,7 +200,7 @@ const NEVER_QUEUED_NOTE = 'Messages with files or createThread are sent directly
  * been posted, so this never claims nothing was sent, and it lists every confirmed message.
  */
 function directSendFailure(error: unknown, sentMessages: Message[], chunkCount: number): CallToolResult {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = readerText(error);
     if(sentMessages.length === 0) {
         return mcpRefusal(`Error: delivery could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending again.`);
     }
@@ -637,7 +637,7 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
         // sendAllChunks throws before returning when the splitter yields no first chunk.
         threadId = await createThreadIfRequested(channelResult.channel, sentMessages[0]!, options.verifiedSender, args.createThread, args.threadName);
     } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = readerText(error);
         return mcpRefusal(`Error: the message was sent (messageIds: ${messageIds.join(', ')}) but the thread could not be created: ${message}. Do not send the message again.`);
     }
 
@@ -940,7 +940,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     try {
                         sentMessage = await options.verifiedSender.sendMessage(targetChannel, deliveryToken, () => targetChannel.send(messageOptions));
                     } catch (error: unknown) {
-                        const message = error instanceof Error ? error.message : String(error);
+                        const message = readerText(error);
                         return mcpRefusal(`Error: the question's delivery could not be confirmed (questions are never queued): ${message}. Check the channel; if the question is not there, ask again when Discord is available.`);
                     }
 

@@ -5,7 +5,7 @@ import type { Client, Message, MessageCreateOptions } from 'discord.js';
 import { createDiscordMCPServer } from '../../../src/agent/discord-mcp-server';
 import type { DiscordMcpChannelRegistry, MCPMessageSearchService } from '../../../src/agent/discord-ports';
 import type { QuestionRegistry } from '../../../src/agent/question-registry';
-import { PathSecurityError } from '../../../src/errors';
+import { PathSecurityError, withReaderText } from '../../../src/errors';
 import type { SearchResponse, DiscordSearchResult } from '../../../src/integrations/discord/message-history/types';
 import type { ChannelId, GuildId } from '../../../src/integrations/discord/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '../../../src/utils/delivery-code';
@@ -1578,7 +1578,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             const mockChannel = {
                 id:   '123456789012345678',
                 send: mock(async () => {
-                    throw new Error('Discord API error');
+                    throw withReaderText(new Error('short'), 'Discord API error');
                 }),
                 isTextBased: () => true,
                 isThread:    () => false,
@@ -1711,7 +1711,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 send:        mock(async () => ({
                     id:          'sent-message-id',
                     startThread: mock(async () => {
-                        throw 'thread quota';
+                        throw withReaderText(new Error('short'), 'thread quota');
                     }),
                 })),
             }));
@@ -2960,7 +2960,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 isThread:    () => false,
                 isDMBased:   () => false,
                 send:        mock(async (_content: unknown) => {
-                    throw new Error('Discord rate limit exceeded');
+                    throw withReaderText(new Error('short'), 'Discord rate limit exceeded');
                 }),
             };
             mockClient.channels.fetch = mock(async () => mockChannel);
