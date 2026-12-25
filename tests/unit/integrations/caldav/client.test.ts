@@ -1418,19 +1418,23 @@ describe('CalDAVClient timeout', () => {
         expect(mockCreateDAVClient).not.toHaveBeenCalled();
     });
 
-    test('throws CaldavTimeoutError when createDAVClient hangs', async () => {
-        mockCreateDAVClient.mockImplementation(
-            (): Promise<never> => new Promise(() => {}) // never resolves
-        );
+    test('reports the deadline error even if aborting the connection rejects the transport', async () => {
+        const transport = Promise.withResolvers<never>();
+        const onAbort = mock(() => transport.reject(new Error('transport aborted')));
+        mockCreateDAVClient.mockImplementation((params) => {
+            params?.fetchOptions?.signal?.addEventListener('abort', onAbort, { once: true });
+            return transport.promise;
+        });
 
-        const client = createClient({ timeoutMs: 50 }); // 50ms timeout
+        const client = createClient({ timeoutMs: 50 });
         const promise = client.discoverCalendars('https://caldav.example.com', 'user', 'pass');
         const signal = mockCreateDAVClient.mock.calls[0]?.[0]?.fetchOptions?.signal;
         expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
-        await expect(promise).rejects.toBeInstanceOf(CaldavTimeoutError);
         expect(signal?.aborted).toBe(true);
         expect(signal?.reason).toBeInstanceOf(CaldavTimeoutError);
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        await expect(promise).rejects.toBe(signal?.reason);
     });
 
     test('CaldavTimeoutError has correct context for connect timeout', async () => {

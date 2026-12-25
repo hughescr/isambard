@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mapBounded } from '@/integrations/discord/map-bounded';
+import { mapBounded } from '@/utils/map-bounded';
 
 // Drains pending promise continuations with no real timers. Admitting the next item costs
 // several microtask hops (the mapper settles -> its `await` resumes -> the worker recurses

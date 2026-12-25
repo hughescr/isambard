@@ -18,5 +18,5 @@ export type { ApprovedActionOutcomeReport, ApprovedActionOutcomeTone } from './o
 export { describeApprovedActionOutcome } from './outcome';
 export type { ApprovedActionOutcomeDelivery, ApprovedActionOutcomeReporter } from './outcome-reporter';
 export { createApprovedActionOutcomeReporter, mayHaveBeenEscalated } from './outcome-reporter';
-export { raceDeadline } from './send-timeout';
 export { createWakingActionWriter } from './waking-writer';
+export { raceDeadline } from '@/utils';

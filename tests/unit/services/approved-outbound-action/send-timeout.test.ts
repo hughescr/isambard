@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import { raceDeadline, raceSendTimeout } from '@/services/approved-outbound-action/send-timeout';
+import { raceSendTimeout } from '@/services/approved-outbound-action/send-timeout';
+import { raceDeadline } from '@/utils/deadline';
 
 describe('raceDeadline', () => {
     beforeEach(() => {
@@ -34,6 +35,18 @@ describe('raceDeadline', () => {
 
         expect(await outcome).toBeUndefined();
         expect(onTimeout).toHaveBeenCalledTimes(1);
+    });
+
+    test('arms the timer before starting work and clears it when startup throws', async () => {
+        const failure = new Error('could not start');
+        const start = mock(() => {
+            expect(jest.getTimerCount()).toBe(1);
+            throw failure;
+        });
+
+        await expect(raceDeadline(start, 1000)).rejects.toBe(failure);
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
     });
 
     test('rejects with the work\'s own error when it rejects first', async () => {

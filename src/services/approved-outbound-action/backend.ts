@@ -23,6 +23,7 @@ import {
 } from './types';
 import { InvariantViolationError } from '@/errors';
 import { expiresAt, immediateTransaction, type EpochSeconds } from '@/storage';
+import { tryParseJson } from '@/utils';
 
 type Binding = string | number | boolean | null;
 type Bindings = Record<string, Binding>;
@@ -100,11 +101,7 @@ function storedFlag(value: number | null): boolean | null {
  * so the stored-row schema rejects it like any other params that are not an object.
  */
 function parseParams(text: string): unknown {
-    try {
-        return JSON.parse(text);
-    } catch{
-        return null;
-    }
+    return tryParseJson(text, null);
 }
 
 /**

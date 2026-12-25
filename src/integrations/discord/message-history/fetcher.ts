@@ -1,11 +1,11 @@
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { Client, Message, TextBasedChannel } from 'discord.js';
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
-import { mapBounded } from '@/integrations/discord/map-bounded';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult, DiscordAttachment, DiscordEmbed, DiscordReaction } from '@/integrations/discord/message-history/types';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 import { channelIdSchema, guildIdSchema } from '@/integrations/discord/types';
+import { mapBounded } from '@/utils';
 
 /**
  * Maximum number of messages Discord API returns per request.

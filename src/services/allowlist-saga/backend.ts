@@ -10,6 +10,7 @@ import {
 } from './types';
 import { ErrorCode, StorageError } from '@/errors';
 import { expiresAt, immediateTransaction, type PersonId } from '@/storage';
+import { tryParseJson } from '@/utils';
 
 const TTL_DAYS = 30;
 
@@ -41,14 +42,8 @@ export class AllowlistSagaBackend {
         if(row === null) {
             return { status: 'not_found' };
         }
-        let body: unknown;
-        try {
-            body = JSON.parse(row.saga);
-        } catch{
-            // Treat invalid JSON as schema-invalid too, even if it bypassed the table's CHECK.
-            body = null;
-        }
-        const result = allowlistSagaSchema.safeParse(body);
+        // Treat invalid JSON as schema-invalid too, even if it bypassed the table's CHECK.
+        const result = allowlistSagaSchema.safeParse(tryParseJson(row.saga, null));
         if(!result.success) {
             logger.warn({ id, issues: result.error.issues }, 'AllowlistSagaBackend.get: stored saga failed validation');
             return { status: 'invalid' };

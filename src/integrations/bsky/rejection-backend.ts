@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import { StoredBskyRejectionItemSchema, fromStoredReply, toStoredReply, type BskyRejectionItem } from './rejection-types';
 import { expiresAt, immediateTransaction } from '@/storage';
+import { tryParseJson } from '@/utils';
 
 const TTL_DAYS = 30;
 
@@ -33,14 +34,8 @@ export class BskyRejectionBackend {
         `).all();
         const results: BskyRejectionItem[] = [];
         for(const row of rows) {
-            let body: unknown;
-            try {
-                body = JSON.parse(row.rejection);
-            } catch{
-                // Treat invalid JSON as schema-invalid too, even if it bypassed the table's CHECK.
-                body = null;
-            }
-            const parsedRow = StoredBskyRejectionItemSchema.safeParse(body);
+            // Use the same validation error for invalid JSON and a stored null.
+            const parsedRow = StoredBskyRejectionItemSchema.safeParse(tryParseJson(row.rejection, null));
             if(!parsedRow.success) {
                 logger.warn({ error: parsedRow.error, msg: 'Skipping malformed Bluesky rejection row' });
                 continue;

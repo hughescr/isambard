@@ -51,6 +51,7 @@ import {
     type UpdateMemoryToolItemInput
 } from './types';
 import { ItemNotFoundError, ValidationError } from '@/errors';
+import { tryParseJson } from '@/utils';
 
 /**
  * Deletes the vector row of the memory about to be deleted, synchronously, inside the delete's
@@ -164,13 +165,9 @@ function validateItem(candidate: Record<string, unknown>): MemoryToolItemData {
     return result.data;
 }
 
-/** Parses the stored metadata text; text that is not JSON becomes `null`, which validation rejects. */
+/** Keep invalid JSON distinguishable from omitted optional metadata during validation. */
 function parseMetadata(text: string): unknown {
-    try {
-        return JSON.parse(text);
-    } catch{
-        return null;
-    }
+    return tryParseJson(text, null);
 }
 
 /**

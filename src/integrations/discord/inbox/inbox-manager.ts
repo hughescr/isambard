@@ -20,9 +20,9 @@ import { type InboxConfig, DEFAULT_INBOX_CONFIG  } from './config';
 import type { DiscordChannelCheckpoint, UnreadMessage, UnreadOverview } from './types';
 import { ChannelNotAccessibleError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
-import { mapBounded } from '@/integrations/discord/map-bounded';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
 import type { ChannelId, ChannelScope } from '@/integrations/discord/types';
+import { mapBounded } from '@/utils';
 
 /**
  * Channel metadata cache entry.

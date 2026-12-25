@@ -23,5 +23,10 @@ import { InvariantViolationError } from '@/errors';
  */
 export function assertNever(x: never, message?: string): never {
     const msg = message ?? `Unexpected value: ${String(x)}`;
-    throw new InvariantViolationError('assertNever', msg);
+    return failInvariant('assertNever', msg);
+}
+
+/** Throw a typed error when an internal invariant is broken. */
+export function failInvariant(operation: string, message: string): never {
+    throw new InvariantViolationError(operation, message);
 }
