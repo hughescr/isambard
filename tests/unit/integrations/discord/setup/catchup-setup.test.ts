@@ -92,21 +92,21 @@ function makeFakeContextPolicy(overrides: Record<string, unknown> = {}) {
  * journal, so these tests keep exercising the real journal read, recovery computation and boot
  * sequence the Discord adapter drives.
  */
-function recoveryRuntimeFor(journal: ReturnType<typeof makeFakeJournal>): BootRecoveryRuntime {
+function recoveryRuntimeFor(journal: ReturnType<typeof makeFakeJournal>, lostTasks: string[] = []): BootRecoveryRuntime {
     // Every fake journal entry belongs to the process before this start.
-    return createBootRecoveryRuntime(journal, systemClock, loggerModule.logger, new Date(8.64e15));
+    return createBootRecoveryRuntime(journal, systemClock, loggerModule.logger, { at: new Date(8.64e15), lostTasks });
 }
 
-/** `journal` is test-only: it builds `recoveryRuntime` unless the caller supplies one directly. */
-function conductorParams(overrides: Partial<RunConductorInboxInitParams> & { journal?: ReturnType<typeof makeFakeJournal> } = {}): RunConductorInboxInitParams {
-    const { journal = makeFakeJournal(), ...rest } = overrides;
+/** `journal` and `lostTasks` (what the open of the session found) are test-only: they build `recoveryRuntime` unless the caller supplies one directly. */
+function conductorParams(overrides: Partial<RunConductorInboxInitParams> & { journal?: ReturnType<typeof makeFakeJournal>, lostTasks?: string[] } = {}): RunConductorInboxInitParams {
+    const { journal = makeFakeJournal(), lostTasks = [], ...rest } = overrides;
     return {
         inboxManager:          makeFakeInboxManager() as unknown as RunConductorInboxInitParams['inboxManager'],
         readyClient:           makeFakeClient(),
         perchConfig:           undefined,
         ingressGate:           makeFakeIngressGate() as unknown as RunConductorInboxInitParams['ingressGate'],
         conversationConductor: makeFakeConductor() as unknown as RunConductorInboxInitParams['conversationConductor'],
-        recoveryRuntime:       recoveryRuntimeFor(journal),
+        recoveryRuntime:       recoveryRuntimeFor(journal, lostTasks),
         responseRouter:        { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget } as RunConductorInboxInitParams['responseRouter'],
         discordCapability:     {} as RunConductorInboxInitParams['discordCapability'],
         ...rest,
@@ -408,9 +408,9 @@ describe('runConductorInboxInit', () => {
 
     test('runs the runtime boot sequence exactly once, with this adapter\'s gate and without supplying a journal', async () => {
         const ingressGate = makeFakeIngressGate();
-        const recovery = { lostTasks: [], undelivered: [], deliveredEnvelopeIds: [], lastSessionId: undefined };
+        const recovery = { undelivered: [] };
         const runBoot = mock(async (_params: Record<string, unknown>) => ({ replayedCount: 0, catchUpSubmitted: false }));
-        const recoveryRuntime = { loadRecovery: mock(async () => ({ recovery, knownAt: undefined })), runBoot } as unknown as BootRecoveryRuntime;
+        const recoveryRuntime = { loadRecovery: mock(async () => ({ recovery, lostTasks: [], knownAt: undefined })), runBoot } as unknown as BootRecoveryRuntime;
 
         await runConductorInboxInit(conductorParams({ ingressGate: ingressGate as never, recoveryRuntime }));
 
@@ -982,16 +982,11 @@ describe('runConductorInboxInit', () => {
             expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
         });
 
-        test('lost tasks: a lost background task from recovery escalates the merged envelope to a turn, and its description is rendered', async () => {
+        test('lost tasks: a background task that the open found lost escalates the merged envelope to a turn, and its description is rendered', async () => {
             const conductor = makeFakeConductor();
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-            const journal = makeFakeJournal({
-                readSince: mock(() => [
-                    { type: 'task_started', at: new Date(0), taskId: 'task-orphan', description: 'Summarize last week' },
-                ]),
-            });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, lostTasks: ['Summarize last week'] }));
 
             expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({
                 kind: 'catchup', mode: 'query', text: expect.stringContaining('Summarize last week') as unknown,
@@ -1728,7 +1723,7 @@ describe('catchup setup mutation witnesses', () => {
         expect(envelope.createdAt).toEqual(now);
     });
 
-    test('uses an explicit empty boot task snapshot instead of stale recovery tasks', async () => {
+    test('a task that the open did not find lost is not reported, though the later journal read finds it without an end', async () => {
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
             readSince: mock(() => [
@@ -1736,7 +1731,7 @@ describe('catchup setup mutation witnesses', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, bootLostTasks: [] }));
+        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, lostTasks: [] }));
 
         expect(conductor.submit).not.toHaveBeenCalled();
         expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();

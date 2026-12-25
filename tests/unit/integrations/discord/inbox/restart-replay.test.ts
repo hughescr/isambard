@@ -1094,7 +1094,7 @@ describe('messages found again after a restart', () => {
                 }
                 return { status: end, envelopeId: envelope.id, response: end === 'completed' ? '' : null };
             });
-            const recovery = createBootRecoveryRuntime({ readSince: () => [] }, systemClock, logger, new Date());
+            const recovery = createBootRecoveryRuntime({ readSince: () => [] }, systemClock, logger, { at: new Date(), lostTasks: [] });
             await runConductorInboxInit({
                 inboxManager:          inbox,
                 readyClient:           fakeClient(),

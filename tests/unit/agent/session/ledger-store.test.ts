@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
+import { taskStarted } from '../../../helpers/sdk-frames';
 import { createLedgerStore, type LedgerStoreDeps } from '@/agent/session/ledger';
 
 const SENTINEL = new Date('2099-01-01T00:00:00Z');
@@ -41,7 +42,17 @@ describe('createLedgerStore', () => {
         store.dispatch(event);
 
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(listener).toHaveBeenCalledWith(store.get(), event);
+        expect(listener).toHaveBeenCalledWith(store.get(), event, []);
+    });
+
+    it('tells a subscriber what the event did to the tasks', () => {
+        const store = createLedgerStore('conversation', { logger: mockLogger });
+        const listener = jest.fn();
+        store.subscribe(listener);
+
+        store.dispatch({ type: 'sdk_frame', frame: taskStarted({ task_id: 'task-1' }), at: T1 });
+
+        expect(listener).toHaveBeenCalledWith(store.get(), expect.anything(), [{ change: 'started', task: store.get().tasks[0] }]);
     });
 
     it('does not notify when dispatch does not change the ledger (reference-equal result)', () => {

@@ -810,7 +810,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let conversationLedgerStore: LedgerStore | undefined;
     let conversationContextPolicy: ContextPolicy | undefined;
     let conversationJournal: SessionJournal | undefined;
-    let conversationBootLostTasks: string[] | undefined;
     // R2: threaded into createDiscordBot below so clientReady can late-bind the Discord-backed
     // wake-turn delivery function it builds once its responseRouter exists — see
     // ConversationConductorResult.setWakeTurnDelivery's own doc.
@@ -860,7 +859,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         notificationBridge.attachConductor(builtConductor.conductor);
         conversationLedgerStore = builtConductor.ledgerStore;
         conversationContextPolicy = builtConductor.contextPolicy;
-        conversationBootLostTasks = builtConductor.bootLostTasks;
         conversationSetWakeTurnDelivery = builtConductor.setWakeTurnDelivery;
     }
 
@@ -1039,10 +1037,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // R1: without this, catchup-setup.ts always falls back to its own hard-coded 24h
         // default regardless of an operator-configured config.session.bootEventsWindowMs.
         bootEventsWindowMs:       config.session.bootEventsWindowMs,
-        // R1: the pre-open recovery snapshot for the merged Discord boot envelope — see
-        // ConversationConductorResult.bootLostTasks's own doc for why this must come from
-        // createConversationConductor rather than a read done inside bot.ts/catchup-setup.ts.
-        bootLostTasks:            conversationBootLostTasks,
         // R2: threaded so clientReady can attach a host-notification reply's delivery to the
         // Discord-backed wake-turn delivery function it builds, and late-bind that same function
         // (or a separate perch one) onto whichever conductor(s) actually exist.

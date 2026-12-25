@@ -12,8 +12,8 @@ import {
 } from '@/agent/session/task-launch-registry';
 import { createChannelId, createUserId } from '@/agent/types';
 
-/** Distinct default-capacity boundary is 200 — see the `DEFAULT_TASK_LAUNCH_CAPACITY` boundary test below. */
-const DEFAULT_CAPACITY_UNDER_TEST = 200;
+/** Distinct default-capacity boundary is 1000 — see the `DEFAULT_TASK_LAUNCH_CAPACITY` boundary test below. */
+const DEFAULT_CAPACITY_UNDER_TEST = 1000;
 
 function launch(overrides: Partial<TaskLaunch> = {}): TaskLaunch {
     return {
@@ -87,6 +87,15 @@ describe('createTaskLaunchRegistry', () => {
             registry.record(launch({ taskId: 'task-B', toolUseId: 'tool-B', description: 'B' }));
 
             expect(registry.lookup({ taskId: 'task-A', toolUseId: 'tool-B' })?.description).toBe('B');
+        });
+
+        it('a launch stays after it was looked up, because a resumed task ends again under the same id', () => {
+            const registry = createTaskLaunchRegistry();
+            registry.record(launch());
+
+            registry.lookup({ taskId: 'task-1', toolUseId: 'tool-1' });
+
+            expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-of-the-resume' })).toEqual(launch());
         });
 
         it('a second record() for the same taskId with a DIFFERENT toolUseId removes the stale toolUseId index entry, so a lookup by the old toolUseId (with a non-matching taskId) misses', () => {
@@ -191,98 +200,6 @@ describe('createTaskLaunchRegistry', () => {
         });
     });
 
-    describe('forget()', () => {
-        it('removes a launch so a subsequent lookup by either key misses', () => {
-            const registry = createTaskLaunchRegistry();
-            registry.record(launch());
-
-            registry.forget('task-1');
-
-            expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-1' })).toBeUndefined();
-        });
-
-        it('clears the toolUseId index too: a later launch that reuses the SAME taskId under a NEW toolUseId is not falsely reachable via the OLD, forgotten toolUseId', () => {
-            const registry = createTaskLaunchRegistry();
-            registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));
-
-            registry.forget('task-1');
-            registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-2' }));
-
-            expect(registry.lookup({ taskId: 'wrong-task', toolUseId: 'tool-1' })).toBeUndefined();
-            expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-2' })?.toolUseId).toBe('tool-2');
-        });
-
-        it('forgetting an unknown taskId is a no-op, not a throw', () => {
-            const registry = createTaskLaunchRegistry();
-
-            expect(() => {
-                registry.forget('never-recorded');
-            }).not.toThrow();
-        });
-
-        it('after forgetting, the freed FIFO slot lets capacity accommodate a new launch without evicting an unrelated one', () => {
-            const registry = createTaskLaunchRegistry({ capacity: 1 });
-            registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));
-            registry.forget('task-1');
-            registry.record(launch({ taskId: 'task-2', toolUseId: 'tool-2' }));
-
-            expect(registry.lookup({ taskId: 'task-2', toolUseId: 'tool-2' })).toBeDefined();
-        });
-
-        it('forgetting a MIDDLE entry removes it from the FIFO order immediately, so a later insert that fits within capacity does not evict an unrelated still-live entry', () => {
-            const registry = createTaskLaunchRegistry({ capacity: 3 });
-            registry.record(launch({ taskId: 'A', toolUseId: 'tool-A' }));
-            registry.record(launch({ taskId: 'B', toolUseId: 'tool-B' }));
-            registry.record(launch({ taskId: 'C', toolUseId: 'tool-C' }));
-
-            registry.forget('B');
-            registry.record(launch({ taskId: 'D', toolUseId: 'tool-D' }));
-
-            // Exactly 3 live launches (A, C, D) fit within capacity 3 — if forget() left a stale
-            // 'B' slot behind in the FIFO order, this 4th insert would look like 4 live entries
-            // and evict the still-live, oldest 'A' to make room, even though only 3 real launches
-            // exist.
-            expect(registry.lookup({ taskId: 'A', toolUseId: 'tool-A' })).toBeDefined();
-            expect(registry.lookup({ taskId: 'C', toolUseId: 'tool-C' })).toBeDefined();
-            expect(registry.lookup({ taskId: 'D', toolUseId: 'tool-D' })).toBeDefined();
-        });
-
-        it('forgetting a middle entry splices out exactly that one slot (not a neighbor, not two slots), so later evictions still remove the correct, now-oldest survivors instead of leaking one forever', () => {
-            const registry = createTaskLaunchRegistry({ capacity: 3 });
-            registry.record(launch({ taskId: 'A', toolUseId: 'tool-A' }));
-            registry.record(launch({ taskId: 'B', toolUseId: 'tool-B' }));
-            registry.record(launch({ taskId: 'C', toolUseId: 'tool-C' }));
-
-            registry.forget('B');
-            // Two more pushes past capacity 3 should evict, in order, the two remaining survivors
-            // that predate them: A, then C. A wrong splice index/count instead strands one of A/C
-            // in byTaskId with no live FIFO slot (a permanent leak) while evicting some OTHER
-            // still-live entry early.
-            registry.record(launch({ taskId: 'D', toolUseId: 'tool-D' }));
-            registry.record(launch({ taskId: 'E', toolUseId: 'tool-E' }));
-            registry.record(launch({ taskId: 'F', toolUseId: 'tool-F' }));
-
-            expect(registry.lookup({ taskId: 'A', toolUseId: 'tool-A' })).toBeUndefined();
-            expect(registry.lookup({ taskId: 'C', toolUseId: 'tool-C' })).toBeUndefined();
-            expect(registry.lookup({ taskId: 'D', toolUseId: 'tool-D' })).toBeDefined();
-            expect(registry.lookup({ taskId: 'E', toolUseId: 'tool-E' })).toBeDefined();
-            expect(registry.lookup({ taskId: 'F', toolUseId: 'tool-F' })).toBeDefined();
-        });
-
-        it('forgetting a taskId that was never recorded does not disturb the FIFO order, so a later push still evicts the true oldest entry', () => {
-            const registry = createTaskLaunchRegistry({ capacity: 2 });
-            registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));
-            registry.record(launch({ taskId: 'task-2', toolUseId: 'tool-2' }));
-
-            registry.forget('never-recorded');
-            registry.record(launch({ taskId: 'task-3', toolUseId: 'tool-3' }));
-
-            expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-1' })).toBeUndefined();
-            expect(registry.lookup({ taskId: 'task-2', toolUseId: 'tool-2' })).toBeDefined();
-            expect(registry.lookup({ taskId: 'task-3', toolUseId: 'tool-3' })).toBeDefined();
-        });
-    });
-
     it('a default-constructed registry (no params) works with no journal and default capacity', () => {
         const registry = createTaskLaunchRegistry();
 
@@ -292,19 +209,19 @@ describe('createTaskLaunchRegistry', () => {
         expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-1' })).toBeDefined();
     });
 
-    it('the default capacity is exactly 200: the 200th distinct taskId is still retained, but a 201st evicts the oldest', () => {
+    it('the default capacity is exactly 1000: the 1000th distinct taskId is still retained, but one more evicts the oldest', () => {
         const registry = createTaskLaunchRegistry();
         for(let i = 0; i < DEFAULT_CAPACITY_UNDER_TEST; i++) {
             registry.record(launch({ taskId: `task-${i}`, toolUseId: `tool-${i}` }));
         }
-        // At exactly 200 distinct entries, the oldest must NOT have been evicted yet.
+        // At exactly 1000 distinct entries, the oldest must NOT have been evicted yet.
         expect(registry.lookup({ taskId: 'task-0', toolUseId: 'tool-0' })).toBeDefined();
 
-        registry.record(launch({ taskId: 'task-200', toolUseId: 'tool-200' }));
+        registry.record(launch({ taskId: 'task-1000', toolUseId: 'tool-1000' }));
 
-        // The 201st entry pushes the registry over capacity, evicting the oldest (task-0).
+        // One more pushes the registry over capacity, evicting the oldest (task-0).
         expect(registry.lookup({ taskId: 'task-0', toolUseId: 'tool-0' })).toBeUndefined();
-        expect(registry.lookup({ taskId: 'task-200', toolUseId: 'tool-200' })).toBeDefined();
+        expect(registry.lookup({ taskId: 'task-1000', toolUseId: 'tool-1000' })).toBeDefined();
     });
 
     it('a launch that is recorded again keeps its place in the order, so it is still the first to be evicted', () => {

@@ -32,16 +32,11 @@ import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options } from '@
 import type { Logger } from '@hughescr/logger';
 import { createMcpServerInstances, type McpSharedDeps } from './mcp-servers';
 import { createQuotaPoller, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
-// The same window drives this module's own recovery reads ({@link loadBootRecovery}: the
-// pre-open `bootLostTasks` snapshot and both roles' task-launch seeds) and the session supervisor's
-// boot-time recovery; perch's boot bundles take theirs from the conductor's own read instead (#98).
-import { RECOVERY_WINDOW_MS } from './runtime';
 import {
     attachTurnSynopsis,
     buildSessionQueryOptions,
     buildSessionSystemPrompt,
     buildSubagentSystemPrompt,
-    computeRecovery,
     createAgentNamingHooks,
     createBootBundleBuilder,
     createBootBundleHooks,
@@ -58,7 +53,6 @@ import {
     composeAmbientLines,
     formatTimeHeader,
     mergeHookMaps,
-    taskLaunchEntries,
     withAmbientLines,
     formatRecoveryOnlyBootBundle,
     type BootBundleRequest,
@@ -126,35 +120,6 @@ const DEFAULT_BOOT_EVENTS_WINDOW_MS = 24 * 60 * 60 * 1000;
  */
 function coveredByReopenHandshake(kind: BootKind, cause: SessionOpenCause): boolean {
     return cause !== 'boot' && kind !== 'compact';
-}
-
-/**
- * Reads `journal` over {@link RECOVERY_WINDOW_MS}, once per process and before the session opens:
- * the descriptions of the tasks lost at the restart, and the raw `task_launched`
- * rows in the same window (R2) — the boot-time seed for each role's own
- * `TaskLaunchRegistry`, so a launch recorded just before a crash still resolves its
- * channel/author if the wake arrives after restart. Never call it later: a task that is still
- * running looks lost in the journal (#289). Never rejects: a `readSince` failure degrades
- * to no lost tasks (and no seed rows) rather than blocking construction,
- * logged as `'${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery
- * section'`. Shared by both session roles so the recovery-read/format/degrade behaviour cannot
- * drift between them.
- */
-async function loadBootRecovery(
-    journal: SessionJournal, clock: Clock, logger: Pick<Logger, 'warn'>, roleLabel: 'Conversation' | 'Perch'
-): Promise<{ lostTasks: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
-    try {
-        const entries = journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
-        const recovery = computeRecovery(entries);
-        return {
-            // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
-            lostTasks:    recovery.lostTasks.map(task => task.description || task.taskId),
-            taskLaunches: taskLaunchEntries(entries),
-        };
-    } catch (err) {
-        logger.warn({ err }, `${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery section`);
-        return { lostTasks: [], taskLaunches: [] };
-    }
 }
 
 /**
@@ -342,25 +307,6 @@ export interface ConversationConductorResult {
     ledgerStore:         LedgerStore
     contextPolicy:       ContextPolicy
     /**
-     * R1: background-task descriptions lost at restart, captured by reading `journal` HERE —
-     * before this function returns, and therefore necessarily before the caller ever calls the
-     * returned `conductor.open()` — for the merged Discord boot envelope
-     * (`catchup-setup.ts`'s `runConductorInboxInit`/`submitMergedBootEnvelope`) to render.
-     *
-     * This timing is load-bearing, not incidental: `Conductor.open()`'s own boot recovery
-     * (`runBootRecovery`) journals a `task_lost` entry for each of these same tasks via a
-     * fire-and-forget `journal.append` (write-through, not awaited — see `journal.ts`'s module
-     * doc). A read of the journal AFTER `open()` has run — as `runConductorInboxInit` used to do,
-     * recomputing recovery on its own — races that write; in production, with the channel
-     * registry hydration and other boot work that runs between `open()` and
-     * `runConductorInboxInit` (reached through the session supervisor's boot recovery), that
-     * write reliably lands first, and
-     * `computeRecovery` treats a task with its own `task_lost` entry as already resolved — so the
-     * post-open read would see NO lost tasks at all, even when this boot genuinely lost one.
-     * Reading here, before `open()` is even called, cannot race that write.
-     */
-    bootLostTasks:       string[]
-    /**
      * Late-binds the delivery function for a settled background-work wake turn (R2) — the
      * Discord client/responseRouter this needs do not exist yet when this function returns, so
      * the caller (`bot.ts`'s `clientReady`, once it has built them) calls this once. Before it is
@@ -375,7 +321,7 @@ export interface ConversationConductorResult {
  * policy, and returns a {@link Conductor} that has NOT been opened. The caller is responsible for
  * calling `conductor.open()` when it decides opening is safe.
  * @param params See {@link CreateConversationConductorParams}.
- * @returns `{ conductor, ledgerStore, contextPolicy, bootLostTasks }` — see {@link ConversationConductorResult}.
+ * @returns `{ conductor, ledgerStore, contextPolicy, setWakeTurnDelivery }` — see {@link ConversationConductorResult}.
  */
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
     const {
@@ -389,17 +335,8 @@ export async function createConversationConductor(params: CreateConversationCond
     // the ambient other-session/quota lines ride along on every turn.
     const timeHeader: TimeHeaderProvider = ambience?.timeHeaderFor('conversation') ?? formatTimeHeader;
 
-    // R1: see ConversationConductorResult.bootLostTasks's own doc for why this MUST be read here
-    // — before conductor.open() is ever called by this function's caller — rather than from the
-    // boot bundle below (which renders no lost tasks at all; see buildBootBundleText's own doc)
-    // or from `catchup-setup.ts` after open() has run.
-    const { lostTasks: bootLostTasks, taskLaunches: bootTaskLaunches } = await loadBootRecovery(journal, clock, logger, 'Conversation');
-
-    // R2: seeded here (before open()) for the same reason bootLostTasks is read here — a launch
-    // recorded just before a crash must resolve its channel/author if the wake arrives on this
-    // fresh process, and the registry needs to be ready before any hook can possibly fire.
+    // The conductor's open() seeds it with the launches of the previous process, before any hook can fire.
     const taskLaunchRegistry = createTaskLaunchRegistry({ journal });
-    taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'conversation';
     const sessionMcpServers = createMcpServerInstances(mcpShared, {
@@ -671,7 +608,7 @@ export async function createConversationConductor(params: CreateConversationCond
     attachSessionTurnSynopsis({ conductor: innerConductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, contextPolicy, bootLostTasks, setWakeTurnDelivery,
+        conductor, ledgerStore, contextPolicy, setWakeTurnDelivery,
     };
 }
 
@@ -775,11 +712,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
     // Session-peers block 4: see createConversationConductor's identical provider comment.
     const timeHeader: TimeHeaderProvider = ambience?.timeHeaderFor('perch') ?? formatTimeHeader;
 
-    // R2: seeded here (before open()), for the same reason createConversationConductor's own
-    // bootTaskLaunches read is — see that function's identical comment.
-    const { taskLaunches: bootTaskLaunches } = await loadBootRecovery(journal, clock, logger, 'Perch');
+    // See createConversationConductor's identical comment.
     const taskLaunchRegistry = createTaskLaunchRegistry({ journal });
-    taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'perch';
     const sessionMcpServers = createMcpServerInstances(mcpShared, { role, emailServerFactory });

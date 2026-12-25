@@ -15,7 +15,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger, type Logger } from '@hughescr/logger';
 import type { ChannelId } from '../types';
 import { type ActivityPhase, phaseFromFrame } from './activity-phase';
-import type { ContextUsageSummary, EnvelopeKind, EnvelopeMeta, SessionRole } from './types';
+import type { ContextUsageSummary, EnvelopeKind, EnvelopeMeta, SessionRole, TaskFinishedOutcome } from './types';
 
 /**
  * How many finished tasks a {@link Ledger} keeps. The task board renders finished rows from them,
@@ -363,21 +363,13 @@ function taskLabelFor(kind: LedgerTask['kind'], frame: { subagent_type?: string,
     return undefined;
 }
 
-/** Appends `task` to the finished list, keeping only the {@link FINISHED_TASKS_CAP} most recent (newest last). */
-function appendFinished(finished: readonly LedgerTask[], task: LedgerTask): LedgerTask[] {
-    return [...finished, task].slice(-FINISHED_TASKS_CAP);
-}
-
 /**
  * Appends every task of `tasks` to `finished` as `'stopped'`, in order. `finished` comes back by
- * reference when `tasks` is empty, so a caller that stops nothing shares its finished list.
+ * reference when `tasks` is empty, so a caller that stops nothing shares its finished list. No
+ * reducer shortens the list: {@link reduceLedger} does, after it has read what changed.
  */
 function appendAllStopped(finished: LedgerTask[], tasks: readonly LedgerTask[], at: Date): LedgerTask[] {
-    let next = finished;
-    for(const task of tasks) {
-        next = appendFinished(next, { ...task, status: 'stopped', finishedAt: at });
-    }
-    return next;
+    return tasks.length === 0 ? finished : [...finished, ...tasks.map(task => ({ ...task, status: 'stopped' as const, finishedAt: at }))];
 }
 
 /** Moves `finished` (already stamped with its terminal status) out of `tasks` and onto `finishedTasks`. */
@@ -385,7 +377,7 @@ function moveToFinished(ledger: Ledger, finished: LedgerTask): Ledger {
     return {
         ...ledger,
         tasks:         ledger.tasks.filter(task => task.id !== finished.id),
-        finishedTasks: appendFinished(ledger.finishedTasks, finished),
+        finishedTasks: [...ledger.finishedTasks, finished],
     };
 }
 
@@ -523,7 +515,7 @@ function replaceStartedRun(ledger: Ledger, current: LedgerTask, frame: TaskStart
     return {
         ...ledger,
         tasks:         ledger.tasks.map(task => (task === current ? replacement : task)),
-        finishedTasks: appendFinished(ledger.finishedTasks, { ...current, status: 'stopped', finishedAt: at }),
+        finishedTasks: appendAllStopped(ledger.finishedTasks, [current], at),
     };
 }
 
@@ -670,7 +662,7 @@ function applyTaskProgress(ledger: Ledger, frame: TaskProgressWithWorkflow, at: 
 }
 
 /** A `task_notification`'s terminal status, defaulting to `'completed'` for a missing or unrecognised value. */
-function finishedStatusOf(status: string | undefined): Exclude<LedgerTask['status'], 'running'> {
+function finishedStatusOf(status: string | undefined): TaskFinishedOutcome {
     if(status === 'failed') {
         return 'failed';
     }
@@ -678,21 +670,6 @@ function finishedStatusOf(status: string | undefined): Exclude<LedgerTask['statu
         return 'stopped';
     }
     return 'completed';
-}
-
-/**
- * The terminal status `ledger` recorded for `taskId` in `finishedTasks`, or `undefined` when it
- * holds no finished record for that id (still running, never tracked, or already evicted past
- * the finished-tasks cap). The LATEST record wins, since the SDK can reuse a task id and the one
- * just finished is appended last. Lets a caller journal how a task ended without re-deriving
- * {@link finishedStatusOf}'s mapping. With a `runId`, the record of THAT run is read (see
- * {@link findFinishedRecord}) — what a caller journaling a late correction of an older run needs,
- * since the latest record of the id is then a different run's.
- */
-export function finishedTaskStatus(ledger: Ledger, taskId: string, runId?: string): Exclude<LedgerTask['status'], 'running'> | undefined {
-    const finished = findFinishedRecord(ledger.finishedTasks, taskId, runId);
-    // Stryker disable next-line llm: LedgerTask.status is always defined, and finishedStatusOf maps both undefined and 'running' to 'completed', so the `?? 'running'` fallback cannot change the result
-    return finished === undefined ? undefined : finishedStatusOf(finished.status);
 }
 
 /** The frame's final usage merged into the task's progress; the progress so far when it carries none. */
@@ -782,7 +759,7 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
     }
     const entries = [...byId.values()];
     const tasks: LedgerTask[] = [];
-    let finishedTasks = ledger.finishedTasks;
+    const stopped: LedgerTask[] = [];
     for(const task of ledger.tasks) {
         const entry = byId.get(task.id);
         const relation = runRelation(task.runId, entry?.run_id);
@@ -794,7 +771,7 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
                 logStaleTaskFrame(frame.subtype, task.id, staleAmbient.run_id, task.runId);
                 tasks.push(task);
             } else if(task.background) {
-                finishedTasks = appendFinished(finishedTasks, { ...task, status: 'stopped', finishedAt: at });
+                stopped.push(task);
             } else {
                 tasks.push(task);
             }
@@ -802,7 +779,7 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
             logStaleTaskFrame(frame.subtype, task.id, entry.run_id, task.runId);
             tasks.push(task);
         } else if(relation === 'newer') {
-            finishedTasks = appendFinished(finishedTasks, { ...task, status: 'stopped', finishedAt: at });
+            stopped.push(task);
         } else {
             // Present in the payload: refresh from it, and mark it background — a foreground task
             // that was later backgrounded reaches us only through this frame.
@@ -825,7 +802,7 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
             });
         }
     }
-    return { ...ledger, tasks, finishedTasks };
+    return { ...ledger, tasks, finishedTasks: appendAllStopped(ledger.finishedTasks, stopped, at) };
 }
 
 /** One content block of a `user` frame's `MessageParam` (its `content` is `string | ContentBlockParam[]`). */
@@ -1142,11 +1119,8 @@ function reduceTurnSynopsis(ledger: Ledger, event: Extract<LedgerEvent, { type: 
     return { ...ledger, turn: { ...turn, synopsis: event.text } };
 }
 
-/**
- * Folds one {@link LedgerEvent} into `ledger`, pure and clock-free: `event.at` is the only source
- * of time. Returns `ledger` itself, by reference, when the event changes nothing.
- */
-export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
+/** Folds one event into `ledger`, leaving in `finishedTasks` every task that the event finished, however many. */
+function foldEvent(ledger: Ledger, event: LedgerEvent): Ledger {
     switch(event.type) {
         case 'sdk_frame': {
             return reduceSdkFrame(ledger, event.frame, event.at);
@@ -1180,6 +1154,54 @@ export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
     }
 }
 
+/**
+ * One thing that an event did to a task: it `'started'` (or a new run took over its id), a run
+ * `'finished'`, or a late frame `'corrected'` the outcome of a run that had already finished.
+ */
+export type LedgerTaskChange
+    = | { change: 'started', task: LedgerTask }
+      | { change: 'finished' | 'corrected', task: LedgerTask, outcome: TaskFinishedOutcome };
+
+/** What {@link reduceLedger} returns: the next ledger, and what the event did to its tasks. */
+export interface LedgerReduction {
+    ledger:      Ledger
+    taskChanges: LedgerTaskChange[]
+}
+
+/**
+ * The task changes between two ledgers one event apart. The reducers change finished records only in
+ * place and append new ones at the end, so the first `before.finishedTasks.length` records of
+ * `after` are the old ones. Ends come before starts, because the SDK reuses a task id for a new run
+ * and one event can end the old run and start the new one.
+ */
+function taskChangesBetween(before: Ledger, after: Ledger): LedgerTaskChange[] {
+    const ended = after.finishedTasks.flatMap((task, index): LedgerTaskChange[] => {
+        const change = index < before.finishedTasks.length ? 'corrected' : 'finished';
+        return task.status === before.finishedTasks[index]?.status ? [] : [{ change, task, outcome: finishedStatusOf(task.status) }];
+    });
+    const endedIds = new Set(ended.filter(({ change }) => change === 'finished').map(({ task }) => task.id));
+    const runningBefore = new Set(before.tasks.map(task => task.id).filter(id => !endedIds.has(id)));
+    return [...ended, ...after.tasks.filter(task => !runningBefore.has(task.id)).map((task): LedgerTaskChange => ({ change: 'started', task }))];
+}
+
+/**
+ * Folds one {@link LedgerEvent} into `ledger`, pure and clock-free: `event.at` is the only source
+ * of time. The returned ledger is `ledger` itself, by reference, when the event changes nothing.
+ * `taskChanges` names every task that the event touched, also those that the
+ * {@link FINISHED_TASKS_CAP} leaves no room for in `finishedTasks`.
+ */
+export function reduceLedger(ledger: Ledger, event: LedgerEvent): LedgerReduction {
+    const folded = foldEvent(ledger, event);
+    const taskChanges = taskChangesBetween(ledger, folded);
+    if(folded.finishedTasks.length <= FINISHED_TASKS_CAP) {
+        return { ledger: folded, taskChanges };
+    }
+    return { ledger: { ...folded, finishedTasks: folded.finishedTasks.slice(-FINISHED_TASKS_CAP) }, taskChanges };
+}
+
+/** Called after every ledger change with the new ledger, the event that caused it and what it did to the tasks. */
+export type LedgerListener = (ledger: Ledger, event: LedgerEvent, taskChanges: readonly LedgerTaskChange[]) => void;
+
 /** Dependencies {@link createLedgerStore} needs beyond the reducer itself. */
 export interface LedgerStoreDeps {
     logger: Pick<Logger, 'error'>
@@ -1192,13 +1214,12 @@ export interface LedgerStore {
     /** The current ledger. */
     get:       () => Ledger
     /**
-     * Registers `listener` to be called with the new ledger, and the {@link LedgerEvent} that
-     * produced it, on every change; returns an unsubscribe function. The causing event lets a
-     * listener distinguish facts the resulting `Ledger` snapshot alone cannot (for example: a
-     * task disappearing from `ledger.tasks` because of a `session_opened` reset, versus a normal
-     * `task_notification` frame).
+     * Registers `listener` to be called on every change (see {@link LedgerListener}); returns an
+     * unsubscribe function. The causing event and the task changes tell a listener facts that the
+     * resulting `Ledger` snapshot alone cannot (for example: a task that ended because of a
+     * `session_opened` reset, versus a normal `task_notification` frame).
      */
-    subscribe: (listener: (ledger: Ledger, event: LedgerEvent) => void) => () => void
+    subscribe: (listener: LedgerListener) => () => void
 }
 
 /**
@@ -1209,11 +1230,11 @@ export interface LedgerStore {
  */
 export function createLedgerStore(role: SessionRole, deps: LedgerStoreDeps): LedgerStore {
     let ledger = initialLedger(role);
-    const listeners = new Set<(ledger: Ledger, event: LedgerEvent) => void>();
+    const listeners = new Set<LedgerListener>();
 
     return {
         dispatch(event: LedgerEvent): void {
-            const next = reduceLedger(ledger, event);
+            const { ledger: next, taskChanges } = reduceLedger(ledger, event);
             if(next === ledger) {
                 return;
             }
@@ -1226,7 +1247,7 @@ export function createLedgerStore(role: SessionRole, deps: LedgerStoreDeps): Led
             const snapshot = ledger;
             for(const listener of listeners) {
                 try {
-                    listener(snapshot, event);
+                    listener(snapshot, event, taskChanges);
                 } catch (error) {
                     deps.logger.error({ error }, 'Ledger subscriber threw');
                 }
@@ -1235,7 +1256,7 @@ export function createLedgerStore(role: SessionRole, deps: LedgerStoreDeps): Led
         get(): Ledger {
             return ledger;
         },
-        subscribe(listener: (ledger: Ledger, event: LedgerEvent) => void): () => void {
+        subscribe(listener: LedgerListener): () => void {
             listeners.add(listener);
             return () => {
                 listeners.delete(listener);

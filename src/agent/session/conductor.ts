@@ -11,15 +11,16 @@
  * authority. The guard reports its own `/compact` attempt and failures through the conductor's
  * lifecycle functions; the PreCompact/PostCompact hook sinks (built with the session's `Options`
  * in P9's `src/app/sessions.ts`) report through {@link Conductor.compactionStarted} and
- * {@link Conductor.compactionCompleted}, the latter also releasing the guard; and the conductor
+ * {@link Conductor.compactionCompleted}, which also tell the guard; and the conductor
  * completes a compaction itself when it observes a `compact_boundary` frame on its own stream.
  * The post-compaction boot-bundle hook belongs to whoever builds the session's `Options`. This module
  * pushes one opening `[BOOT]` handshake per query it creates (the SDK emits no frame until it has
  * read one), carrying the fresh or restart-resume boot bundle its injected `buildBootBundle`
  * builds for that attempt (#98: the SDK never fires a SessionStart callback for startup/resume in
  * a streaming-input session, anthropics/claude-agent-sdk-typescript#465), and drives the guard from every raw frame it observes,
- * which already covers every frame-observable release path (`compact_boundary`, the `/compact`
- * turn's own result, the `error-compacting-conversation` notification, and the clock ceiling).
+ * which already covers every frame-observable release path (`compact_boundary`, the end of a turn, a
+ * failed `system/status` and the `error-compacting-conversation` notification); a clock ceiling
+ * covers the rest, so a failed compaction never holds the queue for good.
  * Compaction summaries are deliberately NOT persisted anywhere (Craig, 2026-09-06): the summary
  * already lives in the transcript and the SDK transcript file, and a memory copy would be
  * embedded and pollute search. The journal keeps only the compaction's metadata.
@@ -30,6 +31,7 @@ import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-a
 import type { Logger } from '@hughescr/logger';
 import { classifyClaudeError } from '../claude-retry';
 import { buildContinuationNote } from '../continuation-prompt-builder';
+import { hasSentinel, NO_RESPONSE_SENTINEL } from '../no-response';
 import { StreamTracker, type StreamProgress  } from '../stream-tracker';
 import type { ChannelId, UserId } from '../types';
 import type { BootKind } from './boot-bundle';
@@ -43,7 +45,7 @@ import {
     toSynopsisSeed
 } from './envelope';
 import { InputQueue } from './input-queue';
-import { finishedTaskStatus, type Ledger, type LedgerEvent, type LedgerStore, type LedgerTask } from './ledger';
+import type { LedgerEvent, LedgerStore, LedgerTaskChange } from './ledger';
 import type { SessionJournal, ResumeStore } from './ports';
 import { computeRecovery } from './recovery';
 import { echoedUserMessageUuids, sdkStartedOrigin, type SdkStartedOrigin } from './result-echo';
@@ -62,7 +64,6 @@ import type {
     SessionOpenOutcome,
     SessionQueryFn,
     SessionRole,
-    TaskFinishedOutcome,
     TaskQueryEnvelope,
     TimerHandle,
     TurnKind
@@ -113,6 +114,11 @@ function shutDownDuringOpenError(): Error {
 
 /** Caps `turn_completed.responseText` (P8) so an unusually long assistant reply cannot bloat one journal row; `truncated: true` is set when the cap bit. */
 const TURN_RESPONSE_TEXT_CAP = 200_000;
+
+/** What the journal keeps of a reply over the cap: its beginning, or only the no-response sentinel when it has one, because recovery would send a beginning without it. */
+function cutResponse(response: string): string {
+    return hasSentinel(response) ? NO_RESPONSE_SENTINEL : response.slice(0, TURN_RESPONSE_TEXT_CAP);
+}
 
 /**
  * How long an announced turn ({@link PendingAdoption}) may wait for its first assistant frame
@@ -186,9 +192,9 @@ interface PendingAnnouncement {
     /**
      * Set once the announced turn runs AHEAD of the host's current turn: the host pushed a message
      * after the SDK had started the announced turn, so `currentTurn` is the message's while the
-     * frames are still the announced turn's. Holds the progress of the announced turn.
+     * frames are still the announced turn's. Holds the announced turn, with its progress.
      */
-    tracker?:    StreamTracker
+    ahead?:      EnvelopeTurn
     /**
      * Set once no turn is opened for the announcement any more, but its turn can still end: the
      * hook that announces a turn can overtake frames that the host has not read yet. Only a result
@@ -334,13 +340,19 @@ export interface ConductorStatus {
     /** Where the conductor is in its lifecycle — see {@link ConductorLifecycle} and `Conductor.status`'s projection. */
     lifecycle:   ConductorLifecycle
     queueLength: number
-    turn: {
-        kind:        TurnKind
-        channelId?:  ChannelId
-        envelopeId?: string
-        /** The turn's originating envelope author (R2) — `undefined` for a bare spontaneous `notification` turn, or a `task` turn whose {@link CreateConductorParams.taskLaunches} lookup found no launch record. */
-        authorId?:   UserId
-    } | null
+    /** The current turn: the one that a submit or an interrupt now would wait for or stop. */
+    turn:        TurnStatus | null
+    /** The announced turn of a task or a peer that the SDK runs while {@link ConductorStatus.turn}'s message still waits for it (#263). Work that is done now belongs to this turn. `null` when there is none. */
+    turnAhead:   TurnStatus | null
+}
+
+/** One running turn, as {@link ConductorStatus} names it. */
+export interface TurnStatus {
+    kind:        TurnKind
+    channelId?:  ChannelId
+    envelopeId?: string
+    /** The turn's originating envelope author (R2) — `undefined` for a bare spontaneous `notification` turn, or a `task` turn whose {@link CreateConductorParams.taskLaunches} lookup found no launch record. */
+    authorId?:   UserId
 }
 
 /** What {@link CreateConductorParams.buildBootBundle} is asked to build for one open attempt (#98). */
@@ -410,10 +422,11 @@ export interface CreateConductorParams {
     classifyError?:            (error: unknown) => ErrorClassification
     /**
      * Resolves the launch record for an adopted wake turn (R2) — see
-     * {@link Conductor.adoptWakeTurn}. `undefined` (the default) when no launch registry is
-     * wired; the adopted turn then carries no channelId/authorId.
+     * {@link Conductor.adoptWakeTurn}. {@link Conductor.open} seeds it from its journal read, so
+     * that a launch of the previous process still has its channel. `undefined` (the default) when no
+     * launch registry is wired; the adopted turn then carries no channelId/authorId.
      */
-    taskLaunches?:             Pick<TaskLaunchRegistry, 'lookup' | 'forget'>
+    taskLaunches?:             Pick<TaskLaunchRegistry, 'lookup' | 'seed'>
     /**
      * Called once an adopted wake turn (R2) settles, with the synthesized `task`-kind envelope
      * and its {@link TurnResult} — the composition root's hook for delivering that reply to its
@@ -443,7 +456,12 @@ export interface DeliverResult {
 
 /** The long-lived session conductor returned by {@link createConductor}. */
 export interface Conductor {
-    open:                () => Promise<{ sessionId: string, resumed: boolean }>
+    /**
+     * Opens the session. `lostTasks` describes the background tasks that ran when the previous
+     * process stopped. Only the read that `open` makes before it opens can find them: it journals
+     * each as `task_lost`, so a later read finds them settled.
+     */
+    open:                () => Promise<{ sessionId: string, resumed: boolean, lostTasks: string[] }>
     /** Opens a turn, so it takes only a {@link QueryEnvelope}: an {@link AccumulationEnvelope} belongs on {@link Conductor.appendWithoutTurn}, and an {@link AdoptedPeerEnvelope} on {@link Conductor.adoptPeerTurn} — the SDK already started that turn. */
     submit:              (envelope: QueryEnvelope, options: SubmitOptions) => Promise<TurnResult>
     /**
@@ -568,7 +586,8 @@ export interface Conductor {
     shutdown:            (options: ShutdownOptions) => Promise<void>
     /**
      * The PreCompact hook announced a compaction. Moves the ledger to `'compacting'` (holding the
-     * queue until it ends); a no-op while one is already in progress — the conductor is the
+     * queue until it ends) and lets the compaction guard watch for that end, for five minutes at
+     * most; a no-op while one is already in progress — the conductor is the
      * single producer of `compaction_started`, whichever of the guard or the hook reports first.
      */
     compactionStarted:   (trigger?: 'manual' | 'auto') => void
@@ -664,9 +683,14 @@ interface ActiveTurn {
 type EnvelopeTurn = ActiveTurn & { item: QueuedItem };
 
 /** The turn that runs `item`, not opened yet. */
-function turnOf(item: QueuedItem, tracker = new StreamTracker()): EnvelopeTurn {
+function turnOf(item: QueuedItem): EnvelopeTurn {
     const { id, kind, channelId, authorId, origin } = item.envelope;
-    return { id, item, kind, channelId, authorId, origin, tracker, escalationArmed: false };
+    return { id, item, kind, channelId, authorId, origin, tracker: new StreamTracker(), escalationArmed: false };
+}
+
+/** What {@link Conductor.status} says about `turn`. */
+function turnStatusOf({ kind, channelId, item, authorId }: ActiveTurn): TurnStatus {
+    return { kind, channelId, envelopeId: item?.envelope.id, authorId };
 }
 
 /** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
@@ -775,26 +799,6 @@ function isBackgroundKind(kind: TurnKind): boolean {
 }
 
 /**
- * True when `after` is `before` as the ledger corrected it in place. A correction spreads the
- * record, so the corrected one is a new object that still holds `before`'s own `finishedAt` (the
- * moment the task actually stopped, which no correction touches) — and, unlike the task id or run
- * id, that survives a correction that adopts a run id. The id is compared too: one event can stop
- * several tasks at the same instant, and those records share the very same `Date`.
- */
-function isCorrectionOf(after: LedgerTask, before: LedgerTask): boolean {
-    return after.id === before.id && after.finishedAt === before.finishedAt;
-}
-
-/**
- * True when `after` tracks a LATER run of the task id than `before` did: the SDK reused the id for
- * a new run, and the ledger swapped the record in place. A record that merely adopted its first
- * run id (`before` knew none) is the same run, not a new one.
- */
-function isLaterRunOf(before: LedgerTask | undefined, after: LedgerTask): before is LedgerTask {
-    return before?.runId !== undefined && after.runId !== before.runId;
-}
-
-/**
  * Creates a long-lived session conductor.
  * @param params See {@link CreateConductorParams}.
  * @returns A {@link Conductor}.
@@ -883,8 +887,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     let cancelAttempt: (() => void) | undefined;
     const turnSubscribers = new Set<(turnId: string, frame: SDKMessage) => void>();
     const turnEndedWaiters: (() => void)[] = [];
-    let previousTasks = new Map(ledgerStore.get().tasks.map(task => [task.id, task] as const));
-    let previousFinishedTasks = ledgerStore.get().finishedTasks;
     let previousCompaction = ledgerStore.get().compaction;
     /**
      * The announced turns whose end has not been seen, OLDEST FIRST — see
@@ -934,94 +936,37 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Journals task lifecycle facts by diffing `previousTasks` against `ledger.tasks`. Reads the
-     * causing {@link LedgerEvent} (not just the resulting snapshot) to tell WHY a task left
-     * `ledger.tasks` — `session_opened` resetting the task list wholesale on a reopen journals
-     * `task_lost`; anything else (normally a `task_notification` frame) journals `task_finished` carrying the terminal status the ledger
-     * gave the task on its way to `ledger.finishedTasks`. A task that had ALREADY finished before
-     * this event but whose finished status the event changed — a `task_notification` landing after
-     * `background_tasks_changed` dropped the task as `'stopped'`, or after a loss — journals another
-     * `task_finished` with the corrected outcome (see {@link journalFinishedCorrections}).
+     * Journals exactly what the ledger says that `event` did to its tasks. A `session_opened` ends
+     * every task because its process is gone, so those rows are `task_lost`; every other end is a
+     * `task_finished` with the ledger's outcome. A late `task_notification` that changes the
+     * outcome of a finished run writes a second row for it, marked as a correction: the SDK reuses
+     * task ids, so without the mark recovery would read it as the end of the run that has the id now.
      */
-    function journalTaskLifecycle(ledger: Ledger, event: LedgerEvent): void {
-        // Stryker disable next-line llm: LedgerTask.id is always a string (built from the SDK frame's task_id), so `task.id + ''` is the identity and the id set is unchanged
-        const currentTaskIds = new Set(ledger.tasks.map(task => task.id));
-        for(const task of ledger.tasks) {
-            const before = previousTasks.get(task.id);
-            // Stryker disable next-line llm: previousTasks is keyed by LedgerTask.id strings, so String(task.id) is the identity and the lookup is unchanged
-            if(!previousTasks.has(task.id)) {
-                journal.append({ type: 'task_started', at: now(), taskId: task.id, description: task.description });
-            } else if(isLaterRunOf(before, task)) {
-                // The SDK reused the id for a new run: the ledger finished the old record as
-                // 'stopped' and started the new one in the same slot, so by id nothing moved. A swap
-                // can only ever stop the old run, so the outcome is journaled directly rather than read
-                // back from the finished list, which a swap of more tasks than its cap holds has evicted.
-                journal.append({ type: 'task_finished', at: now(), taskId: task.id, description: before.description, outcome: 'stopped' });
-                journal.append({ type: 'task_started', at: now(), taskId: task.id, description: task.description });
+    function journalTaskChanges(changes: readonly LedgerTaskChange[], event: LedgerEvent): void {
+        for(const entry of changes) {
+            const base = { at: now(), taskId: entry.task.id, description: entry.task.description };
+            if(entry.change === 'started') {
+                journal.append({ type: 'task_started', ...base });
+            } else if(event.type === 'session_opened') {
+                journal.append({ type: 'task_lost', ...base });
+            } else {
+                journal.append({ type: 'task_finished', ...base, outcome: entry.outcome, ...(entry.change === 'corrected' ? { correction: true } : {}) });
             }
         }
-        const isReopen = event.type === 'session_opened';
-        for(const [id, task] of previousTasks) {
-            if(!currentTaskIds.has(id)) {
-                journal.append(isReopen
-                    ? { type: 'task_lost', at: now(), taskId: id, description: task.description }
-                    : { type: 'task_finished', at: now(), taskId: id, description: task.description, outcome: finishedOutcomeOf(ledger, id) });
-            }
-        }
-        journalFinishedCorrections(ledger);
-        previousTasks = new Map(ledger.tasks.map(task => [task.id, task] as const));
-        previousFinishedTasks = ledger.finishedTasks;
-    }
-
-    /**
-     * Journals a fresh `task_finished` for every finished record the event corrected in place and
-     * whose status it changed. The ledger corrects a finished record when a task's
-     * `task_notification` arrives after the task left `tasks`, so the row journaled when it left
-     * would otherwise stay wrong. The record that changed is found by identity ({@link
-     * isCorrectionOf}), not by task id, because the SDK reuses task ids: a late notice for an OLDER
-     * run (#240) corrects that run's record, which is not the latest one for the id, and the entry
-     * journals that record's own description and outcome. A repeated identical notification leaves
-     * the status unchanged and journals nothing; a record the event evicted past the finished-tasks
-     * cap is not in the new list and journals nothing; a record that finished in this very event
-     * has no earlier version and is left to the running-set diff above.
-     */
-    function journalFinishedCorrections(ledger: Ledger): void {
-        for(const after of ledger.finishedTasks) {
-            // Stryker disable next-line LlmArgument: isCorrectionOf compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
-            const before = previousFinishedTasks.find(task => isCorrectionOf(after, task));
-            if(before !== undefined && before.status !== after.status) {
-                journal.append({ type: 'task_finished', at: now(), taskId: after.id, description: after.description, outcome: finishedOutcomeOf(ledger, after.id, after.runId) });
-            }
-        }
-    }
-
-    /**
-     * The terminal status the ledger gave `taskId` as it moved it to `finishedTasks`. The reducer
-     * appends that record before any subscriber runs, so it is normally there; the one way it is
-     * not is more tasks than the ledger's finished-tasks cap finishing in a single event (a turn
-     * end stopping that many foreground tasks, or one `background_tasks_changed` dropping that
-     * many), which evicts the earliest of them on the spot. With the record gone this does not
-     * guess from the event: it journals `'completed'`, the pre-#61 reading of every finished task,
-     * and logs at debug. With a `runId` it reads that run's record rather than the latest one for
-     * the id (see {@link finishedTaskStatus}).
-     */
-    function finishedOutcomeOf(ledger: Ledger, taskId: string, runId?: string): TaskFinishedOutcome {
-        const outcome = finishedTaskStatus(ledger, taskId, runId);
-        if(outcome === undefined) {
-            logger.debug({ taskId }, 'Conductor: finished task has no finished record in the ledger; journaling outcome completed');
-            return 'completed';
-        }
-        return outcome;
     }
 
     /**
      * Journals the outcome of a compaction that just transitioned out of `'compacting'`, reading
      * a `compaction_failed` event's `reason` directly rather than losing it to the reducer's
-     * write-only ledger state. On a `'timeout'` failure with the `/compact` turn still running,
-     * also interrupts it — releasing the guard's own bookkeeping alone leaves `processQueue`
-     * blocked on `currentTurn !== null` forever.
+     * write-only ledger state, and starts the queue that the compaction held. On a `'timeout'`
+     * failure with the `/compact` turn still running, also interrupts it — releasing the guard's
+     * own bookkeeping alone leaves `processQueue` blocked on `currentTurn !== null` forever.
+     *
+     * A `'no-boundary'` failure comes from a result that {@link onFrame} is still working on, so
+     * {@link afterResult} starts the queue: a turn that began here would be taken for the one that
+     * the result ends.
      */
-    function journalCompactionOutcome(event: LedgerEvent): void {
+    function noteCompactionEnd(event: LedgerEvent): void {
         // Stryker disable next-line llm: event.type is a string-literal discriminant, so == and === agree
         if(event.type === 'compaction_failed') {
             journal.append({ type: 'compaction_failed', at: now(), error: event.reason ?? 'compaction attempt did not complete' });
@@ -1029,19 +974,18 @@ export function createConductor(params: CreateConductorParams): Conductor {
             if(event.reason === 'timeout' && currentTurn?.kind === 'compact') {
                 void interruptCurrentTurnInternal('compaction_ceiling', 'compaction ceiling exceeded');
             }
+            if(event.reason !== 'no-boundary') {
+                processQueue();
+            }
             return;
         }
         journal.append({ type: 'compaction_completed', at: now() });
+        processQueue();
     }
 
     /**
-     * All `pendingQueue`-external ledger bookkeeping this conductor derives from ledger changes:
-     * task lifecycle journaling and releasing submits held for compaction.
-     */
-    /**
-     * Feeds a held requested reopen (#97) from ledger changes; must run BEFORE
-     * {@link journalTaskLifecycle}, which moves `previousTasks` on. A background task leaving the
-     * running set (a `background_tasks_changed` drop, or its `task_notification`) starts (or
+     * Feeds a held requested reopen (#97) from ledger changes. A background task that finishes
+     * (a `background_tasks_changed` drop, or its `task_notification`) starts (or
      * restarts) the {@link REOPEN_WAKE_SETTLE_MS} window. A `task_notification` frame restarts the window too, but
      * {@link onFrame} sees to that directly, since a ledger subscriber never hears of a notification
      * the ledger ignores. A `session_opened` reset also lands here, but {@link commitOpen} clears
@@ -1053,10 +997,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * removes nothing needs no re-arm: it can only extend a hold, and the armed timer re-evaluates
      * at the boundary it already holds.
      */
-    function noteBackgroundWorkChange(ledger: Ledger): void {
-        const runningIds = new Set(ledger.tasks.map(task => task.id));
-        const backgroundLeft = [...previousTasks.values()].some(task => task.background && !runningIds.has(task.id));
-        if(!backgroundLeft) {
+    function noteBackgroundWorkChange(changes: readonly LedgerTaskChange[]): void {
+        if(!changes.some(({ change, task }) => change === 'finished' && task.background)) {
             return;
         }
         wakeSettleFrom = clock.now();
@@ -1065,18 +1007,18 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    ledgerStore.subscribe((ledger, event) => {
+    // Everything this conductor derives from ledger changes: task rows, and submits held for a compaction.
+    ledgerStore.subscribe((ledger, event, taskChanges) => {
         // Advance previousCompaction BEFORE any side effect: the store notifies synchronously and
         // reentrantly, and processQueue's beginTurn below dispatches (turn_submitted). A nested
         // notification that still saw 'compacting' here would journal the same transition twice.
         const compactionEnded = previousCompaction === 'compacting' && ledger.compaction === 'none';
         previousCompaction = ledger.compaction;
-        noteBackgroundWorkChange(ledger);
-        journalTaskLifecycle(ledger, event);
+        noteBackgroundWorkChange(taskChanges);
+        journalTaskChanges(taskChanges, event);
 
         if(compactionEnded) {
-            journalCompactionOutcome(event);
-            processQueue();
+            noteCompactionEnd(event);
         }
     });
 
@@ -1131,6 +1073,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
         thresholdPercent: config.compactThresholdPercent,
         logger,
     });
+
+    /** {@link Conductor.compactionStarted}: the PreCompact hook's report. */
+    function compactionReported(trigger?: 'manual' | 'auto'): void {
+        // A hook can still report once the session is closed; nothing would end that compaction.
+        if(closed) {
+            return;
+        }
+        guard.onCompactionStarted();
+        compactionStarted(trigger);
+    }
 
     function compactionCompleted(): void {
         guard.onCompactionFinished();
@@ -1403,7 +1355,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         journal.append({
             // Stryker disable next-line llm: TurnKind is the nonempty EnvelopeKind literal union, so the fallback cannot be selected.
             type: 'turn_completed', at: now(), envelopeId: item.envelope.id, kind: turn.kind,
-            ...(response === null ? {} : { responseText: truncated ? response.slice(0, TURN_RESPONSE_TEXT_CAP) : response }),
+            ...(response === null ? {} : { responseText: truncated ? cutResponse(response) : response }),
             ...(truncated ? { truncated: true } : {}),
         });
         const settled = { envelopeId: item.envelope.id, sessionId: currentSessionId, contextUsagePercent };
@@ -1522,22 +1474,26 @@ export function createConductor(params: CreateConductorParams): Conductor {
         };
     }
 
+    /** Consumes `entry`: the turn that it announces, not opened yet, or the one that runs ahead already. */
+    function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
+        pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
+        return entry.ahead ?? buildAnnouncedTurn(entry);
+    }
+
     /**
-     * Consumes `entry`: the turn that it announces, not opened yet. Nothing of it is pushed to the
-     * SDK, which has already started the turn on its own.
+     * The turn that `entry` announces. Nothing of it is pushed to the SDK, which has already
+     * started the turn on its own.
      *
      * A wake (R2) gets a synthesized `task`-kind envelope, with the `channelId`/`authorId` of the
-     * launch when it is known; the launch record is then forgotten. For a
+     * launch when it is known. The launch record stays: a resumed task can run, and end, again. For a
      * peer message (session-peers block 2) nobody waits and nothing is delivered: Claude answers a
      * peer with its own `SendMessage` call.
      */
-    function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
-        pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
+    function buildAnnouncedTurn(entry: PendingAdoption): EnvelopeTurn {
         if(entry.kind === 'peer') {
-            return { ...turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred() }, entry.tracker), announcement: entry };
+            return { ...turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred() }), announcement: entry };
         }
         const { wake, launch } = entry;
-        taskLaunches?.forget(wake.taskId);
         const envelope: TaskQueryEnvelope = {
             id:           crypto.randomUUID(),
             mode:         'query',
@@ -1548,12 +1504,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
             createdAt:    now(),
             synopsisSeed: toSynopsisSeed(wake.summary),
         };
-        return { ...turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope) }, entry.tracker), announcement: entry };
+        return { ...turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope) }), announcement: entry };
     }
 
     /** True while the next turn that the SDK starts can be that of `entry`. */
     function isWaiting(entry: PendingAdoption): boolean {
-        return entry.tracker === undefined && entry.passedOver === undefined;
+        return entry.ahead === undefined && entry.passedOver === undefined;
     }
 
     /** Opens no turn for `entries` any more. A wake can still get its reply (see {@link PendingAnnouncement.passedOver}); a peer message has no run to match a later result by, so it is forgotten. */
@@ -1654,16 +1610,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 : announcedTurn(next), at);
         } else if(currentTurn.wireUuid !== undefined && !currentTurn.started && turnAhead() === undefined) {
             if(next !== undefined) {
-                next.tracker = new StreamTracker();
+                next.ahead = buildAnnouncedTurn(next);
             }
         } else {
             passOver(pendingAdoptions.filter(entry => isWaiting(entry)));
         }
     }
 
-    /** The announced turn that runs ahead of the current one — see {@link PendingAnnouncement.tracker}. */
+    /** The announced turn that runs ahead of the current one — see {@link PendingAnnouncement.ahead}. */
     function turnAhead(): PendingAdoption | undefined {
-        return pendingAdoptions.find(entry => entry.tracker !== undefined);
+        return pendingAdoptions.find(entry => entry.ahead !== undefined);
     }
 
     /** The announcement of the turn that ends with `origin`: the one of exactly that run, or, when one side does not know the run, the oldest of that kind that was not passed over. Its age does not matter. */
@@ -1712,7 +1668,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return false;
         }
         const answered = origin === undefined ? undefined : announcedBy(origin);
-        pendingAdoptions = pendingAdoptions.filter(entry => entry !== answered && entry.tracker === undefined);
+        pendingAdoptions = pendingAdoptions.filter(entry => entry !== answered && entry.ahead === undefined);
         return true;
     }
 
@@ -1755,15 +1711,34 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
+    /**
+     * The turn that ended ahead of the current one was not that of the notice assumed for it: that
+     * notice waits again, from now on, because its own turn can only come after this one.
+     * @returns the turn opened for it, whose progress is that of the turn that ended
+     */
+    function takeBackTurnAhead(): EnvelopeTurn | undefined {
+        const assumed = turnAhead();
+        if(assumed === undefined) {
+            return undefined;
+        }
+        const { ahead } = assumed;
+        assumed.ahead = undefined;
+        assumed.setAt = clock.now();
+        return ahead;
+    }
+
     /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. */
     function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): void {
-        if(entry === undefined) {
-            return;
-        }
-        const ahead = announcedTurn(entry);
+        const ahead = entry === undefined ? undefined : announcedTurn(entry);
         if(isHandedOn(frame)) {
             return;
         }
+        // After `entry` is consumed, so a turn that still runs ahead is another one's.
+        const assumed = takeBackTurnAhead();
+        if(ahead === undefined) {
+            return;
+        }
+        ahead.tracker = assumed?.tracker ?? ahead.tracker;
         if(frame.subtype !== 'success') {
             // An interrupt of the current turn stops the turn that runs.
             ahead.interruptSource = turn.interruptSource;
@@ -1792,7 +1767,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function trackProgress(frame: SDKMessage): void {
         const ahead = turnAhead();
         if(currentTurn?.wireUuid !== undefined && !currentTurn.started && (sdkAtWork || ahead !== undefined)) {
-            ahead?.tracker?.update(frame);
+            ahead?.ahead?.tracker.update(frame);
             return;
         }
         currentTurn?.tracker.update(frame);
@@ -2194,8 +2169,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * undelivered envelopes, journals a `task_lost` entry for each lost task (the process that
      * started them never got to), seeds {@link deliveryGuard} from the recovered
      * `deliveredEnvelopeIds` so {@link deliver} cannot re-send anything a prior process already
-     * confirmed sent, and returns the recovered lost-task/undelivered descriptions for each open
-     * attempt's {@link buildBoundedBundle}.
+     * confirmed sent, seeds {@link taskLaunches} with the launches of that process, and returns the
+     * recovered lost-task/undelivered descriptions for each open attempt's {@link buildBoundedBundle}
+     * and for the caller of {@link open}.
      *
      * Builds no bundle itself (#98): a builder failure must never reach this function's catch,
      * which would replace the recovery-seeded guard with an empty one and reopen the double-send
@@ -2220,9 +2196,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
             }
 
             deliveryGuard = createDeliveryGuard(recovery.deliveredEnvelopeIds);
+            taskLaunches?.seed(entries);
 
             return {
-                lostTasks:   recovery.lostTasks.map(task => task.description ?? task.taskId),
+                // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
+                lostTasks:   recovery.lostTasks.map(task => task.description || task.taskId),
                 // Stryker disable next-line llm: an unused shallow copy before this read-only map cannot affect output
                 undelivered: recovery.undelivered.map(envelope => envelope.responseText),
             };
@@ -2329,10 +2307,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const carryOver = retireCurrentSession();
         // First, because a listener to the end of the compaction can start a shutdown.
         interruptedItem = inFlightItem;
-        // A compaction ended with its process, whoever reported its start, and would otherwise hold
-        // the queue for good. The second call is a no-op when the guard had one of its own.
+        // A compaction ended with its process, whoever reported its start.
         guard.onSessionReplaced();
-        compactionFailed('session-replaced');
         try {
             await openResumeElseFresh({
                 cause,
@@ -2395,6 +2371,17 @@ export function createConductor(params: CreateConductorParams): Conductor {
         settleWithoutResult(turn, turn.item, cancellationSource);
     }
 
+    /** The announced turn that a crash cut off while it ran ahead of the host's message (#304), consumed and journaled as begun. The message is still sent again. */
+    function takeTurnAhead(): EnvelopeTurn | undefined {
+        const entry = turnAhead();
+        if(entry === undefined) {
+            return undefined;
+        }
+        const ahead = announcedTurn(entry);
+        journalSubmitted(ahead);
+        return ahead;
+    }
+
     /**
      * Settles an adopted (SDK-started) turn a crash cut off (#99): the model already read its
      * input, so re-sending it would hand the model the same text a second time. It fails instead
@@ -2450,7 +2437,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const handshake: ReopenHandshake = {
             why,
             backgroundTasks: runningBackgroundTaskDescriptions(),
-            cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
+            cutOffTurn:      settleCutOffAdoptedTurn(takeTurnAhead() ?? interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
         let item = itemToResend(interrupted);
@@ -2629,15 +2616,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * for the stored session, `fresh` for a fresh open or the fallback after that resume failed, so
      * a brand-new transcript is never handed a resume-only bundle.
      */
-    async function open(): Promise<{ sessionId: string, resumed: boolean }> {
+    async function open(): Promise<{ sessionId: string, resumed: boolean, lostTasks: string[] }> {
         bootPhase = 'opening';
         try {
             const recovery = runBootRecovery();
-            return await openResumeElseFresh({
+            const opened = await openResumeElseFresh({
                 cause:        'boot',
                 resumeId:     resumeStore.load(role),
                 handshakeFor: async resuming => openHandshakeText(resuming, await buildBoundedBundle({ kind: resuming ? 'restart_resume' : 'fresh', cause: 'boot', ...recovery })),
             });
+            return { ...opened, lostTasks: recovery.lostTasks };
         } catch (error) {
             bootPhase = 'failed';
             throw error;
@@ -2817,16 +2805,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function status(): ConductorStatus {
         const lifecycle = currentLifecycle();
+        const ahead = turnAhead()?.ahead;
         return {
             role,
             sessionId:   currentSessionId,
             lifecycle,
             queueLength: pendingQueue.length,
-            turn:        currentTurn === null
-                ? null
-                : {
-                    kind: currentTurn.kind, channelId: currentTurn.channelId, envelopeId: currentTurn.item?.envelope.id, authorId: currentTurn.authorId,
-                },
+            turn:        currentTurn === null ? null : turnStatusOf(currentTurn),
+            // Once the SDK works on the message, it has put it into the turn that ran ahead.
+            turnAhead:   ahead === undefined || currentTurn?.started ? null : turnStatusOf(ahead),
         };
     }
 
@@ -2910,6 +2897,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     return {
-        open, submit, appendWithoutTurn, requestReopen, adoptWakeTurn, adoptPeerTurn, deliver, interruptCurrent, subscribeTurn, status, shutdown, compactionStarted, compactionCompleted,
+        open, submit, appendWithoutTurn, requestReopen, adoptWakeTurn, adoptPeerTurn, deliver, interruptCurrent, subscribeTurn, status, shutdown, compactionStarted: compactionReported, compactionCompleted,
     };
 }

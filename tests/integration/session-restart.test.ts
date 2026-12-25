@@ -90,7 +90,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         await flush();
         const [query] = instances;
         query.emit(frames.init(SESSION));
-        await opening;
+        const { lostTasks } = await opening;
         const { hooks, resume } = query.receivedParams!.options;
 
         return {
@@ -99,7 +99,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
             resumed:             resume,
             handshake:           handshakeOf(query),
             // Conversation hands the lost tasks to the Discord catch-up; perch names them in its handshake.
-            lostAtBoot:          'bootLostTasks' in session ? session.bootLostTasks.join('\n') : handshakeOf(query),
+            lostAtBoot:          role === 'conversation' ? lostTasks.join('\n') : handshakeOf(query),
             /** The CLI finishes the turn in progress with `text`. */
             finish:              async (text: string) => {
                 query.emit(frames.resultSuccess({ result: text }));

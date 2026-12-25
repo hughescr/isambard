@@ -45,9 +45,9 @@ import {
 
 /**
  * How far back boot-time crash recovery reads a session journal — matches `Conductor`'s own
- * internal recovery window (P8). `Conductor.open()` computes and consumes its own
- * `RecoveryResult` internally without exposing it, so the boot sequence recomputes it from a
- * fresh read over the same window.
+ * internal recovery window (P8). `Conductor.open()` reads once before it opens, and returns the
+ * tasks that it found lost. The boot sequence reads again over the same window, because a reply can
+ * finish between the open and the moment when Discord can deliver it.
  */
 export const RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -156,16 +156,17 @@ async function runWithin(run: () => Promise<unknown>, ms: number, message: strin
  * @param journal The conversation session's journal.
  * @param clock Supplies "now" for the recovery window.
  * @param logger Records boot-recovery completion milestones.
- * @param openingAt When this process began to open the session. Only turns before it count for
- * `knownAt`: a replayed notice or a wake can finish a turn between the open and this read, and
- * would otherwise hide every event since the previous process's last turn.
+ * @param opened What the open of the session gave: `at`, when this process began to open it, and the
+ * `lostTasks` that it found. Only turns before `at` count for `knownAt`: a replayed notice or a wake
+ * can finish a turn between the open and this read, and would otherwise hide every event since the
+ * previous process's last turn.
  * @returns A {@link BootRecoveryRuntime} for a host's {@link BootRecoveryAdapter}.
  */
-export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince'>, clock: Clock, logger: Pick<Logger, 'info'>, openingAt: Date): BootRecoveryRuntime {
+export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince'>, clock: Clock, logger: Pick<Logger, 'info'>, opened: { at: Date, lostTasks: string[] }): BootRecoveryRuntime {
     return {
         loadRecovery: async () => {
             const entries = journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
-            return { recovery: computeRecovery(entries), knownAt: lastKnownAt(entries.filter(entry => entry.at < openingAt)) };
+            return { recovery: computeRecovery(entries), lostTasks: opened.lostTasks, knownAt: lastKnownAt(entries.filter(entry => entry.at < opened.at)) };
         },
         runBoot: params => runBootSequence({ ...params, logger }),
     };
@@ -183,7 +184,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
     let shutdown: Shutdown | undefined;
     // Set only once the conversation session has actually opened — the one precondition for
     // boot-time crash recovery.
-    let openedConversation: { journal: SessionJournal, openingAt: Date } | undefined;
+    let openedConversation: { journal: SessionJournal, at: Date, lostTasks: string[] } | undefined;
 
     function buildShutdown(opened: { name: string, session: SupervisedSession }[]): void {
         if(opened.length > 0) {
@@ -233,16 +234,16 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 
         let conversationState: SessionOpenOutcome['conversation'] = 'absent';
         if(conversation && !signal.aborted) {
-            const openingAt = new Date(clock.now());
+            const at = new Date(clock.now());
             try {
-                await conversation.conductor.open();
+                const { lostTasks } = await conversation.conductor.open();
+                openedConversation = { journal: conversation.journal, at, lostTasks };
             } catch (err) {
                 logger.error({ error: err, msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
                 exit(1);
                 return { conversation: 'failed', perch: 'absent' };
             }
             conversationState = 'open';
-            openedConversation = { journal: conversation.journal, openingAt };
             // Stryker disable next-line ArrayMethodSwap: opened is newly allocated and empty here, so either insertion makes conversation its sole first entry.
             opened.push({ name: 'conversation', session: conversation });
             replayPendingNotices(signal);
@@ -276,7 +277,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 
         async runRecovery(adapter: BootRecoveryAdapter): Promise<void> {
             if(openedConversation) {
-                await adapter.recover(createBootRecoveryRuntime(openedConversation.journal, clock, logger, openedConversation.openingAt));
+                await adapter.recover(createBootRecoveryRuntime(openedConversation.journal, clock, logger, openedConversation));
             }
         },
 

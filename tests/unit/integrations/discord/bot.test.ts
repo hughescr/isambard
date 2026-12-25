@@ -274,7 +274,7 @@ describe('createDiscordBot', () => {
     /** Returns a plain object satisfying the shape tests need to observe — cast to `Conductor` at each call site, since only `open`/`shutdown`/`subscribeTurn` are ever exercised here. */
     function makeFakeConductor(overrides: Record<string, unknown> = {}) {
         return {
-            open:             mock(async () => ({ sessionId: 'sess-1', resumed: false })),
+            open:             mock(async () => ({ sessionId: 'sess-1', resumed: false, lostTasks: [] })),
             submit:           mock(async () => ({})),
             deliver:          mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })),
             interruptCurrent: mock(async () => undefined),
@@ -899,7 +899,7 @@ describe('createDiscordBot', () => {
                 get:      mock(() => ledger),
                 dispatch: mock((event: Parameters<LedgerStore['dispatch']>[0]) => {
                     for(const listener of listeners) {
-                        listener(ledger, event);
+                        listener(ledger, event, []);
                     }
                 }),
                 subscribe: mock((listener: Parameters<LedgerStore['subscribe']>[0]) => {
@@ -1392,7 +1392,7 @@ describe('createDiscordBot', () => {
                 conversationConductor: makeFakeConductor({
                     open: mock(async () => {
                         callOrder.push('conductor.open');
-                        return { sessionId: 'sess-1', resumed: false };
+                        return { sessionId: 'sess-1', resumed: false, lostTasks: [] };
                     }),
                 }),
             });
@@ -2673,13 +2673,13 @@ describe('createDiscordBot', () => {
                 const conversationConductor = makeFakeConductor({
                     open: mock(async () => {
                         callOrder.push('conversation.open');
-                        return { sessionId: 'sess-1', resumed: false };
+                        return { sessionId: 'sess-1', resumed: false, lostTasks: [] };
                     }),
                 });
                 const perchConductor = makeFakeConductor({
                     open: mock(async () => {
                         callOrder.push('perch.open');
-                        return { sessionId: 'perch-sess-1', resumed: false };
+                        return { sessionId: 'perch-sess-1', resumed: false, lostTasks: [] };
                     }),
                 });
                 const deps = conductorDeps({ conversationConductor, perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
@@ -3428,7 +3428,7 @@ describe('createDiscordBot', () => {
                 buildOptions: () => ({}),
             });
             const perchOpening = deferredPromise<void>();
-            const perchOpened = deferredPromise<{ sessionId: string, resumed: boolean }>();
+            const perchOpened = deferredPromise<Awaited<ReturnType<Conductor['open']>>>();
             const perchConductor = makeFakeConductor({ open: mock(() => {
                 perchOpening.resolve();
                 return perchOpened.promise;
@@ -3476,7 +3476,7 @@ describe('createDiscordBot', () => {
             expect(handleButton).toHaveBeenCalledTimes(1);
 
             const stopping = stopSessions({ startup, host: bot, supervisor });
-            perchOpened.resolve({ sessionId: 'perch', resumed: false });
+            perchOpened.resolve({ sessionId: 'perch', resumed: false, lostTasks: [] });
             await starting;
             await flushMicrotasks(50);
             const toolSend = await discordCapability.sendToChannel(channelId, 'mid-turn tool send');

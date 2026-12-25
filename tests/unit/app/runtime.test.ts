@@ -25,6 +25,7 @@ import { createStartupChain } from '@/app/startup-chain';
 interface OpenResult {
     sessionId: string
     resumed:   boolean
+    lostTasks: string[]
 }
 
 function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (reason: unknown) => void } {
@@ -51,7 +52,7 @@ function makeJournal(entries: JournalEntry[] = []) {
     };
 }
 
-function makeConductor(open: () => Promise<OpenResult> = async () => ({ sessionId: 'sess', resumed: false })) {
+function makeConductor(open: () => Promise<OpenResult> = async () => ({ sessionId: 'sess', resumed: false, lostTasks: [] })) {
     return {
         open:     mock(open),
         shutdown: mock(async (_options: { turnWaitMs: number, deadlineMs: number }) => undefined),
@@ -194,7 +195,7 @@ describe('createSessionSupervisor.openSessions: cancellation', () => {
         const opening = supervisor.openSessions(controller.signal);
         await flush();
         controller.abort();
-        ready.resolve({ sessionId: 'conversation', resumed: true });
+        ready.resolve({ sessionId: 'conversation', resumed: true, lostTasks: [] });
         expect(await opening).toEqual({ conversation: 'open', perch: 'absent' });
         expect(replayNotices).not.toHaveBeenCalled();
     });
@@ -251,7 +252,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         await flush();
         expect(clock.pending()).toBe(0);
 
-        ready.resolve({ sessionId: 'sess', resumed: false });
+        ready.resolve({ sessionId: 'sess', resumed: false, lostTasks: [] });
         expect(await opening).toEqual({ conversation: 'open', perch: 'open' });
         expect(exit).not.toHaveBeenCalled();
     });
@@ -316,7 +317,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         const opening = h.supervisor.openSessions();
         await flush();
         expect(replayNotices).not.toHaveBeenCalled();
-        ready.resolve({ sessionId: 'conversation', resumed: true });
+        ready.resolve({ sessionId: 'conversation', resumed: true, lostTasks: [] });
         await opening;
         await h.supervisor.openSessions();
         expect(replayNotices).toHaveBeenCalledTimes(1);
@@ -384,7 +385,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         expect(conversation.conductor.open).toHaveBeenCalledTimes(1);
         expect(perch.conductor.open).not.toHaveBeenCalled();
 
-        conversationOpen.resolve({ sessionId: 'sess', resumed: false });
+        conversationOpen.resolve({ sessionId: 'sess', resumed: false, lostTasks: [] });
         await opening;
 
         expect(perch.conductor.open).toHaveBeenCalledTimes(1);
@@ -546,15 +547,16 @@ describe('createBootRecoveryRuntime', () => {
         { type: 'turn_completed', at, envelopeId: 'env-1', kind: 'discord', responseText: 'hello there' },
     ];
 
-    test('loadRecovery reads the journal from exactly the recovery window before now and recomputes recovery and knownAt', async () => {
+    test('loadRecovery reads the journal from exactly the recovery window before now, recomputes the undelivered replies and knownAt, and passes the lost tasks on', async () => {
         const journal = makeJournal(entries);
-        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), new Date(999_000_001));
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), { at: new Date(999_000_001), lostTasks: ['Index the photos'] });
 
         const loaded = await runtime.loadRecovery();
 
         expect(journal.readSince).toHaveBeenCalledTimes(1);
         expect(journal.readSince).toHaveBeenCalledWith(1_000_000_000 - 86_400_000);
         expect(loaded.knownAt).toEqual(at);
+        expect(loaded.lostTasks).toEqual(['Index the photos']);
         expect(loaded.recovery.undelivered).toEqual([{ envelopeId: 'env-1', envelopeKind: 'discord', channelId: 'chan-1', responseText: 'hello there' }]);
     });
 
@@ -565,7 +567,7 @@ describe('createBootRecoveryRuntime', () => {
             { type: 'envelope_submitted', at: openingAt, envelopeId: 'env-2', kind: 'task', channelId: 'chan-2' },
             { type: 'turn_completed', at: openingAt, envelopeId: 'env-2', kind: 'task', responseText: 'wake reply' },
         ]);
-        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), openingAt);
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), { at: openingAt, lostTasks: [] });
 
         const loaded = await runtime.loadRecovery();
 
@@ -576,7 +578,7 @@ describe('createBootRecoveryRuntime', () => {
     test('runBoot runs the boot sequence with one gate open', async () => {
         const journal = makeJournal();
         const logger = makeLogger();
-        const runtime = createBootRecoveryRuntime(journal, new FakeClock(), logger, new Date(0));
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(), logger, { at: new Date(0), lostTasks: [] });
         const ingressGate = { open: mock((_ids: ReadonlySet<string>) => undefined) };
 
         const result = await runtime.runBoot<{ id: string }>({
@@ -621,6 +623,17 @@ describe('createSessionSupervisor.runRecovery', () => {
         expect(perch.journal.readSince).not.toHaveBeenCalled();
     });
 
+    test('the runtime hands on the tasks that the open of the conversation found lost, not those of perch', async () => {
+        const conversation = { conductor: makeConductor(async () => ({ sessionId: 'sess', resumed: true, lostTasks: ['Index the photos'] })), journal: makeJournal() };
+        const perch = { conductor: makeConductor(async () => ({ sessionId: 'perch', resumed: true, lostTasks: ['perch task'] })), journal: makeJournal() };
+        const { supervisor } = build({ conversation, perch });
+        const { adapter, runtimes } = makeAdapter();
+        await supervisor.openSessions();
+        await supervisor.runRecovery(adapter);
+
+        await expect(runtimes[0].loadRecovery()).resolves.toMatchObject({ lostTasks: ['Index the photos'] });
+    });
+
     test('a replayed notice that finishes before recovery reads the journal does not hide the events since the last turn before the stop', async () => {
         const clock = new FakeClock(1_000_000_000);
         const lastTurnBeforeStop = new Date(999_999_999);
@@ -628,7 +641,7 @@ describe('createSessionSupervisor.runRecovery', () => {
         const conversation = {
             conductor: makeConductor(async () => {
                 clock.advance(5000);
-                return { sessionId: 'sess', resumed: true };
+                return { sessionId: 'sess', resumed: true, lostTasks: [] };
             }),
             journal: makeJournal(entries),
         };
@@ -867,7 +880,7 @@ describe('startSessions', () => {
         await flush();
         expect(conversation.conductor.shutdown).not.toHaveBeenCalled();
         expect(perch.conductor.shutdown).not.toHaveBeenCalled();
-        opening.resolve({ sessionId: 'opened', resumed: false });
+        opening.resolve({ sessionId: 'opened', resumed: false, lostTasks: [] });
         await stopping;
         await starting;
         expect(host.attachSessions).not.toHaveBeenCalled();

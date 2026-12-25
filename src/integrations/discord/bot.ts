@@ -299,16 +299,6 @@ export interface DiscordBotOptions {
     bootEventsWindowMs?: number
 
     /**
-     * R1: forwarded verbatim to `setupInboxAndCatchUp`/`runConductorInboxInit` — see
-     * `RunConductorInboxInitParams.bootLostTasks`'s own doc. Sourced from
-     * `createConversationConductor`'s `ConversationConductorResult.bootLostTasks` — a snapshot
-     * read before the conversation session was ever opened, so it must be threaded through from
-     * the composition root rather than recomputed here (by the time boot recovery reads this
-     * option, the session supervisor has already opened the session).
-     */
-    bootLostTasks?: string[]
-
-    /**
      * Session-peers block 4: the conversation session's ambient time-header provider
      * (`SessionAmbience.timeHeaderFor('conversation')`, built in `src/app/sessions.ts`). Every
      * conversation-side envelope this file's setups build renders its time header through it, so
@@ -469,7 +459,7 @@ const noop = (): void => undefined;
  * ```
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
-    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, bootLostTasks, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
+    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
     const clock: Clock = providedClock ?? systemClock;
 
     let presenceManager: PresenceManager | undefined;
@@ -1114,7 +1104,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     discordCapability,
                     contextPolicy,
                     bootEventsWindowMs,
-                    bootLostTasks,
                     timeHeader:            options.timeHeader,
                 });
                 recovered.resolve();

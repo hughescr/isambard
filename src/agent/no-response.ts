@@ -1,4 +1,12 @@
 /**
+ * How Izzy says "do not send this response". One test for the two sides that need it: the Discord
+ * response router, which then sends nothing, and crash recovery (./session/recovery.ts), which then
+ * reports no undelivered reply.
+ *
+ * @module agent/no-response
+ */
+
+/**
  * The sentinel string that indicates "do not send this response".
  * If the agent's response contains this, suppress sending to Discord.
  */

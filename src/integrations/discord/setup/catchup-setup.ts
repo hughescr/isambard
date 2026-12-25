@@ -188,18 +188,6 @@ export interface RunConductorInboxInitParams {
      */
     bootEventsWindowMs?:   number
     /**
-     * R1: background-task descriptions lost at restart, sourced from
-     * `createConversationConductor`'s own {@link import('@/app/sessions').ConversationConductorResult.bootLostTasks}
-     * — a snapshot read BEFORE the conversation session was ever opened, so it cannot race
-     * `Conductor.open()`'s own fire-and-forget `task_lost` journal write (see that field's own
-     * doc for why a read taken after `open()` — `recoveryRuntime.loadRecovery()` below, done for
-     * the boot sequence's undelivered-redelivery needs — would reliably see the same tasks as
-     * already resolved). Optional so tests and any caller that predates this field keep
-     * working: when omitted, the merged envelope falls back to this function's own (racy) local
-     * `recovery.lostTasks` computation, matching pre-R1-fix behaviour exactly.
-     */
-    bootLostTasks?:        string[]
-    /**
      * Session-peers block 4: renders the time header of both boot-time envelopes this sequence
      * builds (each replayed channel's Discord envelope and the merged boot envelope). See
      * {@link SubmitConductorCatchUpParams.timeHeader}.
@@ -228,12 +216,9 @@ export interface RunConductorInboxInitParams {
  * mirroring the oneshot branch's own "perch scheduler handles presence, no action needed here"
  * comment.
  *
- * `Conductor.open()` (already awaited by the session supervisor before this runs) computes and
- * consumes its own boot-time `RecoveryResult` entirely internally and does not expose it, so the
- * runtime recomputes `recovery` from a fresh journal read over the same window — a deliberate,
- * documented duplication of one read-only computation, not of the wait/interrupt/flush sequence
- * the P10 folded gap is actually about (that sequence has exactly one owner:
- * `Conductor.shutdown`, run by the supervisor's cross-session shutdown).
+ * `Conductor.open()` (already awaited by the session supervisor before this runs) read the journal
+ * itself and found the lost tasks, which `loadRecovery()` passes on. The replies to deliver come
+ * from a fresh read, because a reply can finish between that open and this function.
  *
  * `submitReplay` (composed here, since the boot sequence itself never builds an envelope — see
  * `agent/session/boot-sequence.ts`'s module doc) and the merged boot envelope both submit through
@@ -247,7 +232,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     const {
         inboxManager, readyClient, perchConfig, ingressGate,
         conversationConductor, recoveryRuntime, responseRouter, discordCapability,
-        contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader = formatTimeHeader,
+        contextPolicy, bootEventsWindowMs, timeHeader = formatTimeHeader,
     } = params;
 
     const envelopeDeps: SubmitConductorEnvelopeDeps = { conversationConductor, responseRouter, discordCapability };
@@ -465,7 +450,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         inboxManager.setBotUserId(readyClient.user!.id);
         await inboxManager.loadUnread();
 
-        const { recovery, knownAt } = await recoveryRuntime.loadRecovery();
+        const { recovery, lostTasks, knownAt } = await recoveryRuntime.loadRecovery();
 
         // R1 concurrency fix: seed BEFORE the boot sequence opens the ingress gate — see
         // seedEventsMark's own doc for the race this ordering removes. Skipped entirely when
@@ -492,14 +477,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
 
         if(!skipCatchUp) {
             try {
-                // R1 race fix: `bootLostTasks` (a snapshot taken before the session opened — see
-                // its own doc) is preferred when supplied; the local `recovery.lostTasks` computed just
-                // above is a fallback ONLY for a caller that predates that field, since a read of
-                // THIS journal at THIS point in the boot sequence races `Conductor.open()`'s own
-                // fire-and-forget `task_lost` write and, in production, reliably loses it.
-                await submitMergedBootEnvelope(
-                    bootLostTasks ?? recovery.lostTasks.map(task => task.description ?? task.taskId)
-                );
+                await submitMergedBootEnvelope(lostTasks);
             } catch (err) {
                 logger.warn({ err, msg: 'Boot-time catch-up envelope submission failed' });
             }
@@ -536,8 +514,6 @@ interface SetupInboxParams {
     contextPolicy?:        ContextPolicy
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.bootEventsWindowMs` doc (R1). */
     bootEventsWindowMs?:   number
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.bootLostTasks` doc (R1). */
-    bootLostTasks?:        string[]
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.timeHeader` doc (session-peers block 4). */
     timeHeader?:           TimeHeaderProvider
 }
@@ -563,7 +539,6 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
         discordCapability,
         contextPolicy,
         bootEventsWindowMs,
-        bootLostTasks,
         timeHeader,
     } = params;
 
@@ -574,7 +549,7 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
             await runConductorInboxInit({
                 inboxManager, readyClient, perchConfig, ingressGate,
                 conversationConductor, recoveryRuntime, responseRouter, discordCapability,
-                contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader,
+                contextPolicy, bootEventsWindowMs, timeHeader,
             });
         } catch (error) {
             logger.warn({

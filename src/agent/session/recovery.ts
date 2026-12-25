@@ -3,14 +3,15 @@
  * returned by {@link import('./ports').SessionJournal.readSince} and derives, with no I/O of its
  * own: which background tasks never reached a terminal state (lost), which discord/catchup/task
  * turns finished WITH a reply but were never confirmed delivered (undelivered — a reply-less
- * `turn_completed` from an interrupted, shutdown-settled or non-success turn has nothing to
- * deliver and is omitted, #130 — carrying the response text so
+ * `turn_completed` from an interrupted, shutdown-settled or non-success turn, and a reply that asks
+ * not to be sent, have nothing to deliver and are omitted, #130 — carrying the response text so
  * the conductor can redeliver it on restart, deduplicated against the delivery guard rather than
- * guaranteed exactly-once — see ./delivery-guard.ts), the full set of envelope ids already
- * confirmed delivered (to seed the P8 delivery guard), and the most recently opened session id.
+ * guaranteed exactly-once — see ./delivery-guard.ts), and the full set of envelope ids already
+ * confirmed delivered (to seed the P8 delivery guard).
  *
  * @module agent/session/recovery
  */
+import { hasSentinel } from '../no-response';
 import type { EnvelopeKind, JournalEntry } from './types';
 
 /** A background task with a `task_started` entry but no later `task_finished`/`task_lost`. */
@@ -40,8 +41,6 @@ export interface RecoveryResult {
     undelivered:          UndeliveredEnvelope[]
     /** Every `response_delivered.envelopeId` seen, deduped, in first-seen order. */
     deliveredEnvelopeIds: string[]
-    /** The `sessionId` of the latest `session_opened` entry, or `undefined` when none was seen. */
-    lastSessionId?:       string
 }
 
 /**
@@ -55,7 +54,7 @@ export interface RecoveryResult {
  */
 const REPLAYABLE_ENVELOPE_KINDS: ReadonlySet<EnvelopeKind> = new Set<EnvelopeKind>(['discord', 'catchup', 'task']);
 
-/** Running tallies {@link computeRecovery} folds one journal entry at a time into, via {@link applyTaskEntry}/{@link applyEnvelopeEntry}/{@link applySessionEntry}. */
+/** Running tallies {@link computeRecovery} folds one journal entry at a time into, via {@link applyTaskEntry}/{@link applyEnvelopeEntry}. */
 interface RecoveryAccumulator {
     taskDescriptions:      Map<string, string | undefined>
     resolvedTaskIds:       Set<string>
@@ -63,20 +62,20 @@ interface RecoveryAccumulator {
     submittedChannelIds:   Map<string, string | undefined>
     completedResponseText: Map<string, string | undefined>
     deliveredIds:          Set<string>
-    lastSessionOpened:     Extract<JournalEntry, { type: 'session_opened' }> | undefined
 }
 
 /**
  * Folds a task-lifecycle entry (`task_started`/`task_finished`/`task_lost`) into `acc`; every other
  * entry type is a no-op here. A finished task resolves whatever its outcome, and so does a lost one.
  * The SDK reuses a task id for a new run, so a `task_started` for an id already resolved makes it
- * unresolved again (that new run is running) and carries the new run's description.
+ * unresolved again (that new run is running) and carries the new run's description. A correction is
+ * about a run that had already finished, so it resolves nothing.
  */
 function applyTaskEntry(acc: RecoveryAccumulator, entry: JournalEntry): void {
     if(entry.type === 'task_started') {
         acc.taskDescriptions.set(entry.taskId, entry.description);
         acc.resolvedTaskIds.delete(entry.taskId);
-    } else if(entry.type === 'task_finished' || entry.type === 'task_lost') {
+    } else if((entry.type === 'task_finished' && entry.correction !== true) || entry.type === 'task_lost') {
         acc.resolvedTaskIds.add(entry.taskId);
     }
 }
@@ -97,17 +96,10 @@ function applyEnvelopeEntry(acc: RecoveryAccumulator, entry: JournalEntry): void
     }
 }
 
-/** Tracks the latest `session_opened` entry seen; every other entry type is a no-op here. */
-function applySessionEntry(acc: RecoveryAccumulator, entry: JournalEntry): void {
-    if(entry.type === 'session_opened') {
-        acc.lastSessionOpened = entry;
-    }
-}
-
 /**
  * Derives {@link RecoveryResult} from `entries`, which must be in ascending write order (the
- * order {@link import('./ports').SessionJournal.readSince} returns) so the "latest
- * `session_opened`" rule sees the true latest.
+ * order {@link import('./ports').SessionJournal.readSince} returns), because the last start or end
+ * of a task id decides whether it is lost.
  */
 export function computeRecovery(entries: readonly JournalEntry[]): RecoveryResult {
     const acc: RecoveryAccumulator = {
@@ -117,13 +109,11 @@ export function computeRecovery(entries: readonly JournalEntry[]): RecoveryResul
         submittedChannelIds:   new Map(),
         completedResponseText: new Map(),
         deliveredIds:          new Set(),
-        lastSessionOpened:     undefined,
     };
 
     for(const entry of entries) {
         applyTaskEntry(acc, entry);
         applyEnvelopeEntry(acc, entry);
-        applySessionEntry(acc, entry);
     }
 
     const lostTasks: LostTask[] = [...acc.taskDescriptions]
@@ -134,7 +124,9 @@ export function computeRecovery(entries: readonly JournalEntry[]): RecoveryResul
         // `undefined` covers both "no turn_completed yet" and a reply-less one (interrupted,
         // shutdown-settled or a non-success result, #130): either way there is nothing to deliver.
         const responseText = acc.completedResponseText.get(envelopeId);
-        if(!REPLAYABLE_ENVELOPE_KINDS.has(kind) || responseText === undefined || acc.deliveredIds.has(envelopeId)) {
+        // A reply with the no-response sentinel was silent on purpose, so nothing is owed for it. The
+        // text is tested, not a mark in the row, so that this holds for the rows of older builds too.
+        if(!REPLAYABLE_ENVELOPE_KINDS.has(kind) || responseText === undefined || acc.deliveredIds.has(envelopeId) || hasSentinel(responseText)) {
             return [];
         }
         return [{ envelopeId, envelopeKind: kind, channelId: acc.submittedChannelIds.get(envelopeId), responseText }];
@@ -144,7 +136,6 @@ export function computeRecovery(entries: readonly JournalEntry[]): RecoveryResul
         lostTasks,
         undelivered,
         deliveredEnvelopeIds: [...acc.deliveredIds],
-        lastSessionId:        acc.lastSessionOpened?.sessionId,
     };
 }
 
@@ -170,15 +161,4 @@ export function lastKnownAt(entries: readonly JournalEntry[]): Date | undefined 
         }
     }
     return latest;
-}
-
-/**
- * Every `task_launched` row in `entries`, in the given order (R2) — the boot-time seed for
- * {@link import('./task-launch-registry').TaskLaunchRegistry.seed}, so a launch made just before
- * a crash still resolves its channel/author if the wake arrives after restart.
- * @param entries Journal entries, in any order
- * @returns The `task_launched` entries, in the order they appear in `entries`
- */
-export function taskLaunchEntries(entries: readonly JournalEntry[]): Extract<JournalEntry, { type: 'task_launched' }>[] {
-    return entries.filter((entry): entry is Extract<JournalEntry, { type: 'task_launched' }> => entry.type === 'task_launched');
 }

@@ -146,7 +146,7 @@ export {
 
 export { createCostCeilingStore, type CreateCostCeilingStoreParams } from './cost-ceiling-store';
 
-export { computeRecovery, lastKnownAt, taskLaunchEntries, type LostTask, type UndeliveredEnvelope, type RecoveryResult } from './recovery';
+export { computeRecovery, lastKnownAt, type LostTask, type UndeliveredEnvelope, type RecoveryResult } from './recovery';
 
 export {
     createTaskLaunchRegistry,

@@ -98,7 +98,9 @@ export function createTaskLaunchHooks(params: CreateTaskLaunchHooksParams): Part
                             if(taskId === undefined) {
                                 return { 'continue': true };
                             }
-                            const { turn } = conductor.status();
+                            const status = conductor.status();
+                            // The turn that runs: that of a task or a peer can run ahead of the message that waits.
+                            const turn = status.turnAhead ?? status.turn;
                             if(turn?.envelopeId === undefined) {
                                 return { 'continue': true };
                             }

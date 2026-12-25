@@ -43,7 +43,7 @@ function rateLimitEvent(info: Partial<RateLimitInfoWithWindows>): SDKMessage {
 }
 
 function fold(ledger: Ledger, frame: SDKMessage, at = T1): Ledger {
-    return reduceLedger(ledger, { type: 'sdk_frame', frame, at });
+    return reduceLedger(ledger, { type: 'sdk_frame', frame, at }).ledger;
 }
 
 /** Folds one frame that carries these `unifiedWindows` and nothing else. */

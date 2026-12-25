@@ -1,8 +1,7 @@
 import type { ChannelId } from '../types';
 import type { ChannelRegistryManager } from './manager';
-import { processResponse } from './sentinel';
 import type { WellKnownChannel } from './types';
-import type { EnvelopeKind, Envelope } from '@/agent';
+import { processResponse, type EnvelopeKind, type Envelope } from '@/agent';
 import { InvariantViolationError, WellKnownChannelNotFoundError } from '@/errors';
 
 export interface RoutingResult {

@@ -62,6 +62,17 @@ describe('journal entry schema', () => {
         })).toEqual({ type: 'task_finished', at: new Date(timestamp), taskId: 't1', description: 'd', outcome });
     });
 
+    test('keeps the correction flag of a task_finished row, and rejects one that is not a boolean', () => {
+        const row = { at: timestamp, type: 'task_finished', taskId: 't1', outcome: 'failed' };
+        expect(journalEntrySchema.parse({ ...row, correction: true })).toEqual({ type: 'task_finished', at: new Date(timestamp), taskId: 't1', outcome: 'failed', correction: true });
+        expect(journalEntrySchema.safeParse({ ...row, correction: 'yes' }).success).toBe(false);
+    });
+
+    test('a field that this build does not know is dropped, so that an older build can read the rows of a newer one', () => {
+        expect(journalEntrySchema.parse({ at: timestamp, type: 'task_finished', taskId: 't1', outcome: 'failed', addedLater: true }))
+            .toEqual({ type: 'task_finished', at: new Date(timestamp), taskId: 't1', outcome: 'failed' });
+    });
+
     test('rejects a task_finished row with an unknown or missing outcome', () => {
         const row = { at: timestamp, type: 'task_finished', taskId: 't1' };
         expect(journalEntrySchema.safeParse({ ...row, outcome: 'running' }).success).toBe(false);

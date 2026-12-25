@@ -10,9 +10,8 @@ import { mockLogger } from '../../../setup';
 import {
     type Ledger,
     type LedgerEvent,
-    finishedTaskStatus,
     initialLedger,
-    reduceLedger
+    reduceLedger as reduceWithChanges
 } from '@/agent/session/ledger';
 import { type EnvelopeMeta } from '@/agent/session/types';
 import { createChannelId } from '@/agent/types';
@@ -52,6 +51,11 @@ function envelope(overrides: Partial<EnvelopeMeta> = {}): EnvelopeMeta {
 
 function frozenEvent(event: LedgerEvent): LedgerEvent {
     return deepFreeze(event);
+}
+
+/** The next ledger alone; `describe('reduceLedger: task changes')` checks the other half of the result. */
+function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
+    return reduceWithChanges(ledger, event).ledger;
 }
 
 describe('initialLedger', () => {
@@ -2019,31 +2023,6 @@ describe('reduceLedger: task run ids', () => {
             expect(ledger.finishedTasks).toMatchObject([{ description: 'run A', runId: 'run-a', status: 'completed' }, { description: 'run B', status: 'completed' }]);
         });
     });
-
-    describe('finishedTaskStatus with a run id', () => {
-        it('reads the status of the record of that run, not of the latest one', () => {
-            const ledger = notify(runBFinished(), 'failed', { task_id: 'task-1', run_id: 'run-a' }, T4);
-
-            expect(finishedTaskStatus(ledger, 'task-1')).toBe('completed');
-            expect(finishedTaskStatus(ledger, 'task-1', 'run-a')).toBe('failed');
-            expect(finishedTaskStatus(ledger, 'task-1', 'run-b')).toBe('completed');
-        });
-
-        it('is undefined when no finished record of that id has that run id and none lacks one', () => {
-            expect(finishedTaskStatus(runBFinished(), 'task-1', 'run-c')).toBeUndefined();
-            expect(finishedTaskStatus(runBFinished(), 'ghost', 'run-a')).toBeUndefined();
-        });
-
-        it('falls back to the latest record without a run id when none has that run id', () => {
-            const unknownRun = notify(startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1), 'failed', { task_id: 'task-1' }, T2);
-
-            expect(finishedTaskStatus(unknownRun, 'task-1', 'run-a')).toBe('failed');
-        });
-
-        it('with no run id reads the latest record of the id, as before', () => {
-            expect(finishedTaskStatus(runBFinished(), 'task-1', undefined)).toBe('completed');
-        });
-    });
 });
 
 describe('reduceLedger: compaction', () => {
@@ -2228,40 +2207,77 @@ describe('reduceLedger: context, session', () => {
     });
 });
 
-describe('finishedTaskStatus', () => {
-    function notified(ledger: Ledger, taskId: string, status: 'completed' | 'failed' | 'stopped'): Ledger {
-        return reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.taskNotification(status, { task_id: taskId }) }));
+describe('reduceLedger: task changes', () => {
+    /** The changes of one SDK frame as `[change, task description, outcome]`. */
+    function changesOf(ledger: Ledger, frame: SDKMessage): unknown[] {
+        return reduceWithChanges(ledger, frozenEvent({ type: 'sdk_frame', at: T3, frame })).taskChanges
+            .map(entry => [entry.change, entry.task.description, 'outcome' in entry ? entry.outcome : undefined]);
     }
 
-    it('reads each finished task\'s own terminal status', () => {
-        const started = startTask(startTask(startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1), { task_id: 'task-2' }, T1), { task_id: 'task-3' }, T1);
-        const ledger = notified(notified(notified(started, 'task-1', 'completed'), 'task-2', 'failed'), 'task-3', 'stopped');
+    function running(...ids: string[]): Ledger {
+        let ledger = initialLedger('conversation');
+        for(const id of ids) {
+            ledger = startTask(ledger, { task_id: id, run_id: 'run-a', description: `${id} A` }, T1);
+        }
+        return ledger;
+    }
 
-        expect(finishedTaskStatus(ledger, 'task-1')).toBe('completed');
-        expect(finishedTaskStatus(ledger, 'task-2')).toBe('failed');
-        expect(finishedTaskStatus(ledger, 'task-3')).toBe('stopped');
+    const listed = (id: string, runId: string): Parameters<typeof frames.backgroundTasksChanged>[0][number] => ({ task_id: id, run_id: runId, task_type: 'local_agent', description: `${id} B` });
+
+    it('a new task is a start, and a repeated or advanced one is no change', () => {
+        expect(changesOf(running('task-1'), frames.taskStarted({ task_id: 'task-2', description: 'second' }))).toEqual([['started', 'second', undefined]]);
+        expect(changesOf(running('task-1'), frames.taskStarted({ task_id: 'task-1', run_id: 'run-a' }))).toEqual([]);
+        expect(changesOf(running('task-1'), frames.taskProgress({ task_id: 'task-1', run_id: 'run-a' }))).toEqual([]);
     });
 
-    it('reads the latest finished record when an id finished more than once', () => {
-        const once = notified(startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1), 'task-1', 'failed');
-        const twice = notified(startTask(once, { task_id: 'task-1' }, T3), 'task-1', 'completed');
-
-        expect(twice.finishedTasks).toMatchObject([{ id: 'task-1', status: 'failed' }, { id: 'task-1', status: 'completed' }]);
-        expect(finishedTaskStatus(twice, 'task-1')).toBe('completed');
+    it.each(['completed', 'failed', 'stopped'] as const)('a %s notice finishes the task with that outcome and leaves its neighbour out', (status) => {
+        expect(changesOf(running('task-1', 'task-2'), frames.taskNotification(status, { task_id: 'task-1' }))).toEqual([['finished', 'task-1 A', status]]);
     });
 
-    it('matches a task id exactly, including its letter case', () => {
-        const ledger = notified(startTask(initialLedger('conversation'), { task_id: 'Task-A' }, T1), 'Task-A', 'failed');
+    it('a late notice that changes the outcome is a correction, also while a new run of the id is running', () => {
+        const stopped = reduceLedger(running('task-1'), frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.backgroundTasksChanged([]) }));
+        const reused = startTask(stopped, { task_id: 'task-1', run_id: 'run-b', description: 'task-1 B' }, T2);
 
-        expect(finishedTaskStatus(ledger, 'Task-A')).toBe('failed');
-        expect(finishedTaskStatus(ledger, 'task-a')).toBeUndefined();
+        expect(changesOf(reused, frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' }))).toEqual([['corrected', 'task-1 A', 'completed']]);
+        expect(changesOf(reused, frames.taskNotification('stopped', { task_id: 'task-1', run_id: 'run-a' }))).toEqual([]);
     });
 
-    it('is undefined for a task that is still running or was never tracked', () => {
-        const ledger = notified(startTask(startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1), { task_id: 'task-2' }, T1), 'task-2', 'failed');
+    it('a notice for a task id in another letter case changes nothing', () => {
+        const stopped = reduceLedger(running('Task-A'), frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.backgroundTasksChanged([]) }));
 
-        expect(finishedTaskStatus(ledger, 'task-1')).toBeUndefined();
-        expect(finishedTaskStatus(ledger, 'ghost')).toBeUndefined();
+        expect(changesOf(stopped, frames.taskNotification('completed', { task_id: 'task-a', run_id: 'run-a' }))).toEqual([]);
+    });
+
+    it('one listing stops the tasks that it leaves out and the runs that it replaces, in the order in which they were running, after the earlier ones', () => {
+        const earlier = reduceLedger(running('earlier', 'task-1', 'task-2', 'task-3'), frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'earlier' }) }));
+
+        const { finishedTasks } = reduceLedger(earlier, frozenEvent({ type: 'sdk_frame', at: T3, frame: frames.backgroundTasksChanged([listed('task-2', 'run-b')]) }));
+
+        expect(finishedTasks.map(({ id, status, finishedAt }) => [id, status, finishedAt])).toEqual([
+            ['earlier', 'completed', T2], ['task-1', 'stopped', T3], ['task-2', 'stopped', T3], ['task-3', 'stopped', T3],
+        ]);
+    });
+
+    it('a new run in the place of an old one is the end of the old run, then the start of the new one', () => {
+        expect(changesOf(running('task-1', 'task-2'), frames.backgroundTasksChanged([listed('task-1', 'run-b'), listed('task-2', 'run-a')])))
+            .toEqual([['finished', 'task-1 A', 'stopped'], ['started', 'task-1 B', undefined]]);
+    });
+
+    it('names every task that one event ends, also those that the finished list has no room for', () => {
+        const ids = Array.from({ length: 22 }, (_unused, index) => `task-${index}`);
+        const earlier = reduceLedger(startTask(running(...ids), { task_id: 'earlier', description: 'earlier' }, T1), frozenEvent({
+            type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'earlier' }),
+        }));
+
+        const { ledger, taskChanges } = reduceWithChanges(earlier, frozenEvent({ type: 'session_opened', sessionId: 'sess-2', at: T3 }));
+
+        expect(taskChanges.map(({ change, task }) => [change, task.id])).toEqual(ids.map(id => ['finished', id]));
+        expect(ledger.finishedTasks.map(task => task.id)).toEqual(ids.slice(2));
+        expect(ledger.sessionId).toBe('sess-2');
+    });
+
+    it('an event that touches no task has no changes', () => {
+        expect(reduceWithChanges(running('task-1'), frozenEvent({ type: 'cost_update', cumulativeUsd: 1, at: T2 })).taskChanges).toEqual([]);
     });
 });
 

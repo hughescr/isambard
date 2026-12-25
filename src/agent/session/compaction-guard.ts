@@ -2,18 +2,25 @@
  * Host-driven compaction guard (design doc section 6). Watches context-usage percentage after
  * every turn and, once it crosses `thresholdPercent` with the session idle and no compaction
  * already in flight, submits a `/compact` turn and holds until the compaction is observably
- * over — a `compact_boundary` frame, a PostCompact report, the `/compact` turn's own result with
- * no boundary seen (the CLI's "not enough messages to compact" path), the CLI's
- * `error-compacting-conversation` notification, or a clock ceiling. A failed attempt backs off:
- * the guard skips a doubling number of turn ends (capped at 8) before trying again, reset by the
- * next success.
+ * over — a `compact_boundary` frame, a PostCompact report, a `system/status` frame with
+ * `compact_result: 'failed'`, the CLI's `error-compacting-conversation` notification, the end of a
+ * turn with no boundary seen (the CLI's "not enough messages to compact" path), or a clock
+ * ceiling. A failed attempt backs off: the guard skips a doubling number of turn ends (capped at
+ * 8) before trying again, reset by the next success.
+ *
+ * A compaction that the SDK starts itself, which only the PreCompact hook reports, is watched in
+ * the same way (#304). It holds the queue as well, so without the watch a failure that the SDK
+ * does not announce would hold it for good. The guard did not ask for it, so its failure does not
+ * back off.
  *
  * This module never reads the SDK stream itself — the conductor (P7's other half) is the one
- * reader loop, and calls {@link CompactionGuard.onFrame} for every raw frame it observes and
- * {@link CompactionGuard.onCompactionFinished} from `Conductor.compactionCompleted` (the PostCompact
- * hook's report, which is not itself a stream frame). The guard never dispatches a compaction
- * ledger event itself: it announces its own `/compact` attempt through `compactionStarted` and a
- * failed attempt through `compactionFailed`, the conductor's lifecycle API, so the conductor stays
+ * reader loop, and calls {@link CompactionGuard.onFrame} for every raw frame it observes,
+ * {@link CompactionGuard.onCompactionStarted} from `Conductor.compactionStarted` (the PreCompact
+ * hook's report) and {@link CompactionGuard.onCompactionFinished} from
+ * `Conductor.compactionCompleted` (the PostCompact hook's report); neither report is a stream
+ * frame. The guard never dispatches a compaction
+ * ledger event itself: it announces its own `/compact` attempt through `compactionStarted` and any
+ * failed compaction through `compactionFailed`, the conductor's lifecycle API, so the conductor stays
  * the sole writer of compaction ledger events. `ledgerStore` is used write-only, purely so
  * `context_usage_polled` is visible on the ledger the same way every other conductor-observed
  * fact is; the guard keeps its own in-flight/backoff state privately.
@@ -28,7 +35,7 @@ import type { Clock, ContextUsageSummary, SessionQuery, TimerHandle } from './ty
 const MAX_BACKOFF_SKIPS = 8;
 
 /** A reason a compaction attempt ended without completing, carried on the `compaction_failed` ledger event. */
-export type CompactionFailureReason = 'no-boundary' | 'notification' | 'timeout' | 'submit-rejected' | 'session-replaced';
+export type CompactionFailureReason = 'no-boundary' | 'notification' | 'status' | 'timeout' | 'submit-rejected' | 'session-replaced';
 
 /** Dependencies {@link createCompactionGuard} needs. */
 export interface CreateCompactionGuardParams {
@@ -36,7 +43,7 @@ export interface CreateCompactionGuardParams {
     submitCompact:     () => Promise<void>
     /** The conductor's compaction lifecycle: called as the guard's own `/compact` attempt starts. */
     compactionStarted: (trigger: 'auto') => void
-    /** The conductor's compaction lifecycle: called when the guard's attempt ends without completing. */
+    /** The conductor's compaction lifecycle: called when a compaction, whoever started it, ends without completing. */
     compactionFailed:  (reason: CompactionFailureReason) => void
     ledgerStore:       Pick<LedgerStore, 'dispatch'>
     clock:             Clock
@@ -60,11 +67,18 @@ export interface CompactionGuard {
     onTurnEnd:            (args: { isCurrent: () => boolean, isIdle: () => boolean }) => Promise<void>
     /**
      * Call for every raw SDK frame observed, in order. Releases a compaction in flight on
-     * `compact_boundary` (success), on the `error-compacting-conversation` notification (failure;
-     * reported whoever started the compaction), and on any `result` frame — the `/compact` turn's
-     * own answer, when nothing else already released the hold (failure, `'no-boundary'`).
+     * `compact_boundary` (success), on a `system/status` frame with `compact_result: 'failed'` or
+     * the `error-compacting-conversation` notification (failure), and on any `result` frame — the
+     * end of the `/compact` turn, or of the turn that a reported compaction was part of, when
+     * nothing else already released the hold (failure, `'no-boundary'`).
      */
     onFrame:              (frame: SDKMessage) => void
+    /**
+     * Call when the PreCompact hook reports a compaction, before its start is announced: a listener
+     * to the announcement can replace the session, which ends the compaction. A no-op while one is
+     * in flight, such as the guard's own `/compact`.
+     */
+    onCompactionStarted:  () => void
     /** Call when the PostCompact hook reports a finished compaction (not itself a stream frame). Releases as success. */
     onCompactionFinished: () => void
     /** Call when the session is replaced: a compaction in flight ended with it (failure, `'session-replaced'`). */
@@ -79,7 +93,8 @@ export interface CompactionGuard {
 export function createCompactionGuard(params: CreateCompactionGuardParams): CompactionGuard {
     const { getContextUsage, submitCompact, compactionStarted, compactionFailed, ledgerStore, clock, thresholdPercent, ceilingMs = 300_000, logger } = params;
 
-    let inFlight = false;
+    /** The compaction in flight: the guard's own `/compact`, or one that only the PreCompact hook reported. */
+    let inFlight: 'own' | 'reported' | undefined;
     let ceilingTimer: TimerHandle | undefined;
     let nextBackoffSkips = 1;
     // Stryker disable next-line NumberLiteralValue: skipRemaining is only read via `> 0`, where initial 0 and -1 are indistinguishable.
@@ -88,7 +103,7 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     let latestPoll: symbol | undefined;
 
     function cancel(): void {
-        inFlight = false;
+        inFlight = undefined;
         if(ceilingTimer !== undefined) {
             clock.clearTimer(ceilingTimer);
             ceilingTimer = undefined;
@@ -96,13 +111,10 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     }
 
     function release(reason: 'success' | CompactionFailureReason): void {
-        if(!inFlight) {
-            // Also ends a compaction that only the PreCompact hook reported; without one the conductor ignores it.
-            if(reason === 'notification') {
-                compactionFailed(reason);
-            }
+        if(inFlight === undefined) {
             return;
         }
+        const own = inFlight === 'own';
         cancel();
         if(reason === 'success') {
             nextBackoffSkips = 1;
@@ -112,16 +124,23 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
         }
         logger.error({ reason }, 'Compaction guard: compaction failed');
         compactionFailed(reason);
-        skipRemaining = nextBackoffSkips;
-        nextBackoffSkips = Math.min(MAX_BACKOFF_SKIPS, nextBackoffSkips * 2);
+        if(own) {
+            skipRemaining = nextBackoffSkips;
+            nextBackoffSkips = Math.min(MAX_BACKOFF_SKIPS, nextBackoffSkips * 2);
+        }
     }
 
-    async function submit(): Promise<void> {
-        inFlight = true;
-        // Before the announcement: a listener to it can replace the session, which ends this attempt.
+    /** Holds until the compaction that `starter` began is over, or the ceiling is reached. */
+    function hold(starter: 'own' | 'reported'): void {
+        inFlight = starter;
         ceilingTimer = clock.setTimer(() => {
             release('timeout');
         }, ceilingMs);
+    }
+
+    async function submit(): Promise<void> {
+        // Before the announcement: a listener to it can replace the session, which ends this attempt.
+        hold('own');
         compactionStarted('auto');
         try {
             await submitCompact();
@@ -149,7 +168,7 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
             logger.info({ percentage: usage.percentage }, 'Compaction guard: context usage polled');
             ledgerStore.dispatch({ type: 'context_usage_polled', usage, at: new Date(clock.now()) });
 
-            if(inFlight) {
+            if(inFlight !== undefined) {
                 return;
             }
             if(skipRemaining > 0) {
@@ -172,8 +191,18 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
                 release('notification');
                 return;
             }
+            if(frame.type === 'system' && frame.subtype === 'status' && frame.compact_result === 'failed') {
+                release('status');
+                return;
+            }
             if(frame.type === 'result') {
                 release('no-boundary');
+            }
+        },
+
+        onCompactionStarted(): void {
+            if(inFlight === undefined) {
+                hold('reported');
             }
         },
 

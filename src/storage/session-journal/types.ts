@@ -47,7 +47,7 @@ const currentJournalEntrySchema = z.discriminatedUnion('type', [
     }),
     z.object({ ...journalEntryBase, type: z.literal('task_started'), taskId: z.string(), description: z.string() }),
     z.object({
-        ...journalEntryBase, type: z.literal('task_finished'), taskId: z.string(), description: z.string().optional(), outcome: z.enum(['completed', 'failed', 'stopped']),
+        ...journalEntryBase, type: z.literal('task_finished'), taskId: z.string(), description: z.string().optional(), outcome: z.enum(['completed', 'failed', 'stopped']), correction: z.boolean().optional(),
     }),
     z.object({ ...journalEntryBase, type: z.literal('task_lost'), taskId: z.string(), description: z.string().optional() }),
     z.object({
