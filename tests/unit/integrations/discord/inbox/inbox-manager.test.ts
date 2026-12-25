@@ -367,7 +367,7 @@ describe('InboxManager', () => {
         });
     });
 
-    test('markAsRead leaves the other messages unread and out of the checkpoint, and ignores an unknown ID', async () => {
+    test('markAsRead leaves the other messages unread and out of the checkpoint, and neither marks nor counts an unknown ID', async () => {
         const { inbox, checkpoints } = buildInbox({ found: [message('111'), message('112')] });
         await inbox.loadUnread();
         mockLogger.debug.mockClear();
@@ -377,7 +377,7 @@ describe('InboxManager', () => {
         expect(mockLogger.debug).not.toHaveBeenCalled();
         expect(idsOf(inbox.getChannelMessages(channelId))).toEqual(['111', '112']);
 
-        await inbox.markAsRead(channelId, ['111']);
+        await inbox.markAsRead(channelId, ['111', '999']);
         expect(checkpoints.recordRead.mock.calls).toEqual([[channelId, guildId, '111', nowIso]]);
         expect(mockLogger.debug.mock.calls).toEqual([[{ channelId, messageCount: 1, latestTimestamp: nowIso, msg: 'Marked 1 messages as read' }]]);
         expect(idsOf(inbox.getChannelMessages(channelId))).toEqual(['112']);

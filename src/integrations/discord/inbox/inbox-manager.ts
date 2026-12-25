@@ -36,8 +36,6 @@ interface InboxManagerOptions {
     messageSearchService: MessageSearchService
     /** Channel registry for managing monitored channels */
     channelRegistry:      ChannelRegistryManager
-    /** Bot user ID to filter out bot's own messages from unread inbox (can be set later via setBotUserId) */
-    botUserId?:           string
     /** Optional configuration overrides */
     config?:              Partial<InboxConfig>
 }
@@ -101,7 +99,6 @@ function newestMessage(messages: readonly UnreadMessage[]): UnreadMessage | unde
  *   checkpointManager,
  *   messageSearchService,
  *   channelRegistry,
- *   botUserId: client.user.id,
  *   config: { maxCatchUpMessages: 50 },
  * });
  *
@@ -166,7 +163,6 @@ export class InboxManager {
         this.checkpointManager = options.checkpointManager;
         this.messageSearchService = options.messageSearchService;
         this.channelRegistry = options.channelRegistry;
-        this.botUserId = options.botUserId;
         this.config = { ...DEFAULT_INBOX_CONFIG, ...options.config };
         this.seen = new SeenMessages(this.config.maxCatchUpAgeDays * DAY_MS);
     }
@@ -568,9 +564,9 @@ export class InboxManager {
 
             logger.debug({
                 channelId,
-                messageCount:    messageIds.length,
+                messageCount:    readMessages.length,
                 latestTimestamp: latestMessage.timestamp,
-                msg:             `Marked ${messageIds.length} messages as read`,
+                msg:             `Marked ${readMessages.length} messages as read`,
             });
         }
     }
