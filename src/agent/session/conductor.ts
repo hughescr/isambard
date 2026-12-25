@@ -626,7 +626,8 @@ interface QueuedItem {
     envelope:               QueryEnvelope | AdoptedPeerEnvelope
     priority:               SubmitPriority
     requestingChannelId?:   ChannelId
-    attempts:               number
+    /** How often it was sent again after an error; absent until then. */
+    retries?:               number
     /** What the latest ended attempt that wrote anything had done; an attempt that wrote nothing leaves it as it is. */
     partialWork?:           StreamProgress
     deferred:               Deferred
@@ -708,9 +709,14 @@ function partialWorkOf(turn: ActiveTurn): StreamProgress | undefined {
     return turn.tracker.getLastWork() ?? turn.item?.partialWork;
 }
 
+/** True for the result of a turn that ended without an error. */
+function succeeded(frame: ResultFrame): boolean {
+    return frame.subtype === 'success' && !frame.is_error;
+}
+
 /** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
 function isHandedOn(frame: ResultFrame): boolean {
-    return frame.subtype === 'success' && !frame.is_error && frame.num_turns === 0;
+    return succeeded(frame) && frame.num_turns === 0;
 }
 
 /** What a turn that the host pushed fails with when its session has sent nothing for {@link TURN_SILENCE_LIMIT_MS} (#273). */
@@ -870,8 +876,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * SDK works on something, although no assistant message may have come yet.
      */
     let sdkAtWork = false;
-    /** True while {@link onLiveFrame} handles a result. */
-    let handlingResult = false;
+    /** True while {@link onLiveFrame} handles a frame. */
+    let handlingFrame = false;
     /**
      * Accumulate-only envelopes appended while a reopen was in flight, flushed onto the
      * replacement session's queue once it opens. Buffered rather than dropped because the caller's
@@ -1003,19 +1009,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * the ledger ignores. A `session_opened` reset also lands here, but {@link commitOpen} clears
      * the window straight after it.
      *
-     * Any background task leaving also re-arms the recheck timer to fire at once, so the hold is
-     * re-evaluated against the task set now rather than at the boundary the timer was armed for.
-     * Only arms while a request is still pending and shutdown has not begun. A notification that
-     * removes nothing needs no re-arm: it can only extend a hold, and the armed timer re-evaluates
-     * at the boundary it already holds.
+     * The hold is evaluated again as soon as the frame is dealt with, see {@link onLiveFrame}.
      */
     function noteBackgroundWorkChange(changes: readonly LedgerTaskChange[]): void {
-        if(!changes.some(({ change, task }) => change === 'finished' && task.background)) {
-            return;
-        }
-        wakeSettleFrom = clock.now();
-        if(pendingReopen !== undefined && !shuttingDown) {
-            armReopenRecheck(0);
+        if(changes.some(({ change, task }) => change === 'finished' && task.background)) {
+            wakeSettleFrom = clock.now();
         }
     }
 
@@ -1045,7 +1043,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         try {
             const at = now();
             journal.append({ type: 'compaction_started', at });
-            beginTurn({ envelope: buildCompactEnvelope(at), priority: 'normal', attempts: 1, deferred: internalDeferred() });
+            beginTurn({ envelope: buildCompactEnvelope(at), priority: 'normal', deferred: internalDeferred() });
             return Promise.resolve();
         } catch (error) {
             return Promise.reject(toError(error, 'submitCompact failed'));
@@ -1167,7 +1165,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // twice would narrow it to `false` for the rest of this function, hiding the fact that
         // `maybeStartRequestedReopen()` can flip it (TypeScript does not reset a `let`'s narrowing
         // across a call). `maybeStartRequestedReopen` is itself a no-op while `reopening`.
-        if(currentTurn !== null || handlingResult || shuttingDown) {
+        if(currentTurn !== null || handlingFrame || shuttingDown) {
             return;
         }
         // A controlled reopen the host is owed outranks starting anything new: the reopen is what
@@ -1306,7 +1304,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined || partialWork === undefined) {
             return;
         }
-        pendingQueue.unshift({ envelope: buildContinuationEnvelope(buildContinuationNote(partialWork), now()), priority: 'urgent', attempts: 1, deferred: internalDeferred() });
+        pendingQueue.unshift({ envelope: buildContinuationEnvelope(buildContinuationNote(partialWork), now()), priority: 'urgent', deferred: internalDeferred() });
     }
 
     /** Retries `item` after `delayMs` on the injected clock (immediately when `delayMs` is `0`). */
@@ -1346,14 +1344,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function settleErroredTurn(turn: ActiveTurn, item: QueuedItem, frame: ResultFrame, contextUsagePercent: number): void {
         const error = resultFrameToError(frame);
         const classification = classifyError(error);
-        // Stryker disable next-line llm: attempts and maxAttempts are both integers (attempts starts at 1 and is only incremented; maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
-        const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && item.attempts < retryPolicy.maxAttempts;
+        const attempts = (item.retries ?? 0) + 1;
+        // Stryker disable next-line llm: attempts and maxAttempts are both integers (maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
+        const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && attempts < retryPolicy.maxAttempts;
         if(!canRetry || turn.wireUuid === undefined || shuttingDown) {
             failTurn(turn, item, error, contextUsagePercent);
             return;
         }
-        item.attempts += 1;
-        scheduleRetry(item, classification.retryAfterMs ?? computeBackoffDelayMs(retryPolicy, item.attempts - 1));
+        item.retries = attempts;
+        scheduleRetry(item, classification.retryAfterMs ?? computeBackoffDelayMs(retryPolicy, attempts));
     }
 
     function settleTurn(turn: ActiveTurn, frame: ResultFrame): void {
@@ -1519,7 +1518,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function buildAnnouncedTurn(entry: PendingAdoption): EnvelopeTurn {
         if(entry.kind === 'peer') {
-            return turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred(), announcement: entry });
+            return turnOf({ envelope: entry.envelope, priority: 'normal', deferred: internalDeferred(), announcement: entry });
         }
         const { wake, launch } = entry;
         const envelope: TaskQueryEnvelope = {
@@ -1532,7 +1531,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             createdAt:    now(),
             synopsisSeed: toSynopsisSeed(wake.summary),
         };
-        return turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry });
+        return turnOf({ envelope, priority: 'normal', deferred: buildWakeSettledDeferred(envelope), announcement: entry });
     }
 
     /** True while the next turn that the SDK starts can be that of `entry`. */
@@ -1580,7 +1579,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             const envelope = buildTaskReportEnvelope(entry.wake, entry.launch, now(), why, note);
             entry.question = envelope.id;
             const canStart = (): boolean => entry.question === envelope.id;
-            scheduleRetry({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
+            scheduleRetry({ envelope, priority: 'normal', deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
         }
     }
 
@@ -1906,19 +1905,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Handles a frame of the live session. The queue starts nothing while a result is handled,
-     * because that result would then be taken for the one of the new turn. It is served once afterwards.
+     * Handles a frame of the live session. The queue starts nothing meanwhile, because a result
+     * would then be taken for the one of the new turn. It is served once afterwards, which also asks
+     * again whether a requested reopen must still wait (#97).
      */
     function onLiveFrame(frame: SDKMessage): void {
-        if(frame.type !== 'result') {
-            onFrame(frame);
-            return;
-        }
-        handlingResult = true;
+        handlingFrame = true;
         try {
             onFrame(frame);
         } finally {
-            handlingResult = false;
+            handlingFrame = false;
             processQueue();
         }
     }
@@ -2213,7 +2209,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function acknowledgeQuiet(frame: ResultFrame): void {
         for(const uuid of echoedUserMessageUuids(frame)) {
             const receipt = quietReceipts.get(uuid);
-            if(frame.is_error || frame.subtype !== 'success') {
+            if(!succeeded(frame)) {
                 quietReceipts.delete(uuid);
             } else if(receipt) {
                 receipt.acknowledged = true;
@@ -2222,8 +2218,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /** A completed query consumes the earlier acknowledged appends. */
-    function settleQuiet({ kind, quietBefore = [] }: ActiveTurn): void {
-        for(const uuid of kind === 'compact' ? [] : quietBefore) {
+    function settleQuiet({ kind, quietBefore }: ActiveTurn): void {
+        if(kind === 'compact' || quietBefore === undefined) {
+            return;
+        }
+        for(const uuid of quietBefore) {
             if(quietReceipts.get(uuid)?.acknowledged) {
                 consumeQuiet(uuid);
             }
@@ -2232,7 +2231,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /** A successful result of a model call (so not that of a `/compact`) consumes the appends that it names, whoever started that turn; `ended` is the current turn, when the result ends it. */
     function consumeNamedQuiet(frame: ResultFrame, ended: ActiveTurn | null): void {
-        if(frame.subtype !== 'success' || frame.is_error || isHandedOn(frame) || ended?.interruptSource !== undefined) {
+        if(!succeeded(frame) || frame.num_turns === 0 || ended?.interruptSource !== undefined) {
             return;
         }
         for(const uuid of echoedUserMessageUuids(frame)) {
@@ -2566,12 +2565,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
         );
     }
 
-    /** (Re)arms the single {@link reopenRecheckTimer} to run {@link maybeStartRequestedReopen} after `delayMs`, replacing any timer already armed. */
-    function armReopenRecheck(delayMs: number): void {
-        clearReopenRecheck();
-        reopenRecheckTimer = clock.setTimer(maybeStartRequestedReopen, delayMs);
-    }
-
     function clearReopenRecheck(): void {
         // Stryker disable next-line ConditionalExpression: clearing with no timer armed is a no-op on every Clock (clearTimeout(undefined) and the fake's unknown-id lookup both do nothing), so an always-true guard is indistinguishable
         if(reopenRecheckTimer !== undefined) {
@@ -2592,7 +2585,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * When a requested reopen should next be re-evaluated, or `undefined` if nothing holds it any
      * more (#97). Until `config.reopenTaskWaitMs` after the first request, it is held while any of:
-     * - a background task is still running (released by the task leaving, which re-arms the recheck at once);
+     * - a background task is still running (released by the frame that says that it left);
      * - a pending wake or peer adoption is still fresh: the SDK has started that turn but its first
      *   assistant frame has not arrived, and closing now would kill it (released when it goes stale,
      *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isExpired} is true);
@@ -2660,7 +2653,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Starts a pending controlled reopen if the session is idle and still needs one. Called from
      * {@link requestReopen}, from {@link processQueue} — which is where every completed open
-     * and every turn end land — and from the recheck timer.
+     * and every frame of the live session land — and from the recheck timer.
      *
      * An idle session can still hold the reopen for its background work (#97; see
      * {@link reopenHoldUntil}): the recheck timer is then armed for the next boundary, and no new
@@ -2688,7 +2681,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const holdUntil = reopenHoldUntil(pending);
         if(holdUntil !== undefined) {
-            armReopenRecheck(holdUntil - clock.now());
+            reopenRecheckTimer = clock.setTimer(maybeStartRequestedReopen, holdUntil - clock.now());
             if(!pending.deferralLogged) {
                 pending.deferralLogged = true;
                 logger.info(
@@ -2797,7 +2790,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise<TurnResult>((resolve, reject) => {
             const item: QueuedItem = {
                 // Stryker disable next-line llm: priority is a required SubmitPriority and is only ever compared with 'urgent', which 0 (like undefined) never matches
-                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject }, canStart: options.canStart,
+                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, deferred: { resolve, reject }, canStart: options.canStart,
             };
             const { signal } = options;
             if(signal !== undefined) {

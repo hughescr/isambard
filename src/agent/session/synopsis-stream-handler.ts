@@ -65,7 +65,7 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
     const { turnId, sink, history, generator, clock, userMessage, onThinkingContentUpdate } = deps;
 
     let currentPhase: 'thinking' | 'using_tool' | 'responding' | null = null;
-    /** True while the current thinking phase has not yet had its one synopsis generation (see handleThinkingTransition); set on every phase change, so it is unset until the first frame. */
+    /** True while the latest thinking phase has not yet had its one synopsis generation (see handleThinkingTransition); unset until the first such phase. */
     let thinkingTransitionPending: boolean | undefined;
     let lastToolName: string | undefined;
     /** Cancels the turn's last model call. */
@@ -206,22 +206,19 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
         }
 
         const newPhase = responseText ? 'responding' : 'thinking';
+        const phaseChanged = newPhase !== currentPhase;
+        currentPhase = newPhase;
 
-        if(newPhase !== currentPhase) {
-            currentPhase = newPhase;
-            // A thinking phase owes one synopsis; it stays owed across blank frames (no usable
-            // context yet) and is settled by the first frame that can generate it.
-            thinkingTransitionPending = newPhase === 'thinking';
-
-            if(newPhase === 'responding') {
+        if(newPhase === 'responding') {
+            if(phaseChanged) {
                 generateAndDispatch({
                     phase: 'responding',
                     accumulatedText,
                 });
             }
-        }
-
-        if(thinkingTransitionPending) {
+        } else if(phaseChanged || thinkingTransitionPending) {
+            // A thinking phase owes one synopsis; it stays owed across blank frames (no usable
+            // context yet) and is settled by the first frame that can generate it.
             thinkingTransitionPending = !handleThinkingTransition();
         }
     };

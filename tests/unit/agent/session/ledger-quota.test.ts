@@ -107,11 +107,15 @@ describe('reduceLedger rate_limit_event: one frame', () => {
             rateLimitType:  'five_hour',
             utilization:    0.9,
             resetsAt:       FIVE_HOUR_RESET_SECONDS,
-            unifiedWindows: { five_hour: { utilization: 0.02, resetsAt: FIVE_HOUR_RESET_SECONDS } },
+            unifiedWindows: {
+                five_hour: { utilization: 0.02, resetsAt: FIVE_HOUR_RESET_SECONDS },
+                seven_day: { utilization: 0.53, resetsAt: SEVEN_DAY_RESET_SECONDS },
+            },
         });
 
-        expect(fold(initialLedger('conversation'), frame).quota?.fiveHour).toEqual({
-            utilization: 90, resetsAt: FIVE_HOUR_RESET, observedAt: T1,
+        expect(fold(initialLedger('conversation'), frame).quota).toEqual({
+            fiveHour: { utilization: 90, resetsAt: FIVE_HOUR_RESET, observedAt: T1 },
+            sevenDay: { utilization: 53, resetsAt: SEVEN_DAY_RESET, observedAt: T1 },
         });
     });
 

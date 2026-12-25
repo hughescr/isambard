@@ -1665,12 +1665,14 @@ describe('reduceLedger: task run ids', () => {
             expect(mockLogger.debug).not.toHaveBeenCalled();
         });
 
-        it('a notification without a run id corrects the LATEST finished record, as before', () => {
-            const before = runBFinished();
+        it('a notification without a run id corrects the LATEST finished record of its id, as before', () => {
+            const other = startTask(runBFinished(), { task_id: 'task-2', run_id: 'run-c' }, T4);
+            const before = notify(other, 'completed', { task_id: 'task-2', run_id: 'run-c' }, T4);
 
             const ledger = notify(before, 'failed', { task_id: 'task-1', usage: USAGE }, T4);
 
             expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[2]).toBe(before.finishedTasks[2]);
             expect(ledger.finishedTasks[1]).toMatchObject({ description: 'run B', runId: 'run-b', status: 'failed' });
             expect(ledger.finishedTasks[1]?.progress).toEqual({ totalTokens: 99, toolUses: 7, durationMs: 500, at: T4 });
             expect(mockLogger.debug).not.toHaveBeenCalled();
