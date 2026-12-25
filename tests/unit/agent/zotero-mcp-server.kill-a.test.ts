@@ -5,12 +5,10 @@
  * duplicates locally (per the mutant-killing brief, new tests live in their own file).
  */
 import { describe, expect, test } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import pLimit from 'p-limit';
 import type { UrlFetchOptions, UrlFetchResult } from '../../../src/agent/zotero';
 import { createZoteroMCPServer, type ZoteroMCPServerDeps } from '../../../src/agent/zotero-mcp-server';
-import { callSdkTool, listSdkTools } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, listSdkTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { FakeZoteroServer, clientFor, type RecordedCall } from '../../helpers/zotero-fake';
 import { mockLogger, textContent } from '../../setup';
 
@@ -62,19 +60,6 @@ async function callText(mcp: ZoteroMcp, name: string, args: Record<string, unkno
 
 async function callJson(mcp: ZoteroMcp, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
     return JSON.parse(await callText(mcp, name, args)) as Record<string, unknown>;
-}
-
-/** The server's advertised `serverInfo.version`, read through a real MCP client (not exposed by the shared listSdkTools/callSdkTool helpers). */
-async function serverVersion(mcp: ZoteroMcp): Promise<string | undefined> {
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await mcp.instance.connect(serverTransport);
-    const client = new Client({ name: 'version-probe', version: '1.0.0' });
-    await client.connect(clientTransport);
-    try {
-        return client.getServerVersion()?.version;
-    } finally {
-        await client.close();
-    }
 }
 
 describe('createZoteroMCPServer (mcp-a: constants, schemas, validation helpers, searchLibrary)', () => {

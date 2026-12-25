@@ -179,9 +179,10 @@ src/agent/yourplatform-mcp-server.ts
 
 Follow the patterns in `src/agent/bsky-mcp-server.ts` or `src/agent/email-mcp-server.ts`:
 
-- Use `createSdkMcpServer` and `tool` from `@anthropic-ai/claude-agent-sdk`
+- Use `createSdkMcpServer` from `@anthropic-ai/claude-agent-sdk`, and declare the tools with `const tool = createToolMaker({ needs: { service: 'yourplatform', healthRegistry, reconnectionLoop } })` from `src/agent/mcp-helpers.ts`. It takes the same arguments as the SDK's own `tool()`; it also refuses a call while your service is down, and answers a handler that throws. Use a second maker with `approvalService: 'discord'` for the tools that can need an admin's approval. Then add your server and its tools to the table in `tests/integration/tool-servers-in-an-outage.test.ts`.
 - Declare a tool input's default in its zod schema (`z.number().int().positive().default(5)`), not in the handler, and state it in the `.describe()` text; the SDK applies it before the handler runs, and `tools/list` still advertises the field as optional. The SDK validates tool arguments with the zod copy bundled inside it, which can differ from ours, so `tests/unit/agent/mcp-tool-input-schema-guard.test.ts` runs every registered tool through the SDK's own schemas: add your server factory to it, and list each defaulted field in its `defaultedFields` table.
-- Return results via `mcpTextResult`, `mcpJsonResult`, `mcpErrorResult` from `src/agent/mcp-helpers.ts`
+- Return results via `mcpTextResult`, `mcpJsonResult`, `mcpErrorResult` and `mcpRefusal` (an error with exactly your text) from `src/agent/mcp-helpers.ts`
+- In tests, call a tool with `callTool` or `getToolHandler` from `tests/helpers/sdk-mcp-client.ts`, which check the arguments as the real server does
 - Accept human-readable identifiers (names, handles) where you can; hiding a native ID is about `Contact._internal` specifically, not a blanket rule for every MCP tool — expose a platform's own native ID when its routing API needs one back (see "What the agent sees vs internal IDs" above)
 - For outbound actions that need admin approval, expose plain approval operations from your integration — inputs are identifiers and decisions, never Discord interactions, and approvals are recorded through `ApprovedOutboundActionWriter` (see `EmailOutboundApprovals` in `src/integrations/email/outbound-approvals.ts` or `BskyOutboundApprovals` in `src/integrations/bsky/outbound-approvals.ts`). Then add a Discord adapter under `src/integrations/discord/approvals/` that extends `DiscordOutboundApprovalInteractionHandler` and owns the card, buttons, modal and embed parsing (see `email-adapter.ts` / `bsky-adapter.ts`). Your integration folder must not import `discord.js` or `@discordjs/*`.
 
@@ -236,18 +237,13 @@ The logger stores entries at `/events/activity/{type}/{timestamp}` with an `[aut
 
 Wire everything together in the composition root.
 
-**`src/app/mcp-servers.ts`** — add your MCP server to the instance set `createMcpServerInstances` returns (it builds a fresh set of server instances per session role from the shared dependencies `createMcpSharedDeps` builds once). Add an optional `yourPlatformClient` field to `MCPServersOptions` (mirroring `bskyClient`), then follow the existing pattern inside `createMcpServerInstances(shared, params)`, which destructures `shared` into `options` (plus the other shared singletons) at the top of the function body:
+**`src/app/mcp-servers.ts`** — add your MCP server to the instance set `createMcpServerInstances` returns (it builds a fresh set of server instances per session role from the shared dependencies `createMcpSharedDeps` builds once). Add an optional `yourplatform` group to `MCPServersOptions` (mirroring `bsky`), fill it in `src/index.ts`, and add the server to the returned map under its SDK name:
 
 ```typescript
-import { createYourPlatformMCPServer } from '@/agent';
-
-// In createMcpServerInstances(shared, params), after `const { options, ... } = shared;`:
-const yourPlatformMcpServer = options.yourPlatformClient
-    ? createYourPlatformMCPServer({
-        client: options.yourPlatformClient,
-    })
-    : undefined;
+yourplatform: yourplatform && createYourPlatformMCPServer({ ...yourplatform, healthRegistry }),
 ```
+
+The name must also be in `SessionMcpServerName` in `src/agent/session/query-options.ts`. A server in the map has no permission by that alone: to permit its tools, also add the name to `OPTIONAL_MCP_SERVER_ORDER` in the same file.
 
 For direct MCP actions, fire-and-forget activity logging can be called inline after the client action succeeds. Approval-backed actions need the activity logger injected into the approval service and the `ApprovedOutboundActionExecutor` here, so approval and settled-success events occur at their respective lifecycle points (see "5. Activity Logger Hooks" above).
 

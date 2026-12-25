@@ -4,25 +4,11 @@ import type { MemorySearchVectors } from '../../../src/agent/memory-content-sear
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { createIndexLayer, createMemoryPath } from '../../../src/storage/memory-tool/types';
-import { callSdkTool } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, getTool, registeredTools, type RegisteredTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import * as storage from '@/storage';
 
-interface SearchArgs { query: string, layer?: string, limit: number, mode: string }
-interface RegisteredTool {
-    handler:     (args: SearchArgs) => Promise<CallToolResult>
-    description: string
-    annotations: Record<string, boolean>
-    inputSchema: {
-        shape: Record<'layer' | 'limit' | 'mode', { safeParse: (value: unknown) => { success: boolean } }>
-    }
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool | undefined> }
 type KeywordSearch = (options: storage.KeywordSearchOptions) => storage.MemoryKeywordHit[];
-
-function registeredTools(server: ReturnType<typeof createMemoryMCPServer>): RegisteredToolInstance['_registeredTools'] {
-    return (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-}
 
 const now = new Date('2026-03-18T12:00:00.999Z');
 const nowSeconds = 1_773_835_200;
@@ -104,11 +90,7 @@ describe('search_content MCP tool', () => {
             vectors:      withVectors ? vectors : undefined,
             embedder:     withVectors ? embedder : undefined,
         });
-        const found = registeredTools(server).search_content;
-        if(!found) {
-            throw new Error('search_content is not registered');
-        }
-        return found;
+        return getTool(server, 'search_content');
     }
 
     describe('registration', () => {
@@ -198,7 +180,7 @@ describe('search_content MCP tool', () => {
             ['only an embedder', { embedder }],
         ])('hybrid with %s is keywords only, with the notice', async (_title, options) => {
             keywordSearch.mockReturnValue([keywordHit('/state/kw', 'kw words')]);
-            const tool = registeredTools(createMemoryMCPServer(backend, { keywordSearch, ...options })).search_content!;
+            const tool = registeredTools(createMemoryMCPServer(backend, { keywordSearch, ...options })).search_content;
 
             expect(await tool.handler(args)).toEqual(resultText(`/state/kw [layer: state, matched: keyword]\nkw words\n\n${NOTICE}`));
             expect(embedder.encode).not.toHaveBeenCalled();

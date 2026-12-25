@@ -5,20 +5,9 @@ import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
 import { createMemoryPath, type MemoryPath, type ContentType, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger, textContent } from '../../setup';
-
-interface SafeParseResult { success: boolean }
-interface UnwrappedSchema { safeParse: (v: unknown) => SafeParseResult }
-interface ToolInputSchema { shape: Record<string, { safeParse: (v: unknown) => SafeParseResult, unwrap: () => UnwrappedSchema }> }
-interface RegisteredTool {
-    _meta?:      Record<string, unknown>
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: ToolInputSchema
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 // Helper to create mock memory item data
 const createMockItem = (overrides: Partial<MemoryToolItemData> = {}): MemoryToolItemData => ({
@@ -63,23 +52,18 @@ describe('createMemoryMCPServer', () => {
         } as unknown as MemoryToolBackend;
     });
 
-    // Helper function to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createMemoryMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        return (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName].handler;
-    };
-
     describe('createMemoryMCPServer function', () => {
         test('should create MCP server with correct properties', () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
 
             expect(server.name).toBe('memory');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+            expect(serverVersion(server)).toBe('1.0.0');
         });
 
         test('should mark every memory tool as always loaded so tool search never defers it', () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const registered = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+            const registered = registeredTools(server);
             const names = Object.keys(registered);
             expect(names.length).toBeGreaterThan(0);
             for(const name of names) {
@@ -97,7 +81,7 @@ describe('createMemoryMCPServer', () => {
             ['updateTags', 'Add or remove tags on an existing memory without changing its content.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             expect(tool.description).toBe(expectedDescription);
         });
@@ -112,7 +96,7 @@ describe('createMemoryMCPServer', () => {
             ['updateTags', ['path', 'addTags', 'removeTags']],
         ])('should have %s tool with required input schema fields', (toolName, requiredFields) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             // Check all required fields are present
             for(const field of requiredFields) {
@@ -132,21 +116,21 @@ describe('createMemoryMCPServer', () => {
             ['updateTags',      { readOnlyHint: false, destructiveHint: false, idempotentHint: true,  openWorldHint: false }],
         ])('should have %s tool with correct annotations', (toolName, expectedAnnotations) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             expect(tool.annotations).toEqual(expectedAnnotations);
         });
 
         test('should validate search tags parameter accepts multiple tags', () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
+            const searchTool = registeredTools(server).search;
             const result = searchTool.inputSchema.shape.tags.safeParse(['tag1', 'tag2']);
             expect(result.success).toBe(true);
         });
 
         test('should accept one search tag and reject an empty tag list', () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const tagsSchema = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search.inputSchema.shape.tags;
+            const tagsSchema = registeredTools(server).search.inputSchema.shape.tags;
             expect(tagsSchema.safeParse(['tag1']).success).toBe(true);
             expect(tagsSchema.safeParse([]).success).toBe(false);
         });
@@ -514,7 +498,7 @@ describe('createMemoryMCPServer', () => {
                 ['events', false],
             ])('should validate layer value "%s" as %s', (value, expectedSuccess) => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const storeSelfTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.storeSelf;
+                const storeSelfTool = registeredTools(server).storeSelf;
                 const result = storeSelfTool.inputSchema.shape.layer.safeParse(value);
                 expect(result.success).toBe(expectedSuccess);
             });
@@ -530,8 +514,8 @@ describe('createMemoryMCPServer', () => {
             ['', false],
         ])('should validate search layer value "%s" as %s', (value, expectedSuccess) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
-            const result = searchTool.inputSchema.shape.layer.unwrap().safeParse(value);
+            const searchTool = registeredTools(server).search;
+            const result = searchTool.inputSchema.shape.layer.safeParse(value);
             expect(result.success).toBe(expectedSuccess);
         });
     });

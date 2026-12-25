@@ -1,24 +1,16 @@
 import { expect, mock, spyOn, test } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { createCaldavMCPServer } from '../../../src/agent/caldav-mcp-server';
 import { createContactsMCPServer } from '../../../src/agent/contacts-mcp-server';
 import { createDiscordInboxMCPServer } from '../../../src/agent/discord-inbox-mcp-server';
 import { createMediaMCPServer } from '../../../src/agent/media-mcp-server';
 import * as mediaUtils from '../../../src/utils';
+import { callTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 
-interface RegisteredServer {
-    instance: unknown
-}
-
-function handler(server: RegisteredServer, name: string): (args: Record<string, unknown>) => Promise<CallToolResult> {
-    const instance = server.instance as { _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<CallToolResult> }> };
-    return instance._registeredTools[name].handler;
-}
-
-async function expectDiagnosticIdentity(server: RegisteredServer, name: string, args: Record<string, unknown>): Promise<void> {
+async function expectDiagnosticIdentity(server: McpServerConfig, name: string, args: Record<string, unknown>): Promise<void> {
     mockLogger.warn.mockClear();
-    const result = await handler(server, name)(args);
+    const result = await callTool(server, name, args);
     expect(result.isError).toBe(true);
     expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: 'backend failed' }, 'MCP tool error');
 }

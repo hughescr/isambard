@@ -1,7 +1,17 @@
+import { tool, type AnyZodRawShape, type InferShape, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { type ServiceHealthRegistry, type ServiceName, type ServiceHealthEntry, type ServiceErrorCategory, type ReconnectionLoop  } from '@/services';
 import { formatShortRelativeTime } from '@/utils';
+
+function messageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/** An error result with exactly `text`: a tool that refuses, or that did not find what it was asked for. */
+export function mcpRefusal(text: string): CallToolResult {
+    return { content: [{ type: 'text' as const, text }], isError: true };
+}
 
 /**
  * Creates an error result for an MCP tool call.
@@ -11,8 +21,7 @@ import { formatShortRelativeTime } from '@/utils';
  * @returns CallToolResult with isError: true and "Error: <message>" text
  */
 export function mcpErrorResult(error: unknown): CallToolResult {
-    const message = error instanceof Error ? error.message : String(error);
-    return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true };
+    return mcpRefusal(`Error: ${messageOf(error)}`);
 }
 
 /**
@@ -83,7 +92,7 @@ export function mcpServiceUnavailableResult(
         void reconnectionLoop.triggerNow();
     }
 
-    return { content: [{ type: 'text' as const, text: parts.join(' ') }], isError: true };
+    return mcpRefusal(parts.join(' '));
 }
 
 /**
@@ -141,88 +150,70 @@ export function checkWriteServiceHealth(
         // Stryker disable next-line llm: getEntry returns a non-nullable Readonly<ServiceHealthEntry>, so a fallback is unreachable.
         const entry = registry.getEntry(approvalService);
         const text = `The ${primaryService} service is online, but ${approvalService} (needed for admin approval) is currently ${entry.state}. Write operations requiring approval are unavailable.`;
-        return { content: [{ type: 'text' as const, text }], isError: true };
+        return mcpRefusal(text);
     }
 
     return undefined;
 }
 
-/**
- * Wraps a tool handler with a read-only health check guard.
- * Returns early with a health error if the service is unhealthy.
- *
- * @param healthRegistry   - Optional service health registry; if undefined, guard is skipped
- * @param serviceName      - The service name to check (e.g. 'discord', 'email')
- * @param reconnectionLoop - Optional reconnection loop to trigger if offline
- * @param handler          - The tool handler to wrap
- * @returns A new handler that performs the health check before calling the original
- */
-export function withHealthGuard<T>(
-    healthRegistry: ServiceHealthRegistry | undefined,
-    serviceName: ServiceName,
-    reconnectionLoop: ReconnectionLoop | undefined,
-    handler: (args: T) => Promise<CallToolResult>
-): (args: T) => Promise<CallToolResult> {
-    return async (args: T) => {
-        if(healthRegistry) {
-            const check = checkServiceHealth(healthRegistry, serviceName, reconnectionLoop);
-            if(check) {
-                return check;
-            }
-        }
-        return handler(args);
-    };
+/** The service that a tool needs: while it is down, the tool refuses and its handler does not run. */
+interface ToolNeeds {
+    service:           ServiceName
+    /** Where the health of the service is read. Undefined where nothing watches it, and then nothing is checked. */
+    healthRegistry:    ServiceHealthRegistry | undefined
+    /** Asked for an immediate attempt when the service is down. */
+    reconnectionLoop?: ReconnectionLoop
+    /** The service that shows the approval cards, for tools that can end in one. They refuse while it is down, too. */
+    approvalService?:  ServiceName
+}
+
+/** What the tools of a server have in common. */
+interface ToolMakerOptions {
+    /** Omit for tools that have to answer in an outage, or that need no watched service. */
+    needs?:     ToolNeeds
+    /** Answers a call whose handler failed. The default logs the failure and answers `Error: <message>`. */
+    onFailure?: (toolName: string, error: unknown) => CallToolResult
+}
+
+function checkNeeds({ service, healthRegistry, reconnectionLoop, approvalService }: ToolNeeds): CallToolResult | undefined {
+    if(healthRegistry === undefined) {
+        return undefined;
+    }
+    return approvalService === undefined
+        ? checkServiceHealth(healthRegistry, service, reconnectionLoop)
+        : checkWriteServiceHealth(healthRegistry, service, approvalService, reconnectionLoop);
+}
+
+function logFailure(toolName: string, error: unknown): CallToolResult {
+    logger.warn({ tool: toolName, error: messageOf(error) }, 'MCP tool error');
+    return mcpErrorResult(error);
 }
 
 /**
- * Wraps a tool handler with a write health check guard.
- * Returns early with a health error if the primary service or approval service is unhealthy.
- *
- * @param healthRegistry   - Optional service health registry; if undefined, guard is skipped
- * @param primaryService   - The service performing the write (e.g. 'bsky', 'email')
- * @param approvalService  - The service needed for admin approval (e.g. 'discord')
- * @param reconnectionLoop - Optional reconnection loop to trigger if primary is offline
- * @param handler          - The tool handler to wrap
- * @returns A new handler that performs the health check before calling the original
+ * Makes a replacement for the SDK's `tool()`, which takes the same arguments. Each tool that it
+ * declares checks the service it needs before its handler runs, and answers a failed handler.
  */
-export function withWriteHealthGuard<T>(
-    healthRegistry: ServiceHealthRegistry | undefined,
-    primaryService: ServiceName,
-    approvalService: ServiceName,
-    reconnectionLoop: ReconnectionLoop | undefined,
-    handler: (args: T) => Promise<CallToolResult>
-): (args: T) => Promise<CallToolResult> {
-    return async (args: T) => {
-        if(healthRegistry) {
-            const check = checkWriteServiceHealth(healthRegistry, primaryService, approvalService, reconnectionLoop);
-            if(check) {
-                return check;
-            }
+export function createToolMaker({ needs, onFailure = logFailure }: ToolMakerOptions = {}) {
+    return <Schema extends AnyZodRawShape>(
+        name: string,
+        description: string,
+        inputSchema: Schema,
+        handler: (args: InferShape<Schema>) => Promise<CallToolResult>,
+        extras?: Parameters<typeof tool>[4]
+    ): SdkMcpToolDefinition<Schema> => tool(name, description, inputSchema, async (args) => {
+        const refusal = needs && checkNeeds(needs);
+        if(refusal) {
+            return refusal;
         }
-        return handler(args);
-    };
-}
-
-/**
- * Wraps a tool handler with standard error handling: catches any thrown error,
- * logs it with the tool name, and returns an error result via mcpErrorResult.
- *
- * @param toolName - The MCP tool name, included in the log entry for triage
- * @param handler  - The tool handler to wrap
- * @returns A new handler that catches errors, logs them, and returns an error result
- */
-export function withToolErrorHandling<T>(
-    toolName: string,
-    handler: (args: T) => Promise<CallToolResult>
-): (args: T) => Promise<CallToolResult> {
-    return async (args: T) => {
         try {
             return await handler(args);
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            logger.warn({ tool: toolName, error: message }, 'MCP tool error');
-            // Stryker disable next-line LlmArgument: mcpErrorResult renders an Error as its message and anything else as String(value), so passing the already-derived `message` string yields the same "Error: <message>" text for every thrown value whose message or string form is stable across the two reads; only a thrown object whose toString (or an Error whose message getter) changes between calls tells them apart, and no producer in this codebase throws one.
-            return mcpErrorResult(error);
+            return onFailure(name, error);
         }
-    };
+    }, extras);
+}
+
+/** Declares tools that need no watched service and answer a failure with `<text>: <message>`, without a log line. */
+export function toolFailingWith(text: string) {
+    return createToolMaker({ onFailure: (_toolName, error) => mcpRefusal(`${text}: ${messageOf(error)}`) });
 }

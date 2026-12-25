@@ -2,13 +2,13 @@ import { describe, test, expect, beforeEach } from 'bun:test';
 import {
     EMAIL_ERROR_LOG_DETAIL_MAX_CHARS,
     EMAIL_TOOL_ERROR_SENTENCES,
+    answerEmailToolFailure,
     classifyEmailToolError,
     emailToolErrorText,
     failureDetail,
     isNotFound,
     newErrorReference,
     recordEmailToolFailure,
-    withEmailToolErrorHandling,
     type EmailToolErrorCode
 } from '../../../src/agent/email-tool-errors';
 import { BskyError, EmailProcessingError, WildDuckAuthError, WildDuckError } from '../../../src/errors';
@@ -194,40 +194,22 @@ describe('recordEmailToolFailure', () => {
     });
 });
 
-describe('withEmailToolErrorHandling', () => {
+describe('answerEmailToolFailure', () => {
     beforeEach(() => {
         mockLogger.warn.mockClear();
     });
 
-    test('passes a result through unchanged', async () => {
-        const result = { content: [{ type: 'text' as const, text: 'ok' }] };
-        expect(await withEmailToolErrorHandling('t', async () => result)({})).toBe(result);
-        expect(mockLogger.warn).not.toHaveBeenCalled();
-    });
-
-    test('turns a WildDuck failure into the classified tool text, never the upstream text', async () => {
-        const handler = withEmailToolErrorHandling('deleteDraft', async () => {
-            throw httpError(500);
-        }, () => '0badc0de');
-
-        expect(await handler({})).toEqual({
+    test('turns a WildDuck failure into the classified tool text, never the upstream text', () => {
+        expect(answerEmailToolFailure('deleteDraft', httpError(500), () => '0badc0de')).toEqual({
             content: [{ type: 'text', text: 'deleteDraft failed (unavailable): The mail service is unavailable or failed while handling this, so it is not known whether a change took effect. Check the current state before trying again later; if it keeps failing, tell the admin. Reference: 0badc0de.' }],
             isError: true,
         });
         expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'deleteDraft', reference: '0badc0de', detail: 'WildDuck API error: 500 Error: upstream body' }));
     });
 
-    test('shows an Isambard-authored EmailProcessingError as it is, logged by its message', async () => {
-        const handler = withEmailToolErrorHandling('sendEmail', async () => {
-            throw new EmailProcessingError('Attachment file not found: /tmp/missing.pdf');
-        });
-
-        expect(await handler({})).toEqual({ content: [{ type: 'text', text: 'Error: Attachment file not found: /tmp/missing.pdf' }], isError: true });
+    test('shows an Isambard-authored EmailProcessingError as it is, logged by its message', () => {
+        expect(answerEmailToolFailure('sendEmail', new EmailProcessingError('Attachment file not found: /tmp/missing.pdf')))
+            .toEqual({ content: [{ type: 'text', text: 'Error: Attachment file not found: /tmp/missing.pdf' }], isError: true });
         expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'sendEmail', error: 'Attachment file not found: /tmp/missing.pdf', msg: 'Email tool failed' });
-    });
-
-    test('passes the tool arguments to the handler', async () => {
-        const handler = withEmailToolErrorHandling('t', async (args: { n: number }) => ({ content: [{ type: 'text' as const, text: String(args.n) }] }));
-        expect(await handler({ n: 7 })).toEqual({ content: [{ type: 'text', text: '7' }] });
     });
 });

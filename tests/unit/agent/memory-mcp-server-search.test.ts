@@ -4,6 +4,7 @@ import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { MemoryPath, MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
+import { getToolHandler, registeredTools } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
 
 // Helper to create mock memory item data
@@ -32,16 +33,10 @@ describe('Memory MCP Server Search and List Tools', () => {
         } as unknown as MemoryToolBackend;
     });
 
-    // Helper function to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createMemoryMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        const instance = server.instance as unknown as { _registeredTools: Record<string, { handler: (...args: unknown[]) => Promise<CallToolResult> }> };
-        return instance._registeredTools[toolName].handler;
-    };
-
     describe('search tool', () => {
         test('accepts and forwards users layer filter while rejecting arbitrary namespaces', async () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const registered = (server.instance as unknown as { _registeredTools: Record<string, { inputSchema: { shape: { layer: { safeParse: (value: string) => { success: boolean } } } } }> })._registeredTools.search;
+            const registered = registeredTools(server).search;
             expect(registered.inputSchema.shape.layer.safeParse('users').success).toBe(true);
             expect(registered.inputSchema.shape.layer.safeParse('unknown').success).toBe(false);
             await getToolHandler(server, 'search')({ tags: ['person'], layer: 'users' });

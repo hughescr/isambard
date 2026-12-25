@@ -70,15 +70,6 @@ async function callJson(mcp: ZoteroMcp, name: string, args: Record<string, unkno
     return JSON.parse(await callText(mcp, name, args)) as Record<string, unknown>;
 }
 
-/** Dependency-wiring tests skip the MCP handshake; other cases cover SDK schema validation. */
-async function callHandlerJson(mcp: ZoteroMcp, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const instance = mcp.instance as unknown as { _registeredTools: Record<string, {
-        handler: (input: Record<string, unknown>) => Promise<{ content: { text: string }[] }>
-    }> };
-    const result = await instance._registeredTools[name].handler(args);
-    return JSON.parse(result.content[0].text) as Record<string, unknown>;
-}
-
 describe('createZoteroMCPServer', () => {
     test('registers exactly the eleven Zotero tools with their hints', async () => {
         const { mcp } = setup();
@@ -301,7 +292,7 @@ describe('createZoteroMCPServer', () => {
                 title: 'Scan', date: '1970', publisher: 'P', creators: [{ creatorType: 'author', name: 'Acme' }], tags: [{ tag: 'new' }], collections: ['CLLN2345'],
             });
 
-            const attached = await callHandlerJson(mcp, 'attachPdfs', { attachments: [{ parentKey: key, source: { url: 'https://papers.test/a.pdf' } }] });
+            const attached = await callJson(mcp, 'attachPdfs', { attachments: [{ parentKey: key, source: { url: 'https://papers.test/a.pdf' } }] });
             expect(attached.results).toEqual([{ parentKey: key, pdf: 'attached', attachmentKey: expect.any(String) }]);
         });
 
@@ -380,7 +371,7 @@ describe('createZoteroMCPServer', () => {
         test('fetches pages with the browser host policy and Zotero caps', async () => {
             const { mcp, deps, fetches } = setup();
 
-            await callHandlerJson(mcp, 'addPapers', { papers: [{ url: 'https://papers.test/x.pdf' }], attachPdf: false });
+            await callJson(mcp, 'addPapers', { papers: [{ url: 'https://papers.test/x.pdf' }], attachPdf: false });
 
             expect(ZOTERO_MAX_PAGE_BYTES).toBe(1_048_576);
             expect(fetches).toEqual([{ url: 'https://papers.test/x.pdf', options: { policy: { allowlist: ['papers.test'] }, accept: 'html-or-pdf', maxHtmlBytes: ZOTERO_MAX_PAGE_BYTES, maxPdfBytes: deps.maxStoredFileBytes } }]);
@@ -425,7 +416,7 @@ describe('createZoteroMCPServer', () => {
         test('attaches a PDF from a URL under maxStoredFileBytes', async () => {
             const { server, mcp, deps, fetches } = setup(s => s.addItem({ key: 'ITEM2345' }));
 
-            const body = await callHandlerJson(mcp, 'attachPdfs', { attachments: [{ parentKey: 'ITEM2345', source: { url: 'https://papers.test/a.pdf' } }] });
+            const body = await callJson(mcp, 'attachPdfs', { attachments: [{ parentKey: 'ITEM2345', source: { url: 'https://papers.test/a.pdf' } }] });
 
             expect(body.results).toEqual([{ parentKey: 'ITEM2345', pdf: 'attached', attachmentKey: expect.any(String) }]);
             expect(fetches[0].options).toEqual({ policy: { allowlist: ['papers.test'] }, accept: 'pdf', maxHtmlBytes: ZOTERO_MAX_PAGE_BYTES, maxPdfBytes: deps.maxStoredFileBytes });

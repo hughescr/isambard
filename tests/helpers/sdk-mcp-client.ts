@@ -1,20 +1,68 @@
 /**
- * Drive an in-process Claude Agent SDK MCP server (`createSdkMcpServer()`) through a real MCP
- * client, so tool arguments pass through the server's own `tools/call` request handler — the
- * handler the SDK forwards the CLI's `mcp_message` control requests into.
+ * Call the tools of an in-process Claude Agent SDK MCP server (`createSdkMcpServer()`) in tests.
  *
- * Calling a registered tool's `handler` directly bypasses validation and does not apply schema
- * defaults. Use this helper to exercise the installed SDK's Zod integration: `tools/call` parses
- * raw arguments (including applying `.default()`), and `tools/list` supplies the JSON schema the
- * model sees.
+ * {@link callTool} is the one for the tests of a tool: it checks the arguments as the server does and
+ * runs the handler. {@link callSdkTool} and {@link listSdkTools} go through a real MCP client and the
+ * server's own request handlers — the ones that the SDK forwards the CLI's `mcp_message` control
+ * requests into — for tests of the installed SDK itself.
  */
-import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance, McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 // eslint-disable-next-line import-x-js/no-extraneous-dependencies -- test-only helper; the MCP client is a devDependency by design
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 // eslint-disable-next-line import-x-js/no-extraneous-dependencies -- test-only helper; the MCP client is a devDependency by design
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 // eslint-disable-next-line import-x-js/no-extraneous-dependencies -- test-only helper; the MCP client is a devDependency by design
-import { CallToolResultSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema, type CallToolResult, type Tool, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { z } from 'zod';
+
+/** A tool as the SDK registered it. */
+export interface RegisteredTool {
+    description: string
+    annotations: ToolAnnotations
+    inputSchema: z.ZodObject<Record<string, z.ZodType>>
+    handler:     (args: Record<string, unknown>) => Promise<CallToolResult>
+    _meta?:      Record<string, unknown>
+}
+
+/**
+ * The registered tools of `server`, by name. Their handlers are called as the model would call them:
+ * the arguments are checked, and defaults filled in, by the tool's registered input schema. Arguments
+ * that the real server refuses make the call reject, so that no test passes with a call that cannot happen.
+ */
+export function registeredTools(server: McpServerConfig): Record<string, RegisteredTool> {
+    // Double cast: the SDK keeps the registry private, and types the instance of only one kind of server.
+    const { instance } = server as unknown as { instance: { _registeredTools: Record<string, RegisteredTool> } };
+    return Object.fromEntries(Object.entries(instance._registeredTools).map(([name, tool]) => [name, {
+        ...tool,
+        handler: async args => tool.handler(await tool.inputSchema.parseAsync(args)),
+    }]));
+}
+
+/** The version that `server` reports to a client. */
+export function serverVersion(server: McpSdkServerConfigWithInstance): string {
+    // Double cast: the SDK keeps the server's own description private.
+    return (server.instance as unknown as { server: { _serverInfo: { version: string } } }).server._serverInfo.version;
+}
+
+/** The tool `name` of `server`, from {@link registeredTools}. */
+export function getTool(server: McpServerConfig, name: string): RegisteredTool {
+    const tools: Partial<Record<string, RegisteredTool>> = registeredTools(server);
+    const tool = tools[name];
+    if(tool === undefined) {
+        throw new Error(`The server has no tool "${name}"`);
+    }
+    return tool;
+}
+
+/** Calls the tool `name` of `server` with arguments that the real server would accept. */
+export async function callTool(server: McpServerConfig, name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
+    return getTool(server, name).handler(args);
+}
+
+/** A function that calls the tool `name` of `server`, as {@link callTool} does. */
+export function getToolHandler(server: McpServerConfig, name: string): (args?: Record<string, unknown>) => Promise<CallToolResult> {
+    return async args => callTool(server, name, args);
+}
 
 async function withSdkMcpClient<T>(server: McpSdkServerConfigWithInstance, use: (client: Client) => Promise<T>): Promise<T> {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

@@ -15,20 +15,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import * as agent from '../../../src/agent';
-import { listSdkTools } from '../../helpers/sdk-mcp-client';
-
-type SafeParseResult = { success: true, data: Record<string, unknown> } | { success: false, error: { issues: { path: PropertyKey[] }[] } };
-
-/** The object schema the SDK's `tools/call` handler validates a tool's arguments against. */
-interface RegisteredToolInstance {
-    _registeredTools: Record<string, {
-        inputSchema: { safeParseAsync: (args: unknown) => Promise<SafeParseResult> }
-    }>
-}
-
-function registeredTools(server: McpSdkServerConfigWithInstance): RegisteredToolInstance['_registeredTools'] {
-    return (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-}
+import { listSdkTools, registeredTools } from '../../helpers/sdk-mcp-client';
 
 // Construction only registers tools, so empty stand-ins are enough for every dependency; no
 // handler runs in this file. The memory server gets no vector deps (its search_content tool is

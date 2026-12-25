@@ -4260,7 +4260,6 @@ describe('createDiscordBot', () => {
                 listener:         { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:    { handleButton: mock(async () => undefined) },
                 allowlistHandler: { handle: mock(async () => undefined) },
-                emailMcpServer:   {},
                 imap:             {},
                 counters:         {},
             } as unknown as EmailSetupResult;
@@ -4374,7 +4373,6 @@ describe('createDiscordBot', () => {
                 listener:         { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:    { handleButton: handleButtonMock },
                 allowlistHandler: { handle: mock(async () => undefined) },
-                emailMcpServer:   {},
                 imap:             {},
                 counters:         {},
             } as unknown as EmailSetupResult;
@@ -4443,7 +4441,6 @@ describe('createDiscordBot', () => {
                 listener:         { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:    { handleButton: handleButtonMock },
                 allowlistHandler: { handle: mock(async () => undefined) },
-                emailMcpServer:   {},
                 imap:             {},
                 counters:         {},
             } as unknown as EmailSetupResult;
@@ -4500,11 +4497,10 @@ describe('createDiscordBot', () => {
 
             const handleMock = mock(async () => undefined);
             const mockEmailSetup = {
-                listener:       { start: mock(async () => undefined), stop: mock(async () => undefined) },
-                reviewHandler:  { handleButton: mock(async () => undefined) },
-                emailMcpServer: {},
-                imap:           {},
-                counters:       {},
+                listener:      { start: mock(async () => undefined), stop: mock(async () => undefined) },
+                reviewHandler: { handleButton: mock(async () => undefined) },
+                imap:          {},
+                counters:      {},
             } as unknown as EmailSetupResult;
 
             createDiscordBot({
@@ -4563,7 +4559,6 @@ describe('createDiscordBot', () => {
                 listener:         { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:    { handleButton: handleButtonMock },
                 allowlistHandler: { handle: mock(async () => undefined) },
-                emailMcpServer:   {},
                 imap:             {},
                 counters:         {},
             } as unknown as EmailSetupResult;
@@ -4625,7 +4620,6 @@ describe('createDiscordBot', () => {
                 listener:                { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:           { handleButton: mock(async () => undefined) },
                 allowlistHandler:        { handle: mock(async () => undefined) },
-                emailMcpServer:          {},
                 imap:                    {},
                 counters:                {},
                 outboundApprovalHandler: { handleButton: handleButtonMockApproval, handleModalSubmit: mock(async () => undefined) },
@@ -4688,7 +4682,6 @@ describe('createDiscordBot', () => {
                 listener:                { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:           { handleButton: mock(async () => undefined) },
                 allowlistHandler:        { handle: mock(async () => undefined) },
-                emailMcpServer:          {},
                 imap:                    {},
                 counters:                {},
                 outboundApprovalHandler: { handleButton: mock(async () => undefined), handleModalSubmit: handleModalMock },
@@ -4923,7 +4916,6 @@ describe('createDiscordBot', () => {
                 listener:         { start: mock(async () => undefined), stop: mock(async () => undefined) },
                 reviewHandler:    { handleButton: mock(async () => undefined) },
                 allowlistHandler: { handle: mock(async () => undefined) },
-                emailMcpServer:   {},
                 imap:             {},
                 counters:         {},
             } as unknown as EmailSetupResult;

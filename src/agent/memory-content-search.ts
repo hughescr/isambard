@@ -1,8 +1,8 @@
-import { tool, type createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import type { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpTextResult } from './mcp-helpers';
+import { mcpRefusal, mcpTextResult, toolFailingWith } from './mcp-helpers';
 import {
     createSearchableNamespace, encodeOne, searchMemoryVectors, SEARCHABLE_NAMESPACE_VALUES,
     type EmbedderLike, type IndexLayer, type KeywordSearchOptions, type MemoryKeywordHit, type MemoryPath, type MemoryVectorHit, type VecDatabase
@@ -201,29 +201,24 @@ function mergeCandidates({ keywordHits, vectorHits }: CandidateLists): Map<Memor
  * Reciprocal-rank fusion picks the best `limit` of both lists.
  */
 async function searchContent(deps: ContentSearchDeps, args: ContentSearchArgs): Promise<CallToolResult> {
-    try {
-        const { limit, mode } = args;
-        const embedding = mode === 'keyword' ? undefined : await embedQuery(deps, args.query);
-        const vectorQuery = typeof embedding === 'object' ? embedding : undefined;
-        const unavailable = typeof embedding === 'string' ? embedding : undefined;
-        if(mode === 'semantic' && unavailable !== undefined) {
-            return { content: [{ type: 'text' as const, text: `Semantic search is unavailable: ${unavailable}` }], isError: true };
-        }
-
-        const lists = readCandidates(deps, args, mode, vectorQuery, Math.max(CANDIDATES_PER_RESULT * limit, MIN_CANDIDATES));
-        const fused = fuseByReciprocalRank([lists.keywordHits.map(hit => hit.path), lists.vectorHits.map(hit => hit.path)], limit);
-        recordStateAccess(deps.recordAccess, fused.map(({ path }) => path));
-
-        const byPath = mergeCandidates(lists);
-        const body = fused.length === 0
-            ? 'No matching memories found'
-            : fused.map(({ path }) => formatHit(path, byPath.get(path)!)).join('\n\n');
-        // Only a hybrid search can reach here with the meaning side unavailable: semantic mode returned above, keyword mode never asks for it.
-        return mcpTextResult(unavailable === undefined ? body : `${body}\n\n${SEMANTIC_RANKING_UNAVAILABLE_NOTICE}`);
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { content: [{ type: 'text' as const, text: `Error searching memory content: ${message}` }], isError: true };
+    const { limit, mode } = args;
+    const embedding = mode === 'keyword' ? undefined : await embedQuery(deps, args.query);
+    const vectorQuery = typeof embedding === 'object' ? embedding : undefined;
+    const unavailable = typeof embedding === 'string' ? embedding : undefined;
+    if(mode === 'semantic' && unavailable !== undefined) {
+        return mcpRefusal(`Semantic search is unavailable: ${unavailable}`);
     }
+
+    const lists = readCandidates(deps, args, mode, vectorQuery, Math.max(CANDIDATES_PER_RESULT * limit, MIN_CANDIDATES));
+    const fused = fuseByReciprocalRank([lists.keywordHits.map(hit => hit.path), lists.vectorHits.map(hit => hit.path)], limit);
+    recordStateAccess(deps.recordAccess, fused.map(({ path }) => path));
+
+    const byPath = mergeCandidates(lists);
+    const body = fused.length === 0
+        ? 'No matching memories found'
+        : fused.map(({ path }) => formatHit(path, byPath.get(path)!)).join('\n\n');
+    // Only a hybrid search can reach here with the meaning side unavailable: semantic mode returned above, keyword mode never asks for it.
+    return mcpTextResult(unavailable === undefined ? body : `${body}\n\n${SEMANTIC_RANKING_UNAVAILABLE_NOTICE}`);
 }
 
 /**
@@ -231,7 +226,7 @@ async function searchContent(deps: ContentSearchDeps, args: ContentSearchArgs): 
  * Vectors and embedder are optional; without them the meaning side is skipped.
  */
 export function createContentSearchTool(deps: ContentSearchDeps): McpToolDefinition {
-    return tool(
+    return toolFailingWith('Error searching memory content')(
         'search_content',
         DESCRIPTION,
         {

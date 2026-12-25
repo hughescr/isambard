@@ -16,7 +16,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import pLimit, { type LimitFunction } from 'p-limit';
 import * as zoteroAgentModule from '../../../src/agent/zotero';
 import { createZoteroMCPServer, type ZoteroMCPServerDeps } from '../../../src/agent/zotero-mcp-server';
-import { callSdkTool, listSdkTools } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, getToolHandler, listSdkTools } from '../../helpers/sdk-mcp-client';
 import { clientFor, FakeZoteroServer } from '../../helpers/zotero-fake';
 import { mockLogger } from '../../setup';
 import type { SearchItemsParams, ZoteroClient } from '@/integrations/zotero';
@@ -36,16 +36,6 @@ function baseDeps(overrides: Partial<ZoteroMCPServerDeps> = {}): { server: FakeZ
         ...overrides,
     };
     return { server, deps };
-}
-
-interface RegisteredServer {
-    instance: unknown
-}
-
-/** Calls a tool's own registered handler directly, bypassing MCP schema validation, so a real backend failure reaches `withToolErrorHandling`. */
-function rawHandler(mcp: RegisteredServer, name: string): (args: Record<string, unknown>) => Promise<{ isError?: boolean, content: { text: string }[] }> {
-    const instance = mcp.instance as { _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean, content: { text: string }[] }> }> };
-    return instance._registeredTools[name].handler;
 }
 
 describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
@@ -273,7 +263,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
             for(const [name, args] of cases) {
                 mockLogger.warn.mockClear();
                 // eslint-disable-next-line no-await-in-loop -- six sequential, independent diagnostic-identity checks; not a hot path
-                const result = await rawHandler(mcp, name)(args);
+                const result = await getToolHandler(mcp, name)(args);
                 expect(result.isError).toBe(true);
                 expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: 'backend failed' }, 'MCP tool error');
             }

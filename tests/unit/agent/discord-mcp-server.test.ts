@@ -8,21 +8,8 @@ import type { QuestionRegistry } from '../../../src/agent/question-registry';
 import type { SearchResponse, DiscordSearchResult } from '../../../src/integrations/discord/message-history/types';
 import type { ChannelId, GuildId } from '../../../src/integrations/discord/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '../../../src/utils/delivery-code';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockFsPromises, mockLogger, resetMockFsPrefix, textContent } from '../../setup';
-
-interface ZodShapeEntry {
-    description?: string
-    safeParse:    (v: unknown) => { success: boolean }
-    unwrap:       () => { safeParse: (v: unknown) => { success: boolean } }
-}
-interface RegisteredTool {
-    _meta?:      Record<string, unknown>
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, ZodShapeEntry> }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 interface MockChannelFetch {
     fetch: ReturnType<typeof mock>
@@ -215,11 +202,6 @@ describe('createDiscordMCPServer', () => {
         personAllowlist:  personAllowlist as unknown as Parameters<typeof createDiscordMCPServer>[0]['personAllowlist'],
     });
 
-    // Helper function to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createDiscordMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        return (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName].handler;
-    };
-
     test.each([
         ['searchMessages', { channelId: '123' }],
         ['getRecentMessages', { channelId: '123' }],
@@ -290,7 +272,7 @@ describe('createDiscordMCPServer', () => {
         test.each([
             ['name', (server: ReturnType<typeof createDiscordMCPServer>) => server.name, 'discord'],
             ['type', (server: ReturnType<typeof createDiscordMCPServer>) => server.type, 'sdk'],
-            ['version', (server: ReturnType<typeof createDiscordMCPServer>) => (server.instance as unknown as RegisteredToolInstance).server._serverInfo.version, '1.0.0'],
+            ['version', (server: ReturnType<typeof createDiscordMCPServer>) => serverVersion(server), '1.0.0'],
         ])('should create MCP server with correct %s', (_name, accessor, expected) => {
             const server = createServer();
             expect(accessor(server)).toEqual(expected);
@@ -318,7 +300,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['askUserQuestion', 'Ask a question and wait for the user to respond. Pauses processing until an answer is received or timeout. The returned state identifies whether the question was answered, timed out, or cancelled. Options are limited to 25 maximum (Discord limit). Accepts channel ID or #channel-name format. The channel and requesting user must always be given explicitly — there is no ambient conversation context. Questions are never queued: if Discord is unavailable this returns an error, so ask again later.'],
         ])('should have %s tool with description', (toolName, expectedDescription) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             expect(tool.description).toBe(expectedDescription);
         });
@@ -329,7 +311,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['getMessageById', ['channelId', 'messageId']],
         ])('should have %s tool with correct input schema fields', (toolName, expectedFields) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             for(const field of expectedFields) {
                 expect(tool.inputSchema.shape[field]).toBeDefined();
@@ -348,14 +330,14 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['listChannels',      { readOnlyHint: true,  destructiveHint: false, idempotentHint: true,  openWorldHint: true }],
         ])('should have %s tool with correct annotations', (toolName, expectedAnnotations) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const tool = registeredTools(server)[toolName];
 
             expect(tool.annotations).toEqual(expectedAnnotations);
         });
 
         test('publishes meaningful input guidance for every registered tool', () => {
             const server = createServer();
-            const registered = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+            const registered = registeredTools(server);
             for(const [name, entry] of Object.entries(registered)) {
                 expect(entry.description.length).toBeGreaterThan(15);
                 for(const [fieldName, schema] of Object.entries(entry.inputSchema.shape)) {
@@ -376,7 +358,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should mark every Discord tool as always loaded so tool search never defers it', () => {
             const server = createServer();
-            const registered = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+            const registered = registeredTools(server);
             const names = Object.keys(registered);
             expect(names.length).toBeGreaterThan(0);
             for(const name of names) {
@@ -965,7 +947,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should accept union schema for messageId (string or array)', () => {
             const server = createServer();
-            const byIdTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.getMessageById;
+            const byIdTool = registeredTools(server).getMessageById;
 
             const schema = byIdTool.inputSchema.shape.messageId;
 
@@ -990,8 +972,8 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['getRecentMessages', 101, false],
         ])('should validate %s limit schema for value %d (expect success: %s)', (toolName, value, expectedSuccess) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
-            const result = tool.inputSchema.shape.limit.unwrap().safeParse(value);
+            const tool = registeredTools(server)[toolName];
+            const result = tool.inputSchema.shape.limit.safeParse(value);
 
             expect(result.success).toBe(expectedSuccess);
         });
@@ -1004,7 +986,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should have sendDiscordMessage tool with correct description', () => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.sendDiscordMessage;
+            const tool = registeredTools(server).sendDiscordMessage;
 
             expect(tool.description).toBe(`Send a message to a Discord channel or DM to a user. Use this to communicate with users.
 
@@ -1024,7 +1006,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should have correct input schema fields', () => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.sendDiscordMessage;
+            const tool = registeredTools(server).sendDiscordMessage;
 
             const shape = tool.inputSchema.shape;
             expect(shape.channelId).toBeDefined();
@@ -1040,9 +1022,9 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['an array of file path strings', ['attachment1.png', 'attachment2.png']],
         ])('should accept %s for the files field', (_description, value) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.sendDiscordMessage;
+            const tool = registeredTools(server).sendDiscordMessage;
 
-            const result = tool.inputSchema.shape.files.unwrap().safeParse(value);
+            const result = tool.inputSchema.shape.files.safeParse(value);
 
             expect(result.success).toBe(true);
         });
@@ -2287,14 +2269,14 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
     describe('askUserQuestion tool', () => {
         test('should have askUserQuestion tool with correct description', () => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.askUserQuestion;
+            const tool = registeredTools(server).askUserQuestion;
 
             expect(tool.description).toBe('Ask a question and wait for the user to respond. Pauses processing until an answer is received or timeout. The returned state identifies whether the question was answered, timed out, or cancelled. Options are limited to 25 maximum (Discord limit). Accepts channel ID or #channel-name format. The channel and requesting user must always be given explicitly — there is no ambient conversation context. Questions are never queued: if Discord is unavailable this returns an error, so ask again later.');
         });
 
         test('should have correct input schema fields', () => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.askUserQuestion;
+            const tool = registeredTools(server).askUserQuestion;
 
             const shape = tool.inputSchema.shape;
             expect(shape.channelId).toBeDefined();
@@ -3906,7 +3888,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['an array of emoji strings', ['👍', '❤️']],
         ])('should accept %s for the emoji field', (_description, value) => {
             const server = createServer();
-            const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.addReaction;
+            const tool = registeredTools(server).addReaction;
 
             const result = tool.inputSchema.shape.emoji.safeParse(value);
 

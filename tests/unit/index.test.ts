@@ -169,12 +169,11 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     const emailSetupSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
         listener:                     { start: emailListenerStart, wake: emailListenerWake, stop: emailListenerStop },
         reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
-        emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
         outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
         wildDuckClient:               { init: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['wildDuckClient'],
         allowlist:                    {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['allowlist'],
         approvalCards:                {} as never,
-        createEmailMcpServerInstance: mock(() => ({} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'])),
+        createEmailMcpServerInstance: mock(() => ({}) as never),
     });
 
     const dmPollerStart = mock(() => undefined);
@@ -401,8 +400,8 @@ describe('createApp', () => {
         expect(staticAppModule).not.toHaveProperty('createContextLayer');
         const { calendarService: service } = contextBuilder.mock.calls[0][0];
         expect(service === undefined).toBe(key === undefined);
-        expect(mcpDeps.mock.calls[0][0].caldavClient).toBe(service?.client);
-        expect(mcpDeps.mock.calls[0][0].caldavRegistry).toBe(service?.registry);
+        expect(mcpDeps.mock.calls[0][0].calendar?.client).toBe(service?.client);
+        expect(mcpDeps.mock.calls[0][0].calendar?.registry).toBe(service?.registry);
     });
 
     test('takes the database encryption key out of the environment before anything can start a child process', async () => {
@@ -677,7 +676,7 @@ describe('createApp', () => {
             expect(createZoteroDepsSpy).toHaveBeenCalledTimes(1);
             expect(createZoteroDepsSpy).toHaveBeenCalledWith(ZOTERO_CONFIG);
             const zotero = createMcpSharedDepsSpy.mock.calls[0][0].zotero;
-            expect(zotero).toBe(createZoteroDepsSpy.mock.results[0].value as ZoteroDeps);
+            expect(zotero).toEqual({ ...createZoteroDepsSpy.mock.results[0].value as ZoteroDeps, hostPolicy: {} });
             expect(zotero?.client).toBeInstanceOf(staticZoteroModule.ZoteroClient);
             expect(zotero?.izzyUserId).toBe(21_862_647);
         });
@@ -1421,10 +1420,10 @@ describe('createApp', () => {
 
             expect(createMcpSharedDepsSpy).toHaveBeenCalledTimes(1);
             const mcpOptions = createMcpSharedDepsSpy.mock.calls[0][0];
-            expect(mcpOptions.bskyClient).toBeDefined();
-            expect(mcpOptions.discordCapability).toBeInstanceOf(DiscordCapabilityImpl);
+            expect(mcpOptions.bsky?.client).toBeDefined();
+            expect(mcpOptions.discord.capability).toBeInstanceOf(DiscordCapabilityImpl);
             expect(mcpOptions.contacts?.backend).toBeDefined();
-            expect(mcpOptions.contacts?.sendApprovalRequest).toEqual(expect.any(Function));
+            expect(mcpOptions.contacts?.sendContactApprovalRequest).toEqual(expect.any(Function));
 
             const botOptions = createBotSpy.mock.calls[0]?.[0] as { adminReviewChannelId?: unknown };
             expect(botOptions.adminReviewChannelId).toBe(ADMIN_REVIEW_CHANNEL_ID);
@@ -1441,7 +1440,7 @@ describe('createApp', () => {
             spies.push(createMcpSharedDepsSpy, createOutboxDrainerSpy);
             await staticIndexModule.createApp();
 
-            const capability = createMcpSharedDepsSpy.mock.calls[0]?.[0].discordCapability as unknown as { deps: { onQueued: () => void } };
+            const capability = createMcpSharedDepsSpy.mock.calls[0]?.[0].discord.capability as unknown as { deps: { onQueued: () => void } };
             capability.deps.onQueued();
             await Promise.resolve();
             await Promise.resolve();
@@ -1456,7 +1455,7 @@ describe('createApp', () => {
             const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
             spies.push(createMcpSharedDepsSpy);
             await staticIndexModule.createApp();
-            const recordAccess = createMcpSharedDepsSpy.mock.calls[0][0].recordAccess!;
+            const recordAccess = createMcpSharedDepsSpy.mock.calls[0][0].memory.recordAccess!;
             const path = createMemoryPath('/state/access.md');
             await recordAccess([path]);
             expect(recordMemoryAccess).toHaveBeenCalledTimes(1);
@@ -1476,7 +1475,7 @@ describe('createApp', () => {
             const { createApp } = staticIndexModule;
             await createApp();
 
-            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
+            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendContactApprovalRequest;
             await sendApprovalRequest({ action: 'create', displayName: 'Alice', addIdentifiers: [{ platform: 'email', value: 'alice@example.com' }] });
 
             expect(sendToChannelSpy).toHaveBeenCalledTimes(1);
@@ -1499,7 +1498,7 @@ describe('createApp', () => {
             const { createApp } = staticIndexModule;
             await createApp();
 
-            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
+            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendContactApprovalRequest;
             await expect(sendApprovalRequest({ action: 'create', displayName: 'Alice', addIdentifiers: [] })).rejects.toThrow(`Discord channel not accessible: ${ADMIN_REVIEW_CHANNEL_ID}`);
 
             expect(storeSpy).toHaveBeenCalledTimes(1);
@@ -1519,7 +1518,7 @@ describe('createApp', () => {
             const { createApp } = staticIndexModule;
             await createApp();
 
-            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
+            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendContactApprovalRequest;
             // Discord allows 1024 characters in an embed field; the card shortens the notes, the request does not.
             const details = { action: 'create' as const, displayName: 'Alice', addIdentifiers: [], notes: 'n'.repeat(1025) };
             await sendApprovalRequest(details);
@@ -1648,7 +1647,7 @@ describe('createApp', () => {
                 await options.producerDrain?.finish();
             });
             // A turn that shutdown still waits for can send directly until the producer join.
-            const { verifiedSender } = mcpSharedDeps.mock.calls[0][0];
+            const { verifiedSender } = mcpSharedDeps.mock.calls[0][0].discord;
             const sent = { id: 'sent' } as Message;
             const sendDirectly = async (): Promise<Message> => verifiedSender.sendMessage({} as TextChannel, 'iztoken', async () => sent);
             const stopHost = host.stop;

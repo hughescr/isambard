@@ -6,6 +6,7 @@
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn, jest } from 'bun:test';
 import type { ButtonInteraction } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { getToolHandler } from '../../../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
@@ -122,17 +123,6 @@ const MINIMAL_EMAIL_CONFIG = {
 /** The admin review channel — top-level config, handed to setupEmail as its own option (not via emailConfig). */
 const ADMIN_REVIEW_CHANNEL_ID = createChannelId('review-7');
 
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<{ content: unknown[], isError?: boolean }>
-    inputSchema: { parseAsync: (args: unknown) => Promise<unknown> }
-}
-
-function getToolHandler(result: Awaited<ReturnType<typeof setupEmail>>, toolName: string): (args: unknown) => Promise<{ content: unknown[], isError?: boolean }> {
-    const registered = (result.emailMcpServer as unknown as { instance: { _registeredTools: Record<string, RegisteredTool> } }).instance
-        ._registeredTools[toolName];
-    return async (args: unknown) => registered.handler(await registered.inputSchema.parseAsync(args));
-}
-
 describe('setupEmail', () => {
     let options: EmailSetupOptions;
 
@@ -236,7 +226,7 @@ describe('setupEmail', () => {
         const result = await setupEmail(options);
         const releaseDraft = inspectCardEditGate(approvalCardEditGate).hold('email-draft:8');
 
-        const deleting = getToolHandler(result, 'deleteDraft')({ message: 'Drafts:8' });
+        const deleting = getToolHandler(result.createEmailMcpServerInstance(), 'deleteDraft')({ message: 'Drafts:8' });
         await drainMicrotasks(50);
         expect(getMessage).not.toHaveBeenCalled();
 
@@ -286,7 +276,7 @@ describe('setupEmail', () => {
         options.discordCapability = { sendToChannel: mock(async () => ({ status: 'queued', outboxId: 'o' })) } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
-        const response = await getToolHandler(result, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
+        const response = await getToolHandler(result.createEmailMcpServerInstance(), 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
         expect(updateMessageMetadata).toHaveBeenCalledWith('Drafts', 42, { supersededBy: 55 });
         expect((response.content[0] as { text: string }).text).toBe('Message saved to Drafts, pending admin approval (draft UID: 55). Cc: 0 addresses (kept from the original draft). Attachments: 0 kept from the original draft, 0 removed, 0 added.');
@@ -509,13 +499,12 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         };
     });
 
-    it('returns a new McpServerConfig instance distinct from emailMcpServer on each call', async () => {
+    it('returns a new server at each call', async () => {
         const result = await setupEmail(options);
 
         const first = result.createEmailMcpServerInstance();
         const second = result.createEmailMcpServerInstance();
 
-        expect(first).not.toBe(result.emailMcpServer);
         expect(second).not.toBe(first);
     });
 
@@ -530,7 +519,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         options.personAllowlist = { ...options.personAllowlist, isAllowed: mock(() => true) } as unknown as PersonAllowlist;
         const result = await setupEmail(options);
 
-        const response = await getToolHandler(result, 'sendEmail')({
+        const response = await getToolHandler(result.createEmailMcpServerInstance(), 'sendEmail')({
             to: 'recipient@example.com', subject: 'Rate limit', body: 'body', senderProfile: 'formal',
         });
 
@@ -542,7 +531,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         options.discordCapability = { sendToChannel } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
-        const response = await getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:19' });
+        const response = await getToolHandler(result.createEmailMcpServerInstance(), 'getEmailContent')({ message: 'Quarantine:19' });
 
         expect(response.isError).toBe(true);
         expect(sendToChannel).toHaveBeenCalledTimes(1);
@@ -562,7 +551,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
 
-        await getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:20' });
+        await getToolHandler(result.createEmailMcpServerInstance(), 'getEmailContent')({ message: 'Quarantine:20' });
 
         expect(mockLogger.error).toHaveBeenCalledWith({
             error: 'outbox unavailable',
@@ -585,7 +574,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
             }),
         } as unknown as EmailSetupOptions['discordCapability'];
         const result = await setupEmail(options);
-        const operation = getToolHandler(result, 'getEmailContent')({ message: 'Quarantine:21' });
+        const operation = getToolHandler(result.createEmailMcpServerInstance(), 'getEmailContent')({ message: 'Quarantine:21' });
         void operation.then(() => {
             order.push('operation');
             return undefined;

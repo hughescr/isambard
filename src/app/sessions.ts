@@ -81,7 +81,6 @@ import {
     type SessionRole,
     type TimeHeaderProvider,
     type SessionJournal,
-    type SessionMcpServers,
     type SessionQueryFn,
     type StateTopSetSource,
     type TurnResult,
@@ -418,28 +417,13 @@ export async function createConversationConductor(params: CreateConversationCond
     taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'conversation';
-    const mcpInstances = createMcpServerInstances(mcpShared, {
+    const sessionMcpServers = createMcpServerInstances(mcpShared, {
         role,
         emailServerFactory,
         // Read at send time, after construction, from the conductor declared below. Discard
         // notices open their turns on this (the notification bridge's) conductor (#141).
         inNotificationTurn: () => getInnerConductor().status().turn?.kind === 'notification',
     });
-    const sessionMcpServers: SessionMcpServers = {
-        memory:         mcpInstances.memoryMcpServer,
-        discord:        mcpInstances.discordMcpServer,
-        inbox:          mcpInstances.inboxMcpServer,
-        bsky:           mcpInstances.bskyMcpServer,
-        caldav:         mcpInstances.caldavMcpServer,
-        wikipedia:      mcpInstances.wikipediaMcpServer,
-        contacts:       mcpInstances.contactsMcpServer,
-        'user-context': mcpInstances.personContextMcpServer,
-        media:          mcpInstances.mediaMcpServer,
-        browser:        mcpInstances.browserMcpServer,
-        email:          mcpInstances.emailMcpServer,
-        health:         mcpInstances.healthMcpServer,
-        zotero:         mcpInstances.zoteroMcpServer,
-    };
 
     // Rebuilt whenever the identity behind them changes (see scheduleIdentityRefresh below).
     // `buildOptions` reads these VARIABLES at every open and reopen rather than capturing their
@@ -841,22 +825,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
     taskLaunchRegistry.seed(bootTaskLaunches);
 
     const role: SessionRole = 'perch';
-    const mcpInstances = createMcpServerInstances(mcpShared, { role, emailServerFactory });
-    const sessionMcpServers: SessionMcpServers = {
-        memory:         mcpInstances.memoryMcpServer,
-        discord:        mcpInstances.discordMcpServer,
-        inbox:          mcpInstances.inboxMcpServer,
-        bsky:           mcpInstances.bskyMcpServer,
-        caldav:         mcpInstances.caldavMcpServer,
-        wikipedia:      mcpInstances.wikipediaMcpServer,
-        contacts:       mcpInstances.contactsMcpServer,
-        'user-context': mcpInstances.personContextMcpServer,
-        media:          mcpInstances.mediaMcpServer,
-        health:         mcpInstances.healthMcpServer,
-        email:          mcpInstances.emailMcpServer,
-        zotero:         mcpInstances.zoteroMcpServer,
-        // No browser (single Bun.WebView — conversation only).
-    };
+    const sessionMcpServers = createMcpServerInstances(mcpShared, { role, emailServerFactory });
 
     // See createConversationConductor's identical block: rebuilt on an identity change, read by
     // buildOptions at every open and reopen, with the pre-await revision closing the startup window.

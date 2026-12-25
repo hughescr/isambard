@@ -93,7 +93,6 @@ export interface EmailSetupOptions {
 export interface EmailSetupResult {
     listener:                     WildDuckListener
     reviewHandler:                EmailReviewHandler
-    emailMcpServer:               McpServerConfig
     outboundApprovalHandler:      EmailApprovalInteractionAdapter
     wildDuckClient:               WildDuckClient
     /** The person allowlist — exposed so the caller can wire it into AllowlistCommandHandler */
@@ -103,10 +102,8 @@ export interface EmailSetupResult {
     /**
      * Builds a fresh email MCP server instance, closing over this setup's shared
      * dependencies (wildDuckClient, rateLimiter, allowlist, approvalCards).
-     * Each call returns a brand-new `McpServerConfig` — an underlying SDK MCP server
-     * instance can only be connected to one session at a time, so a second session
-     * (e.g. the perch session) needing an email MCP server calls this again rather
-     * than reusing `emailMcpServer`, which is simply the result of the first call.
+     * Each session calls this for its own server, because an underlying SDK MCP server
+     * instance can only be connected to one session at a time.
      */
     createEmailMcpServerInstance: () => McpServerConfig
 }
@@ -385,9 +382,9 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     });
 
     // Create email MCP server for Claude agent. Wrapped in a factory (rather than a bare
-    // object literal) so a second session's server set can build its own fresh instance —
+    // object literal) so that each session's server set can build its own fresh instance —
     // see EmailSetupResult.createEmailMcpServerInstance — from the exact same closed-over
-    // dependencies; emailMcpServer below is simply the first invocation.
+    // dependencies.
     const createEmailMcpServerInstance = (): McpServerConfig => createEmailMCPServer({
         sendAdminNotification: async (reference) => {
             const { embed, actionRow } = buildRestrictedAccessEmbed(reference.folder, reference.uid, formatMailboxMessageRef(reference));
@@ -407,14 +404,11 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         reconnectionLoop: options.reconnectionLoop,
     });
 
-    const emailMcpServer = createEmailMcpServerInstance();
-
     logger.info({ msg: 'Email integration initialized' });
 
     return {
         listener,
         reviewHandler,
-        emailMcpServer,
         outboundApprovalHandler,
         wildDuckClient,
         allowlist,

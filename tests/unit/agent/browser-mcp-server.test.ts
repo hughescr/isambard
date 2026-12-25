@@ -1,21 +1,8 @@
 import { describe, expect, mock, test } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { z } from 'zod';
 import type { BrowserAdapter, BrowserHostPolicy } from '../../../src/agent/browser/types';
 import { createBrowserMCPServer, truncateToBytes } from '../../../src/agent/browser-mcp-server';
-import { callSdkTool } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, callTool, getTool, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, z.ZodType> }
-    annotations: Record<string, string | boolean>
-}
-interface RegisteredToolInstance {
-    _registeredTools: Record<string, RegisteredTool>
-    server:           { _serverInfo: { name: string, version: string } }
-}
 
 // ---------------------------------------------------------------------------
 // Fake BrowserAdapter
@@ -55,26 +42,13 @@ const policy2mb = { maxScreenshotBytes: 2_000_000, maxTextBytes: 100_000 };
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function callTool(
-    server: ReturnType<typeof createBrowserMCPServer>,
-    name: string,
-    args: Record<string, unknown> = {}
-) {
-    const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-    const tool = registeredTools[name];
-    if(tool === undefined) {
-        throw new Error(`Tool '${name}' not found`);
-    }
-    return tool.handler(args);
-}
-
 describe('browser MCP discovery contract', () => {
     test('publishes actionable descriptions and accurate operation hints for every tool', () => {
         const server = createBrowserMCPServer({ adapter: makeFakeAdapter(), policy: noPolicy, ...policy2mb });
-        const instance = server.instance as unknown as RegisteredToolInstance;
+
         expect(server.name).toBe('browser');
-        expect(instance.server._serverInfo).toMatchObject({ name: 'browser', version: '1.0.0' });
-        const registered = instance._registeredTools;
+        expect(serverVersion(server)).toBe('1.0.0');
+        const registered = registeredTools(server);
         const expectations: Record<string, [string, boolean, boolean]> = {
             navigate:        ['Navigate', false, false],
             reload:          ['Reload', false, false],
@@ -112,7 +86,7 @@ describe('browser MCP discovery contract', () => {
 
     test('exposes defaults, enums, and range limits that protect adapter calls', () => {
         const server = createBrowserMCPServer({ adapter: makeFakeAdapter(), policy: noPolicy, ...policy2mb });
-        const tools = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
+        const tools = registeredTools(server);
         expect(tools.getLinks.inputSchema.shape.containerSelector.parse(undefined)).toBe('body');
         expect(tools.click.inputSchema.shape.button.safeParse('back').success).toBe(false);
         for(const button of ['left', 'right', 'middle']) {
@@ -640,19 +614,19 @@ describe('browserMcpServer — evaluate tool description', () => {
     test('evaluate description contains IIFE warning', () => {
         const adapter = makeFakeAdapter();
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
-        const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-        const evaluateTool = registeredTools.evaluate;
-        expect(evaluateTool).toBeDefined();
-        expect(evaluateTool!.description).toContain('IIFE');
+
+        const evaluateTool = getTool(server, 'evaluate');
+
+        expect(evaluateTool.description).toContain('IIFE');
     });
 
     test('evaluate description contains "Prefer the structured tools" hint', () => {
         const adapter = makeFakeAdapter();
         const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
-        const registeredTools: Partial<Record<string, RegisteredTool>> = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-        const evaluateTool = registeredTools.evaluate;
-        expect(evaluateTool).toBeDefined();
-        expect(evaluateTool!.description).toContain('Prefer the structured tools');
+
+        const evaluateTool = getTool(server, 'evaluate');
+
+        expect(evaluateTool.description).toContain('Prefer the structured tools');
     });
 });
 

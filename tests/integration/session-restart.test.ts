@@ -48,7 +48,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         db = createTestDatabase();
         clock = new FakeClock(Date.parse('2026-12-01T12:00:00Z'));
         jest.spyOn(turnSynopsisModule, 'attachTurnSynopsis').mockReturnValue(() => undefined);
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue({} as ReturnType<typeof mcpServersModule.createMcpServerInstances>);
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue({});
     });
 
     afterEach(() => {

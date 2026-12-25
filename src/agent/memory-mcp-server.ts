@@ -1,8 +1,8 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpTextResult } from './mcp-helpers';
+import { mcpRefusal, mcpTextResult, toolFailingWith } from './mcp-helpers';
 import { createContentSearchTool, SEARCH_LAYER_FILTER_DESCRIPTION, type ContentSearchDeps } from './memory-content-search';
 import { createRevisionTools, type MemoryRevisionPorts } from './memory-revision-tools';
 import { type DirectoryListing, type MemoryToolBackend, type MemoryPath, type SubdirectorySummary, createMemoryPath, createContentType, createSearchableNamespace, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES } from '@/storage';
@@ -60,7 +60,7 @@ const LIST_DESCRIPTION = [
  * `2026-12-01T10:00:00.000Z` of the same instant. Digits below the millisecond are dropped.
  */
 function canonicalBound(bound: string | undefined): string | undefined {
-    // Stryker disable next-line LlmComparison: bound is z.string().optional() input, which rejects null before the handler runs, so `bound == null` selects the same branch as `bound === undefined` for every reachable value. The serialization proposals for this line (toUTCString, toJSON) and the empty-string one are pinned by the canonical-bound and unparseable-bound tests.
+    // Stryker disable next-line LlmComparison, LlmMethod: bound is z.iso.datetime().optional() input, which rejects null, '' and an unparseable date before the handler runs. So `bound == null` selects the same branch as `bound === undefined` for every reachable value, and toJSON() differs from toISOString() only for an unparseable date. The toUTCString proposal is pinned by the canonical-bound tests.
     return bound === undefined ? undefined : new Date(bound).toISOString();
 }
 
@@ -108,41 +108,30 @@ export function createMemoryMCPServer(
         // Memory tools are used on every turn: never defer them behind ToolSearch.
         alwaysLoad: true,
         tools:      [
-            tool(
+            toolFailingWith('Error viewing memory')(
                 'view',
                 'View memory by path',
                 {
                     path: z.string().describe('Memory path (e.g., /identity/core-values, /users/{userId}/name, /events/{type}/{timestamp})'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        const memoryPath = createMemoryPath(args.path);
-                        const result = await backend.get(memoryPath);
-                        if(!result) {
-                            return {
-                                content: [{ type: 'text' as const, text: 'Memory not found' }],
-                                isError: true,
-                            };
-                        }
-                        // Fire-and-forget: record access for state-layer memories (scoring)
-                        if(args.path.startsWith('/state/') && options.recordAccess) {
-                            options.recordAccess([memoryPath]).catch((error: unknown) => {
-                                logger.warn({ error, path: args.path, msg: 'Failed to record memory access' });
-                            });
-                        }
-                        return mcpTextResult(result.content);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error viewing memory: ${message}` }],
-                            isError: true,
-                        };
+                    const memoryPath = createMemoryPath(args.path);
+                    const result = await backend.get(memoryPath);
+                    if(!result) {
+                        return mcpRefusal('Memory not found');
                     }
+                    // Fire-and-forget: record access for state-layer memories (scoring)
+                    if(args.path.startsWith('/state/') && options.recordAccess) {
+                        options.recordAccess([memoryPath]).catch((error: unknown) => {
+                            logger.warn({ error, path: args.path, msg: 'Failed to record memory access' });
+                        });
+                    }
+                    return mcpTextResult(result.content);
                 },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error storing self memory')(
                 'storeSelf',
                 'Store self-knowledge in identity or state layer. Saving with the same name will replace existing content.',
                 {
@@ -152,22 +141,14 @@ export function createMemoryMCPServer(
                     tags:    z.array(z.string()).optional().describe('Optional tags for categorization'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        const path = createMemoryPath(`/${args.layer}/${args.name}`);
-                        await upsertMemory(backend, path, args.content, args.tags);
-                        return mcpTextResult(`Memory stored at ${path}`);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error storing self memory: ${message}` }],
-                            isError: true,
-                        };
-                    }
+                    const path = createMemoryPath(`/${args.layer}/${args.name}`);
+                    await upsertMemory(backend, path, args.content, args.tags);
+                    return mcpTextResult(`Memory stored at ${path}`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error storing user memory')(
                 'storeUserMemory',
                 'Store user-specific memory. Saving with the same userId and name will replace existing content.',
                 {
@@ -177,22 +158,14 @@ export function createMemoryMCPServer(
                     tags:    z.array(z.string()).optional().describe('Optional tags for categorization'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        const path = createMemoryPath(`/users/${args.userId}/${args.name}`);
-                        await upsertMemory(backend, path, args.content, args.tags);
-                        return mcpTextResult(`User memory stored at ${path}`);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error storing user memory: ${message}` }],
-                            isError: true,
-                        };
-                    }
+                    const path = createMemoryPath(`/users/${args.userId}/${args.name}`);
+                    await upsertMemory(backend, path, args.content, args.tags);
+                    return mcpTextResult(`User memory stored at ${path}`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error logging event')(
                 'logEvent',
                 'Log an event to the events layer',
                 {
@@ -202,32 +175,24 @@ export function createMemoryMCPServer(
                     tags:      z.array(z.string()).optional().describe('Optional tags for categorization'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        // Stryker disable next-line llm: adding the hyphen to the class only replaces each ISO-date hyphen with itself, so the timestamp is unchanged.
-                        const timestamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
-                        const path = createMemoryPath(`/events/${args.eventType}/${timestamp}`);
-                        const content = args.details
-                            ? `${args.summary}\n\n${args.details}`
-                            : args.summary;
-                        await backend.create({
-                            path,
-                            content,
-                            contentType: createContentType('text/plain'),
-                            tags:        args.tags ? new Set(args.tags) : undefined,
-                        });
-                        return mcpTextResult(`Event logged at ${path}`);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error logging event: ${message}` }],
-                            isError: true,
-                        };
-                    }
+                    // Stryker disable next-line llm: adding the hyphen to the class only replaces each ISO-date hyphen with itself, so the timestamp is unchanged.
+                    const timestamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
+                    const path = createMemoryPath(`/events/${args.eventType}/${timestamp}`);
+                    const content = args.details
+                        ? `${args.summary}\n\n${args.details}`
+                        : args.summary;
+                    await backend.create({
+                        path,
+                        content,
+                        contentType: createContentType('text/plain'),
+                        tags:        args.tags ? new Set(args.tags) : undefined,
+                    });
+                    return mcpTextResult(`Event logged at ${path}`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error searching memories')(
                 'search',
                 'Search memories by tag with optional filters',
                 {
@@ -239,42 +204,34 @@ export function createMemoryMCPServer(
                     endDate:   z.iso.datetime().optional().describe('Filter: items updated on or before this ISO8601 datetime'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        // Build queryOptions object only if filter params provided
-                        const startDate = canonicalBound(args.startDate);
-                        const endDate = canonicalBound(args.endDate);
-                        const queryOptions = (args.limit ?? args.cursor ?? startDate ?? endDate)
-                            ? { limit: args.limit, cursor: args.cursor, startDate, endDate }
-                            : undefined;
-                        const results = await backend.searchByTags(
-                            new Set(args.tags),
-                            args.layer ? createSearchableNamespace(args.layer) : undefined,
-                            queryOptions
-                        );
-                        // Stryker disable next-line llm: array length is always nonnegative, so === 0 and <= 0 are identical here.
-                        if(results.items.length === 0) {
-                            return mcpTextResult(appendCursorInfo('No memories found matching tags', results.nextCursor));
-                        }
-                        const formatted = results.items.map((r) => {
-                            const preview = r.contentPreview;
-                            // Stryker disable next-line llm: fixed nonnegative ordered bounds make slice(0, 200) and substring(0, 200) identical.
-                            return `${r.memoryPath}: ${preview.slice(0, 200)}${preview.length > 200 ? '...' : ''}`;
-                        }).join('\n\n');
-                        return mcpTextResult(appendCursorInfo(formatted, results.nextCursor));
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error searching memories: ${message}` }],
-                            isError: true,
-                        };
+                    // Build queryOptions object only if filter params provided
+                    const startDate = canonicalBound(args.startDate);
+                    const endDate = canonicalBound(args.endDate);
+                    const queryOptions = (args.limit ?? args.cursor ?? startDate ?? endDate)
+                        ? { limit: args.limit, cursor: args.cursor, startDate, endDate }
+                        : undefined;
+                    const results = await backend.searchByTags(
+                        new Set(args.tags),
+                        args.layer ? createSearchableNamespace(args.layer) : undefined,
+                        queryOptions
+                    );
+                    // Stryker disable next-line llm: array length is always nonnegative, so === 0 and <= 0 are identical here.
+                    if(results.items.length === 0) {
+                        return mcpTextResult(appendCursorInfo('No memories found matching tags', results.nextCursor));
                     }
+                    const formatted = results.items.map((r) => {
+                        const preview = r.contentPreview;
+                        // Stryker disable next-line llm: fixed nonnegative ordered bounds make slice(0, 200) and substring(0, 200) identical.
+                        return `${r.memoryPath}: ${preview.slice(0, 200)}${preview.length > 200 ? '...' : ''}`;
+                    }).join('\n\n');
+                    return mcpTextResult(appendCursorInfo(formatted, results.nextCursor));
                 },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
             createContentSearchTool(options),
 
-            tool(
+            toolFailingWith('Error listing directory')(
                 'list',
                 LIST_DESCRIPTION,
                 {
@@ -286,110 +243,80 @@ export function createMemoryMCPServer(
                     recursive: z.boolean().optional().describe('true: list every memory at any depth below path as one flat list, newest update first, with no subdirectory section. Default false: list the subdirectories and the memories directly in path'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        // An empty path is the root. Normalize: strip trailing slashes (except for root)
-                        // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty string must give the root too, which `??` would keep
-                        const given = args.path || '/';
-                        let dirPath = given;
-                        while(dirPath !== '/' && dirPath.endsWith('/')) {
-                            dirPath = dirPath.slice(0, -1);
-                        }
-                        if(!dirPath.startsWith('/') || dirPath.includes('//')) {
-                            return {
-                                content: [{ type: 'text' as const, text: `Invalid path "${given}": it must be an absolute path starting with / and containing no empty segments (//)` }],
-                                isError: true,
-                            };
-                        }
-                        const dates = { startDate: canonicalBound(args.startDate), endDate: canonicalBound(args.endDate) };
-                        const page = { limit: args.limit, cursor: args.cursor, ...dates, recursive: args.recursive };
+                    // An empty path is the root. Normalize: strip trailing slashes (except for root)
+                    // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty string must give the root too, which `??` would keep
+                    const given = args.path || '/';
+                    let dirPath = given;
+                    while(dirPath !== '/' && dirPath.endsWith('/')) {
+                        dirPath = dirPath.slice(0, -1);
+                    }
+                    if(!dirPath.startsWith('/') || dirPath.includes('//')) {
+                        return mcpRefusal(`Invalid path "${given}": it must be an absolute path starting with / and containing no empty segments (//)`);
+                    }
+                    const dates = { startDate: canonicalBound(args.startDate), endDate: canonicalBound(args.endDate) };
+                    const page = { limit: args.limit, cursor: args.cursor, ...dates, recursive: args.recursive };
 
-                        if(args.recursive) {
-                            const everything = await backend.listMemoriesIn(dirPath, page);
-                            if(everything.items.length === 0) {
-                                return emptyListing(args.cursor);
-                            }
-                            return mcpTextResult(appendCursorInfo(everything.items.map(item => item.path).join('\n'), everything.nextCursor));
-                        }
-
-                        // Subdirectories are one short unpaged list: shown with the first page only.
-                        const [subdirectories, memories] = await Promise.all([
-                            args.cursor === undefined ? backend.listSubdirectories(dirPath, dates) : [],
-                            backend.listMemoriesIn(dirPath, page),
-                        ]);
-                        const sections = [
-                            ...(subdirectories.length === 0 ? [] : [formatSubdirectories(dirPath, subdirectories)]),
-                            ...(memories.items.length === 0 ? [] : [formatDirectMemories(dirPath, memories)]),
-                        ];
-                        if(sections.length === 0) {
+                    if(args.recursive) {
+                        const everything = await backend.listMemoriesIn(dirPath, page);
+                        if(everything.items.length === 0) {
                             return emptyListing(args.cursor);
                         }
-                        return mcpTextResult(appendCursorInfo(sections.join('\n\n'), memories.nextCursor));
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error listing directory: ${message}` }],
-                            isError: true,
-                        };
+                        return mcpTextResult(appendCursorInfo(everything.items.map(item => item.path).join('\n'), everything.nextCursor));
                     }
+
+                    // Subdirectories are one short unpaged list: shown with the first page only.
+                    const [subdirectories, memories] = await Promise.all([
+                        args.cursor === undefined ? backend.listSubdirectories(dirPath, dates) : [],
+                        backend.listMemoriesIn(dirPath, page),
+                    ]);
+                    const sections = [
+                        ...(subdirectories.length === 0 ? [] : [formatSubdirectories(dirPath, subdirectories)]),
+                        ...(memories.items.length === 0 ? [] : [formatDirectMemories(dirPath, memories)]),
+                    ];
+                    if(sections.length === 0) {
+                        return emptyListing(args.cursor);
+                    }
+                    return mcpTextResult(appendCursorInfo(sections.join('\n\n'), memories.nextCursor));
                 },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error listing tags')(
                 'listTags',
                 'List tags with their usage counts. Counts cover permanent memories only: auto-expiring entries (such as auto-logged activity) are not counted, so a tag used only by expiring entries is not listed; `search` still finds those entries.',
                 {},
                 async (): Promise<CallToolResult> => {
-                    try {
-                        const tagCounts = await backend.listTagCounts();
-                        // Stryker disable next-line llm: tagCounts is a defined array, so === 0, !length, and optional-chained length === 0 are identical.
-                        if(tagCounts.length === 0) {
-                            return mcpTextResult('No tags found');
-                        }
-                        // Sort by count descending
-                        const sortedCounts = tagCounts.toSorted((a, b) => b.count - a.count);
-                        const formatted = sortedCounts.map(({ tag, count }) => `${tag}: ${count}`).join('\n');
-                        return mcpTextResult(formatted);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error listing tags: ${message}` }],
-                            isError: true,
-                        };
+                    const tagCounts = await backend.listTagCounts();
+                    // Stryker disable next-line llm: tagCounts is a defined array, so === 0, !length, and optional-chained length === 0 are identical.
+                    if(tagCounts.length === 0) {
+                        return mcpTextResult('No tags found');
                     }
+                    // Sort by count descending
+                    const sortedCounts = tagCounts.toSorted((a, b) => b.count - a.count);
+                    const formatted = sortedCounts.map(({ tag, count }) => `${tag}: ${count}`).join('\n');
+                    return mcpTextResult(formatted);
                 },
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
-            tool(
+            toolFailingWith('Error deleting memory')(
                 'deleteMemory',
                 'Delete a memory at the specified path. Returns the deleted content as confirmation. A deleted identity, state or user memory can be recovered later: listRevisions finds it and restoreRevision brings it back.',
                 {
                     path: z.string().describe('Memory path to delete (e.g., /identity/old-values, /state/outdated)'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        const result = await backend.delete(createMemoryPath(args.path));
-                        if(!result) {
-                            return {
-                                content: [{ type: 'text' as const, text: `Memory not found at path: ${args.path}` }],
-                                isError: true,
-                            };
-                        }
-                        // Stryker disable next-line llm: Set.size is always a nonnegative integer, so > 0 and >= 1 are identical here.
-                        const tags = result.tags && result.tags.size > 0 ? [...result.tags].join(', ') : 'none';
-                        return mcpTextResult(`Deleted memory at ${result.path}\nTags: ${tags}\nLast updated: ${result.updatedAt}\n\n${result.content}`);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error deleting memory: ${message}` }],
-                            isError: true,
-                        };
+                    const result = await backend.delete(createMemoryPath(args.path));
+                    if(!result) {
+                        return mcpRefusal(`Memory not found at path: ${args.path}`);
                     }
+                    // Stryker disable next-line llm: Set.size is always a nonnegative integer, so > 0 and >= 1 are identical here.
+                    const tags = result.tags && result.tags.size > 0 ? [...result.tags].join(', ') : 'none';
+                    return mcpTextResult(`Deleted memory at ${result.path}\nTags: ${tags}\nLast updated: ${result.updatedAt}\n\n${result.content}`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } }
             ),
-            tool(
+            toolFailingWith('Error updating tags')(
                 'updateTags',
                 'Add or remove tags on an existing memory without changing its content.',
                 {
@@ -398,37 +325,23 @@ export function createMemoryMCPServer(
                     removeTags: z.array(z.string()).optional().describe('Tags to remove from the memory'),
                 },
                 async (args): Promise<CallToolResult> => {
-                    try {
-                        const addTags = args.addTags ?? [];
-                        const removeTags = args.removeTags ?? [];
-                        if(addTags.length === 0 && removeTags.length === 0) {
-                            return {
-                                content: [{ type: 'text' as const, text: 'Must provide at least one of addTags or removeTags (non-empty)' }],
-                                isError: true,
-                            };
-                        }
-
-                        // One transaction reads the tags, applies the change (tags compare lower-cased) and writes them back.
-                        const changed = await backend.updateTags(createMemoryPath(args.path), { addTags, removeTags });
-                        if(!changed) {
-                            return {
-                                content: [{ type: 'text' as const, text: `Memory not found at path: ${args.path}` }],
-                                isError: true,
-                            };
-                        }
-
-                        const { before: beforeTags, after: newTags } = changed;
-                        // Stryker disable next-line llm: Set.size is a non-negative integer, so `> 0` and `!== 0` agree.
-                        const beforeStr = beforeTags.size > 0 ? [...beforeTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';
-                        const afterStr = newTags.size > 0 ? [...newTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';
-                        return mcpTextResult(`Updated tags on ${args.path}\nBefore: ${beforeStr}\nAfter: ${afterStr}`);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error updating tags: ${message}` }],
-                            isError: true,
-                        };
+                    const addTags = args.addTags ?? [];
+                    const removeTags = args.removeTags ?? [];
+                    if(addTags.length === 0 && removeTags.length === 0) {
+                        return mcpRefusal('Must provide at least one of addTags or removeTags (non-empty)');
                     }
+
+                    // One transaction reads the tags, applies the change (tags compare lower-cased) and writes them back.
+                    const changed = await backend.updateTags(createMemoryPath(args.path), { addTags, removeTags });
+                    if(!changed) {
+                        return mcpRefusal(`Memory not found at path: ${args.path}`);
+                    }
+
+                    const { before: beforeTags, after: newTags } = changed;
+                    // Stryker disable next-line llm: Set.size is a non-negative integer, so `> 0` and `!== 0` agree.
+                    const beforeStr = beforeTags.size > 0 ? [...beforeTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';
+                    const afterStr = newTags.size > 0 ? [...newTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';
+                    return mcpTextResult(`Updated tags on ${args.path}\nBefore: ${beforeStr}\nAfter: ${afterStr}`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),

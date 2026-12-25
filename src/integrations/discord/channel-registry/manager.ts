@@ -1,9 +1,9 @@
 import { logger } from '@hughescr/logger';
 import type { Client, Channel, DMChannel } from 'discord.js';
-import { DM_SCOPE, isDmScope, type ChannelId, type ChannelScope, type GuildId  } from '../types';
+import { createChannelId, DM_SCOPE, isDmScope, type ChannelId, type ChannelScope, type GuildId  } from '../types';
 import type { ChannelRegistryBackend } from './backend';
 import type { ChannelMetadata, WellKnownChannel, ChannelStorageRecord } from './types';
-import { InvariantViolationError } from '@/errors';
+import { ChannelNotFoundByNameError, InvariantViolationError } from '@/errors';
 import type { ReconnectionLoop } from '@/services';
 
 /** Type guard: check if a Channel has a 'recipient' property (DMChannel). */
@@ -421,6 +421,25 @@ export class ChannelRegistryManager {
      */
     getAllChannels(): ChannelMetadata[] {
         return [...this.channelCache.values()];
+    }
+
+    /**
+     * Turns what a tool was given for a channel into a channel ID: `#general` is looked up by name in
+     * the cache, and anything else is taken to be an ID already.
+     *
+     * @throws {ChannelNotFoundByNameError} If no channel has that name
+     */
+    resolveChannelId(nameOrId: string): ChannelId {
+        if(!nameOrId.startsWith('#')) {
+            return createChannelId(nameOrId);
+        }
+        const channelName = nameOrId.slice(1);
+        // Stryker disable next-line llm: filter(...)[0] and find(...) select the same first match (undefined when none) and the predicate is pure, so the two are indistinguishable.
+        const matchingChannel = this.getAllChannels().find(ch => ch.channelName === channelName);
+        if(!matchingChannel) {
+            throw new ChannelNotFoundByNameError(channelName);
+        }
+        return matchingChannel.channelId;
     }
 
     /**

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { createCaldavMCPServer } from '../../../src/agent/caldav-mcp-server';
 import { createContactsMCPServer } from '../../../src/agent/contacts-mcp-server';
 import { createDiscordInboxMCPServer } from '../../../src/agent/discord-inbox-mcp-server';
@@ -8,6 +9,7 @@ import { createPersonContextMCPServer } from '../../../src/agent/person-context-
 import { createWikipediaMCPServer } from '../../../src/agent/wikipedia-mcp-server';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { noRevisions } from '../../helpers/no-revisions';
+import { registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import expectedCatalog from './fixtures/mcp-repair-metadata.json';
 
 interface SchemaField {
@@ -16,17 +18,6 @@ interface SchemaField {
     unwrap?:      () => SchemaField
     element?:     SchemaField
     safeParse:    (value: unknown) => { success: boolean }
-}
-
-interface RegisteredTool {
-    description:  string
-    annotations?: Record<string, unknown>
-    inputSchema:  { shape: Record<string, SchemaField> }
-}
-
-interface ServerInstance {
-    _registeredTools: Record<string, RegisteredTool>
-    server:           { _serverInfo: { version: string } }
 }
 
 function fieldMetadata(field: SchemaField): Record<string, unknown> {
@@ -42,15 +33,15 @@ function schemaMetadata(shape: Record<string, SchemaField>): Record<string, unkn
     return Object.fromEntries(Object.entries(shape).map(([name, field]) => [name, fieldMetadata(field)]));
 }
 
-function serverMetadata(server: { name: string, instance: unknown }): unknown {
-    const instance = server.instance as ServerInstance;
+function serverMetadata(server: McpSdkServerConfigWithInstance): unknown {
     return {
         name:    server.name,
-        version: instance.server._serverInfo.version,
-        tools:   Object.fromEntries(Object.entries(instance._registeredTools).map(([name, registered]) => [name, {
-            description: registered.description,
-            ...(registered.annotations === undefined ? {} : { annotations: registered.annotations }),
-            input:       schemaMetadata(registered.inputSchema.shape),
+        version: serverVersion(server),
+        tools:   Object.fromEntries(Object.entries(registeredTools(server)).map(([name, { description, annotations, inputSchema }]) => [name, {
+            description,
+            annotations,
+            // Double cast: the walk reads the inside of optional and array fields, which their common type does not have.
+            input: schemaMetadata(inputSchema.shape as unknown as Record<string, SchemaField>),
         }])),
     };
 }
@@ -80,7 +71,7 @@ test('MCP tool catalog exposes stable descriptions, input help, and annotations'
 
 test('MCP input schemas enforce the documented nonempty and bounded inputs', () => {
     const unusedBackend = {} as Parameters<typeof createMemoryMCPServer>[0];
-    const tools = (server: { instance: unknown }) => (server.instance as ServerInstance)._registeredTools;
+    const tools = registeredTools;
     const caldav = tools(createCaldavMCPServer({
         client:      unusedBackend as unknown as Parameters<typeof createCaldavMCPServer>[0]['client'],
         registry:    unusedBackend as unknown as Parameters<typeof createCaldavMCPServer>[0]['registry'],

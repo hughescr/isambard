@@ -1,8 +1,8 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { KNOWN_HISTORY_PLATFORMS, type KnownPlatform, type PersonHistoryCoordinator } from './history-providers';
-import { mcpJsonResult, mcpTextResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpJsonResult, mcpTextResult } from './mcp-helpers';
 import type { ServiceErrorCategory, ServiceHealthRegistry } from '@/services';
 
 /**
@@ -47,6 +47,7 @@ function unavailableFromHealth(healthRegistry: Pick<ServiceHealthRegistry, 'getS
  */
 export function createPersonContextMCPServer(options: PersonContextMCPServerOptions) {
     const { coordinator, healthRegistry } = options;
+    const tool = createToolMaker();
 
     return createSdkMcpServer({
         // Wire name kept as user-context: it is the model-visible mcp__user-context__* segment and a
@@ -64,7 +65,7 @@ export function createPersonContextMCPServer(options: PersonContextMCPServerOpti
                         endTime:   z.string().optional().describe('ISO 8601 end (default: now)'),
                     }).optional(),
                 },
-                withToolErrorHandling('getPersonContext', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     // Default: 7 days = 7 * 24 * 60 minutes
                     const sevenDaysInMinutes = 7 * 24 * 60;
 
@@ -85,7 +86,7 @@ export function createPersonContextMCPServer(options: PersonContextMCPServerOpti
                     }
 
                     return mcpJsonResult({ person: result.person, history: result.history ?? null, coverage: result.coverage });
-                }),
+                },
                 { annotations: { title: 'Get Person Context', readOnlyHint: true, idempotentHint: true } }
             ),
         ],

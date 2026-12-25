@@ -1,15 +1,7 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createWikipediaMCPServer } from '../../../src/agent/wikipedia-mcp-server';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, unknown> }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 const mockPageSource = {
     id:            12_345,
@@ -50,14 +42,14 @@ describe('createWikipediaMCPServer', () => {
 
             expect(server.name).toBe('wikipedia');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+            expect(serverVersion(server)).toBe('1.0.0');
         });
     });
 
     describe('tool registration', () => {
         test('should register getRandomArticle tool with correct description', () => {
             const server = createWikipediaMCPServer();
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.getRandomArticle;
+            const registeredTool = registeredTools(server).getRandomArticle;
 
             expect(registeredTool).toBeDefined();
             expect(registeredTool.description).toBe('Fetch a random Wikipedia article summary. Returns structured JSON with title, extract, description, thumbnail URL, and full article URL.');
@@ -65,7 +57,7 @@ describe('createWikipediaMCPServer', () => {
 
         test('should have correct annotations on getRandomArticle', () => {
             const server = createWikipediaMCPServer();
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.getRandomArticle;
+            const registeredTool = registeredTools(server).getRandomArticle;
 
             expect(registeredTool.annotations).toBeDefined();
             expect(registeredTool.annotations.readOnlyHint).toBe(true);
@@ -74,7 +66,7 @@ describe('createWikipediaMCPServer', () => {
 
         test('should register getArticle tool with correct description', () => {
             const server = createWikipediaMCPServer();
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.getArticle;
+            const registeredTool = registeredTools(server).getArticle;
 
             expect(registeredTool).toBeDefined();
             expect(registeredTool.description).toBe('Fetch a Wikipedia article\'s full source content by title. Returns JSON with title, source (wikitext), and metadata.');
@@ -83,7 +75,7 @@ describe('createWikipediaMCPServer', () => {
 
         test('should have correct annotations on getArticle', () => {
             const server = createWikipediaMCPServer();
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.getArticle;
+            const registeredTool = registeredTools(server).getArticle;
 
             expect(registeredTool.annotations).toBeDefined();
             expect(registeredTool.annotations.readOnlyHint).toBe(true);
@@ -92,10 +84,7 @@ describe('createWikipediaMCPServer', () => {
     });
 
     describe('getRandomArticle tool', () => {
-        const getHandler = (): ((...args: unknown[]) => Promise<CallToolResult>) => {
-            const server = createWikipediaMCPServer();
-            return (server.instance as unknown as RegisteredToolInstance)._registeredTools.getRandomArticle.handler;
-        };
+        const getHandler = () => getToolHandler(createWikipediaMCPServer(), 'getRandomArticle');
 
         test('should return article data on successful fetch', async () => {
             mockFetch = mock(() => Response.json(mockArticle));
@@ -171,10 +160,7 @@ describe('createWikipediaMCPServer', () => {
     });
 
     describe('getArticle tool', () => {
-        const getHandler = (): ((...args: unknown[]) => Promise<CallToolResult>) => {
-            const server = createWikipediaMCPServer();
-            return (server.instance as unknown as RegisteredToolInstance)._registeredTools.getArticle.handler;
-        };
+        const getHandler = () => getToolHandler(createWikipediaMCPServer(), 'getArticle');
 
         test('should return article source data on successful fetch', async () => {
             mockFetch = mock(() => Response.json(mockPageSource));

@@ -1,17 +1,8 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { z } from 'zod';
 import { createContactsMCPServer } from '../../../src/agent/contacts-mcp-server';
 import type { Contact, ContactChangeRequest, ContactIdentifier, PersonId } from '../../../src/storage/contacts';
+import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
-
-interface RegisteredTool {
-    handler:     (...args: unknown[]) => Promise<CallToolResult>
-    description: string
-    inputSchema: { shape: Record<string, unknown> }
-    annotations: Record<string, boolean>
-}
-interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool>, server: { _serverInfo: { version: string } } }
 
 // Helper to build test contacts
 const makeContact = (overrides: Partial<Contact> = {}): Contact => ({
@@ -63,18 +54,13 @@ describe('createContactsMCPServer', () => {
         };
     });
 
-    // Helper to get tool handler
-    const getToolHandler = (server: ReturnType<typeof createContactsMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        return (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName].handler;
-    };
-
     describe('server creation', () => {
         test('should create MCP server with correct properties', () => {
             const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
 
             expect(server.name).toBe('contacts');
             expect(server.type).toBe('sdk');
-            expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
+            expect(serverVersion(server)).toBe('1.0.0');
         });
 
         test.each([
@@ -85,7 +71,7 @@ describe('createContactsMCPServer', () => {
             ['listContacts',          'List all known contacts in the address book.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             expect(registeredTool.description).toBe(expectedDescription);
         });
@@ -97,7 +83,7 @@ describe('createContactsMCPServer', () => {
             ['requestContactUpdate', ['personId', 'addIdentifiers', 'removeIdentifiers', 'notes']],
         ])('should have %s tool with correct input schema fields', (toolName, expectedFields) => {
             const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
-            const registeredTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
+            const registeredTool = registeredTools(server)[toolName];
 
             for(const field of expectedFields) {
                 expect(registeredTool.inputSchema.shape[field]).toBeDefined();
@@ -273,10 +259,10 @@ describe('createContactsMCPServer', () => {
             ['an empty name', '', false],
         ])('takes only a display name that the store accepts: %s', (_label, name, accepted) => {
             const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
-            const { displayName } = (server.instance as unknown as RegisteredToolInstance)._registeredTools.requestContactCreate.inputSchema.shape;
+            const { displayName } = registeredTools(server).requestContactCreate.inputSchema.shape;
 
-            expect((displayName as z.ZodType).safeParse(name).success).toBe(accepted);
-            expect((displayName as z.ZodType).description).toBe("The contact's display name (e.g., 'Alice Wonderland')");
+            expect(displayName.safeParse(name).success).toBe(accepted);
+            expect(displayName.description).toBe("The contact's display name (e.g., 'Alice Wonderland')");
         });
 
         test('should call approval callback and return success message', async () => {

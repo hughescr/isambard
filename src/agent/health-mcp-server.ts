@@ -1,6 +1,6 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { mcpJsonResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpJsonResult } from './mcp-helpers';
 import type { ServiceHealthRegistry } from '@/services';
 
 /**
@@ -17,12 +17,13 @@ interface HealthMCPServerOptions {
  * - getServiceHealth: returns every registered service's current health entry
  *   (state/epoch/lastError) plus a human-readable status summary when one is available.
  *
- * Deliberately NOT wrapped in `withHealthGuard`/`withWriteHealthGuard` — this tool's entire
+ * Deliberately made without a service that it `needs` — this tool's entire
  * purpose is to answer during an outage, so it must stay reachable no matter which (or how many)
  * services are `'offline'`/`'disabled'`.
  */
 export function createHealthMCPServer(options: HealthMCPServerOptions) {
     const { healthRegistry } = options;
+    const tool = createToolMaker();
 
     return createSdkMcpServer({
         name:    'health',
@@ -32,10 +33,10 @@ export function createHealthMCPServer(options: HealthMCPServerOptions) {
                 'getServiceHealth',
                 'Get the current health status of every integrated service (Discord, email, Bluesky, CalDAV, etc). Returns per-service state, epoch, and last error, plus a human-readable summary when there is anything to report. Answers even during an outage.',
                 {},
-                withToolErrorHandling('getServiceHealth', (): Promise<CallToolResult> => Promise.resolve(mcpJsonResult({
+                (): Promise<CallToolResult> => Promise.resolve(mcpJsonResult({
                     services: healthRegistry.getAll(),
                     summary:  healthRegistry.buildStatusSummary(),
-                }))),
+                })),
                 { annotations: { title: 'Get Service Health', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
         ],
