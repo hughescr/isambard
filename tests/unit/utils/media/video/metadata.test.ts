@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, jest } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, jest } from 'bun:test';
 import { mockLogger } from '../../../../setup';
 import { MediaProcessingError, readerText } from '@/errors';
 import { extractMetadata, parseFfprobeOutput } from '@/utils/media/video/metadata';
@@ -95,6 +95,11 @@ const WITH_SUBTITLES_OUTPUT = JSON.stringify({
     format: { duration: '300.0' },
 });
 describe('extractMetadata', () => {
+    beforeEach(() => {
+        // The logger is shared: other test files leave their calls in it.
+        mockLogger.warn.mockClear();
+    });
+
     afterEach(() => {
         jest.restoreAllMocks();
         mockLogger.warn.mockClear();
