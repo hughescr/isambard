@@ -59,7 +59,7 @@ EMAIL_PREVIEW_TTL_HOURS=168                     # link lifetime, default 168
 EMAIL_PREVIEW_PUBLIC_BASE_URL=https://…         # manual mode: you run tailscale serve, Izzy runs no Tailscale commands
 ```
 
-See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does with Tailscale, manual mode, when links stop working, and the security notes.
+See [docs/email-preview.md](docs/email-preview.md) for setup, settings, manual mode, when links stop working, and the security notes.
 
 ## Quick Start
 

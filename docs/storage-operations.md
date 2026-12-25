@@ -8,7 +8,7 @@ Everything that Izzy stores is in one SQLite file. This guide says what to do wi
 | Calendars are off | [The database encryption key](#the-database-encryption-key) |
 | You want to deploy a build with a newer schema (such as version 4, #308) | [Before you deploy a build with a newer schema](#before-you-deploy-a-build-with-a-newer-schema) |
 | You want the older build back | [Go back to an older build](#go-back-to-an-older-build) |
-| The file is damaged or gone | [Restore the whole file](#restore-the-whole-file) |
+| The file is damaged or gone, or you want an earlier one back | [Restore the whole file](#restore-the-whole-file) |
 | You want to undo a restore or a reset | [Going back from a reset](#going-back-from-a-reset) |
 | A memory is gone or has the wrong text | [Restore one memory](#restore-one-memory) |
 | You are not sure that the file is sound | [Checking a database](#checking-a-database) |
@@ -19,7 +19,7 @@ Everything that Izzy stores is in one SQLite file. This guide says what to do wi
 
 - **Do the steps in order, in one terminal.** Each step says what success looks like. If you see something else, stop and read it.
 - **Work in the checkout that Izzy starts from**, normally `running/`. Its tools fit the database. A tool that writes, taken from a newer checkout, upgrades the file, and then the deployed Izzy refuses it.
-- **Stop Izzy**: press Ctrl-C **once** in their terminal, and wait until the process has ended (up to 130 seconds). A second Ctrl-C can close a zellij pane whose command has ended.
+- **Read this guide in the repository root**: the copy in `running/` changes with the build.
 - **Start Izzy**: run `bun run start` in the same checkout. In a held zellij pane, press Space. Nothing else starts them again.
 
 ### Set the variables
@@ -37,6 +37,15 @@ Every procedure needs `DB` and `S`. Set them again in each new terminal.
 4. Check: `ls -la "$DB" "$S"`. It lists the database file and `sqlite3`. The log line `Memory system initialized with SQLite: <path>` of Izzy's last start must name exactly `$DB`.
 
 Keep `-readonly` in every command that has it. Without it, `sqlite3` creates an empty file when the path is wrong.
+
+### Stop Izzy
+
+Where a procedure says "stop Izzy", do all of this. While any program can still write, a count or a copy can be wrong.
+
+1. If Izzy still runs, press Ctrl-C **once** in their terminal, and wait until the process has ended (up to 130 seconds). A second Ctrl-C can close a zellij pane whose command has ended.
+2. Check: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`.
+3. Close every other program that uses the file: `sqlite3` shells, database browsers, tools. Keep them closed.
+4. Check: `lsof "$DB"*; echo "exit code: $?"`. Success: `exit code: 1` **and no other line**; no program has the file open. Otherwise close the programs that it lists, and repeat. `no matches found` means that there is no file at `$DB`.
 
 ## Where the database is
 
@@ -64,7 +73,7 @@ The log shows `Fatal: application failed to start`, and in it `Refusing to open 
 | `wal-unavailable` | Another program held the file for more than 5 seconds, or the disk is read-only or not local (`cause` in the log has SQLite's code). Close every other program that has the file open, and start again. Otherwise stop, and move the file **with its side files** to a local disk. |
 | `quick-check-failed` | `PRAGMA quick_check failed` means that the check could not run: close every other program that has the file open, and start again. `PRAGMA quick_check reported damage` means damage: see the report with `"$S" -readonly "$DB" "PRAGMA quick_check;"`, and follow [Restore the whole file](#restore-the-whole-file). |
 | `foreign-key-check-failed` | A row points at a row that does not exist. See the list with `"$S" -readonly "$DB" "PRAGMA foreign_key_check;"`, and follow [Restore the whole file](#restore-the-whole-file). |
-| `schema-too-new` | A newer build has upgraded the file, and this build is older. Start the newer build, or follow [Go back to an older build](#go-back-to-an-older-build). Never change `user_version` by hand. |
+| `schema-too-new` | A newer build has upgraded the file, and this build is older. Install the newer build again ([A file from a newer build](#a-file-from-a-newer-build)), or follow [Go back to an older build](#go-back-to-an-older-build). Never change `user_version` by hand. |
 
 - `TransactionRollbackFailedError` in the log: the connection is not safe any more. Restart Izzy, which runs the checks again.
 - These checks run only at a start. To look for damage while Izzy runs, use [Checking a database](#checking-a-database).
@@ -92,16 +101,15 @@ The log shows `Fatal: application failed to start`, and in it `Refusing to open 
 
 The reset, the way back from it and the restore use these steps. The files get the standard name `isambard.sqlite` in a private directory, whatever `$DB` is called.
 
-1. [Set the variables](#set-the-variables). Stop Izzy, and do not start them again until the procedure that sent you here says so.
-2. Check that Izzy has stopped: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`. Close every `sqlite3` shell and database browser too.
-3. List the files: `ls -la "$(dirname "$DB")"`. Note which of the main file, `-wal`, `-shm` and `-journal` exist, and their sizes. If the main file is not there, compare `$DB` with the path in Izzy's log before you go on.
-4. Make the directory: `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`. **Write the path down.** Your old data will be there.
-5. Move the main file: `mv "$DB" "$Q/isambard.sqlite"; echo "exit code: $?"`. Success: `exit code: 0`. Otherwise stop: nothing was moved. Go on only if step 3 showed that the file is really gone.
-6. Move the side files. Each command must print `exit code: 0`; stop at the first that does not.
+1. [Set the variables](#set-the-variables). [Stop Izzy](#stop-izzy), and do not start them again until the procedure that sent you here says so.
+2. List the files: `ls -la "$(dirname "$DB")"`. Note which of the main file, `-wal`, `-shm` and `-journal` exist, and their sizes. If the main file is not there, compare `$DB` with the path in Izzy's log before you go on.
+3. Make the directory: `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`. **Write the path down.** Your old data will be there.
+4. Move the main file: `mv "$DB" "$Q/isambard.sqlite"; echo "exit code: $?"`. Success: `exit code: 0`. Otherwise stop: nothing was moved. Go on only if step 2 showed that the file is really gone.
+5. Move the side files. Each command must print `exit code: 0`; stop at the first that does not.
    - `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/isambard.sqlite-wal"; echo "exit code: $?"`
    - `[ ! -e "$DB-shm" ] || mv "$DB-shm" "$Q/isambard.sqlite-shm"; echo "exit code: $?"`
    - `[ ! -e "$DB-journal" ] || mv "$DB-journal" "$Q/isambard.sqlite-journal"; echo "exit code: $?"`
-7. Check: `ls -la "$Q" "$(dirname "$DB")"`. Success: `$Q` holds every file of step 3 with the same size under its new name, and the database directory holds none of them.
+6. Check: `ls -la "$Q" "$(dirname "$DB")"`. Success: `$Q` holds every file of step 2 with the same size under its new name, and the database directory holds none of them.
 
 ### Reset to base state
 
@@ -124,7 +132,7 @@ These steps put the old file back as it is. **To undo a [restore](#restore-the-w
    - `[ ! -e "$OLD/isambard.sqlite-wal" ] || mv "$OLD/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
    - `[ ! -e "$OLD/isambard.sqlite-journal" ] || mv "$OLD/isambard.sqlite-journal" "$DB-journal"; echo "exit code: $?"`
 5. Check: `ls -la "$OLD" "$(dirname "$DB")"`. Success: `$OLD` is empty or holds only `isambard.sqlite-shm`. Every other file of step 1 is beside `$DB` and named after it.
-6. Check the content: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: the row counts that you expect, and at the end `CLEAN` and `exit code: 0`. `NOT CLEAN:` is acceptable only when its sole problem is an older `user_version`.
+6. Check the content: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: the row counts that you expect, and at the end `CLEAN` and `exit code: 0`. `NOT CLEAN:` is acceptable only when its sole problem is a **lower** `user_version`. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build).
 7. Start Izzy. The log line `Memory system initialized with SQLite: <path>` must name `$DB`.
 
 ## Checking a database
@@ -145,7 +153,7 @@ The check only reads, and is safe while Izzy runs. It needs free memory of up to
 |---|---|
 | `integrity_check: …` or `foreign_key_check: … references a missing … row` | Damage. Izzy may refuse the next start. Follow [Restore the whole file](#restore-the-whole-file). |
 | `user_version: N, but this code expects M`, N lower | The file is from an older build. If this is the only problem, the file is sound, and this build upgrades it when Izzy starts. |
-| `user_version: N, but this code expects M`, N higher | The file is from a newer build. Check it with the tools of that build. |
+| `user_version: N, but this code expects M`, N higher | See [A file from a newer build](#a-file-from-a-newer-build). |
 | `keyword index …` or `revision keyword index …` is incomplete | The next start rebuilds it. |
 | `keyword index integrity-check: …` or `revision keyword index integrity-check: …` | The index is wrong, the memories are not. [Rebuild it](#rebuild-the-index-by-hand). |
 | `revision history table memory_revisions is missing` | The earlier versions of memories are gone, and changes to memories fail. No start repairs that. Follow [Restore the whole file](#restore-the-whole-file). |
@@ -153,6 +161,15 @@ The check only reads, and is safe while Izzy runs. It needs free memory of up to
 | `not built yet (created at next start)`, `not applicable (schema version 1)`, `vector tables not created yet …`, `Pending embeddings …` | Information. Nothing to do. |
 
 To count the memories that wait for a vector of one model, add `--model` with the model name. See [Vectors](#vectors).
+
+### A file from a newer build
+
+If a higher `user_version` is the **only** problem, the file is sound. To stay with the older build, you need another copy, from before the upgrade. To use this file, install the build that wrote it:
+
+1. Keep the file where it is, and leave Izzy stopped.
+2. Set `TO` to the newer commit that you wrote down when you [went back](#go-back-to-an-older-build). If you do not have it, `git reflog` lists the commits that this checkout had. Do not use `develop`, which can be much newer.
+3. Do steps 1 to 4 of [Deploy a chosen commit](#deploy-a-chosen-commit). Do not start Izzy.
+4. Repeat the check that sent you here, and go on from there.
 
 ## Backup and restore (Time Machine only)
 
@@ -162,21 +179,24 @@ Time Machine is the only backup. Izzy makes no copy, not even before a schema up
 
 The upgrade happens at the first start of the new build and cannot be undone. An older build refuses the upgraded file. **Only a copy from before the upgrade lets you go back**, so make one yourself; the last Time Machine copy can be too old.
 
-1. [Set the variables](#set-the-variables), and name what you deploy: `TO=develop`. For the upgrade from version 3 to version 4, do [Version 4 is deployed alone](#version-4-is-deployed-alone) first; it sets another `TO`. Compare the versions. If they are equal, you need none of this: deploy as usual.
+1. [Set the variables](#set-the-variables), and name what you deploy.
+   - The upgrade from version 3 to version 4: do [Version 4 is deployed alone](#version-4-is-deployed-alone). It sets `TO`, and sends you to step 2.
+   - Anything else: `TO=develop`.
+2. Compare the versions. If they are equal, you need none of this: deploy as usual.
    - The file: `"$S" -readonly "$DB" "PRAGMA user_version;"`
    - The new build: `git show "${TO}:src/storage/sqlite/schema.ts" | grep 'SCHEMA_VERSION ='`
-2. Print the commit that is deployed now: `git rev-parse HEAD`. **Write it down.** You need it to go back.
-3. Only for a file at version 3 or older (the upgrade to version 4, #308): in the admin channel, approve or reject **every open Bluesky card**. The new build cannot decide them: their buttons will answer that the request is no longer open, and Izzy has to propose it again.
-4. Let the queue run empty: `"$S" -readonly "$DB" "SELECT count(*) FROM outbox;"`. Success: `0`. Otherwise wait and repeat; the queue moves only while Discord is connected. If a new Bluesky card appears, decide it too.
-5. Stop Izzy. Check: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`. **Now check both again**, because Izzy can still queue or post something while they stop: repeat the count of step 4, and for version 4 look in the admin channel for a Bluesky card that is not decided. If the count is not `0`, or there is such a card, start Izzy and go back to step 3. (While Izzy is stopped, the buttons do nothing.)
-6. Make a private directory: `B=$(mktemp -d "$HOME/isambard-before-upgrade.XXXXXX"); echo "$B"`. **Write the path down.**
-7. Copy the database: `"$S" -readonly "$DB" ".backup '$B/isambard.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. Otherwise stop, and do not deploy.
-8. Check the copy with the build that is deployed now: `bun --no-env-file tools/storage-check.ts "$B/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`. Otherwise stop, and do not deploy.
-9. Deploy.
-   - `TO=develop`: from the repository root, `(cd .. && bun run deploy:running)`. It accepts that Izzy has stopped already, installs the new build and starts them once. Success: the last line begins `deploy: Izzy is running`. If it says that they stay stopped, repair the cause and run it again.
-   - Any other `TO`, such as version 4: follow [Deploy a chosen commit](#deploy-a-chosen-commit). Do not use `deploy:running`; it always installs all of `develop`.
-10. Check the version: `"$S" -readonly "$DB" "PRAGMA user_version;"` prints the number of the new build from step 1.
-11. Check the database: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. It must say `CLEAN` with `exit code: 0`. If not, [go back to the older build](#go-back-to-an-older-build).
+3. Print the commit that is deployed now: `git rev-parse HEAD`. **Write it down.** You need it to go back.
+4. Only for a file at version 3 or older (the upgrade to version 4, #308): in the admin channel, approve or reject **every open Bluesky card**. The new build cannot decide them: their buttons will answer that the request is no longer open, and Izzy has to propose it again.
+5. Let the queue run empty: `"$S" -readonly "$DB" "SELECT count(*) FROM outbox;"`. Success: `0`. Otherwise wait and repeat; the queue moves only while Discord is connected. If a new Bluesky card appears, decide it too.
+6. [Stop Izzy](#stop-izzy). **Only then check both again**, because Izzy can still queue or post something while they stop: repeat the count of step 5, and for version 4 look in the admin channel for a Bluesky card that is not decided. If the count is not `0`, or there is such a card, start Izzy and go back to step 4. (While Izzy is stopped, the buttons do nothing.)
+7. Make a private directory: `B=$(mktemp -d "$HOME/isambard-before-upgrade.XXXXXX"); echo "$B"`. **Write the path down.**
+8. Copy the database: `"$S" -readonly "$DB" ".backup '$B/isambard.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. Otherwise stop, and do not deploy.
+9. Check the copy with the build that is deployed now: `bun --no-env-file tools/storage-check.ts "$B/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`. Otherwise stop, and do not deploy.
+10. Deploy.
+    - `TO=develop`: from the repository root, `(cd .. && bun run deploy:running)`. It accepts that Izzy has stopped already, installs the new build and starts them once. Success: the last line begins `deploy: Izzy is running`. If it says that they stay stopped, repair the cause and run it again.
+    - Any other `TO`, such as version 4: follow [Deploy a chosen commit](#deploy-a-chosen-commit). Do not use `deploy:running`; it always installs all of `develop`.
+11. Check the version: `"$S" -readonly "$DB" "PRAGMA user_version;"` prints the number of the new build from step 2.
+12. Check the database: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. It must say `CLEAN` with `exit code: 0`. If not, [go back to the older build](#go-back-to-an-older-build).
 
 After version 4, do the [observation](#observe-a-deployment) before you deploy anything else.
 
@@ -189,12 +209,11 @@ Deploy version 4 (#308) by itself, after everything that was merged before it. T
 1. In the checkout, find the merge: `V4=$(git log --merges --grep='work/308-bsky-requests' --format=%H develop); git log -1 --oneline "$V4"`. Success: one line, `Merge branch 'work/308-bsky-requests'`.
 2. Is everything before it deployed? `git merge-base --is-ancestor "$V4^1" HEAD; echo "exit code: $?"`
    - `exit code: 0`: go to step 3.
-   - `exit code: 1`: print the deployed commit with `git rev-parse HEAD`, and write it down. Set `TO="$V4^1"`, stop Izzy, and follow [Deploy a chosen commit](#deploy-a-chosen-commit). The version stays 3, so this needs no copy. Then do the [observation](#observe-a-deployment).
-3. Set `TO="$V4"`, and go on with step 1 of [the procedure](#before-you-deploy-a-build-with-a-newer-schema).
-
+   - `exit code: 1`: print the deployed commit with `git rev-parse HEAD`, and write it down. Set `TO="$V4^1"`, stop Izzy, and follow [Deploy a chosen commit](#deploy-a-chosen-commit). The version stays 3, so this needs no copy. Then do the [observation](#observe-a-deployment), and begin here again with step 1.
+3. Set `TO="$V4"`, and go on with step 2 of [the procedure](#before-you-deploy-a-build-with-a-newer-schema).
 #### Deploy a chosen commit
 
-1. Izzy has stopped: `pgrep -lf 'src/index.ts'; echo "exit code: $?"` shows no process and `exit code: 1`.
+1. [Stop Izzy](#stop-izzy). If they have stopped already, repeat its two checks.
 2. Check that the checkout has no local change: `git status --porcelain --untracked-files=no`. Success: it prints nothing.
 3. Install the commit: `git merge --ff-only "$TO"; echo "exit code: $?"`. Success: `exit code: 0`, and `git rev-parse HEAD "$TO^{commit}"` prints the same commit twice. Otherwise stop: nothing was changed.
 4. Install its packages: `bun install; echo "exit code: $?"`, then `bunx node-llama-cpp source clear; echo "exit code: $?"`. Success: `exit code: 0` twice. Otherwise repair the cause and repeat, before you start Izzy.
@@ -216,11 +235,11 @@ An older build opens only a schema version that it knows. If the versions differ
 
 If only one behaviour of the new build is unwanted, going forward is easier: revert that change on `develop`, but keep the newest step in `src/storage/sqlite/schema.ts`, and deploy. The file stays as it is. For the approval of Bluesky requests (#308), the reverted code must keep its old button names (`bsky-send-…`, `bsky-dm-…`), so that it ignores the cards of version 4. Do steps 2 and 3 before that deployment too.
 
-1. [Set the variables](#set-the-variables). Put the commit that you wrote down into `OLDBUILD`, for example `OLDBUILD=1983dd4a`. Compare the versions:
+1. [Set the variables](#set-the-variables). Print the newer commit: `git rev-parse HEAD`. **Write it down**: you need it if you want the newer file back. Then put the commit that you wrote down before the deployment into `OLDBUILD`, for example `OLDBUILD=1983dd4a`. Compare the versions:
    - The file: `"$S" -readonly "$DB" "PRAGMA user_version;"`
    - The older build: `git show "${OLDBUILD}:src/storage/sqlite/schema.ts" | grep 'SCHEMA_VERSION ='`
 2. While the newer build still runs, let the queue run empty: `"$S" -readonly "$DB" "SELECT count(*) FROM outbox;"`. Success: `0`. An older build deletes the queued email approval cards that it cannot read (#307), and a restore loses all queued messages. If the newer build cannot run, or Discord is down, go on without this.
-3. Stop Izzy. Check: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`. **Now repeat the count of step 2**, because Izzy can still queue a message or an approval card while they stop.
+3. [Stop Izzy](#stop-izzy). **Only then repeat the count of step 2**, because Izzy can still queue a message or an approval card while they stop.
    - `0`: go on.
    - Not `0`: start the newer build again, and go back to step 2. Only if it cannot run, or Discord is down: list what can be lost, tell Izzy about it afterwards, and go on: `"$S" -readonly "$DB" "SELECT json_extract(item, '$.type'), dedupe_key FROM outbox ORDER BY seq;"`.
 4. Check that the checkout has no local change: `git status --porcelain --untracked-files=no`. Success: it prints nothing.
@@ -240,37 +259,33 @@ The next `bun run deploy:running` installs the newer build again. Repair or reve
 [Restore the whole file](#restore-the-whole-file) and [Restore one memory](#restore-one-memory) use these steps. Set the variables first.
 
 1. Make a private directory: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`.
-2. In Time Machine, choose the backup, and select the database file under its real name (`basename "$DB"`, or its name at that time). **Look for a file of that name with `-wal` at the end, and select it too.** Both must come from the same backup. Without the `-wal` file the newest writes are missing, and no check reports that. Do not select `-shm`. If there is a `-journal` file, choose another backup. Then choose "Restore to…" and `$R`.
+2. Open the folder in Finder, which hides `~/Library`: `open "$(dirname "$DB")"`. In Time Machine, choose the backup, and select the database file under its real name (`basename "$DB"`, or its name at that time). **Look for a file of that name with `-wal` at the end, and select it too.** Both must come from the same backup. Without the `-wal` file the newest writes are missing, and no check reports that. Do not select `-shm`. If there is a `-journal` file, choose another backup. Then choose "Restore to…" and `$R`.
 3. Give both files the standard name. Each command must print `exit code: 0`.
    - `N=$(basename "$DB"); echo "$N"` (if the file had another name in the backup, set `N` to that name)
    - `[ "$N" = isambard.sqlite ] || mv "$R/$N" "$R/isambard.sqlite"; echo "exit code: $?"`
    - `[ "$N" = isambard.sqlite ] || [ ! -e "$R/$N-wal" ] || mv "$R/$N-wal" "$R/isambard.sqlite-wal"; echo "exit code: $?"`
 4. Check: `ls -la "$R"`. Success: `isambard.sqlite`, also `isambard.sqlite-wal` if the backup had one, and nothing else.
-5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`, or `NOT CLEAN:` when the **only** problem is a `user_version` lower than this build expects. For any other problem, start again with another backup and a new `$R`.
+5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`, or `NOT CLEAN:` when the **only** problem is a `user_version` lower than this build expects. For a **higher** one, see [A file from a newer build](#a-file-from-a-newer-build). For any other problem, start again with another backup and a new `$R`.
 
 ### Restore the whole file
 
-**What you lose:** everything that Izzy wrote after the backup. The current file is set aside, not deleted. Messages, emails and posts that went out after the backup stay out, but the restored file can still list them as unsent. Steps 4 to 6 prevent a second sending, so do not leave them out. Izzy can get a notice twice, or miss one.
+**What you lose:** everything that Izzy wrote after the backup. The current file is set aside, not deleted. Messages, emails and posts that went out after the backup stay out, but the restored file can still list them as unsent. Steps 4 to 7 prevent a second sending, so do not leave them out. Izzy can get a notice twice, or miss one.
 
 1. If the copy is a directory of files that you set aside earlier, name it first, for example `OLD="$HOME/isambard-set-aside.a1B2c3"`. Then follow [Set the current files aside](#set-the-current-files-aside).
 2. Get the copy.
    - From Time Machine: follow [Get a copy from Time Machine](#get-a-copy-from-time-machine).
    - From before an upgrade: set `B` to the directory that you wrote down. Then `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`, then `cp "$B/isambard.sqlite" "$R/isambard.sqlite"; echo "exit code: $?"` (success: `exit code: 0`), then step 5 of [Get a copy from Time Machine](#get-a-copy-from-time-machine).
-   - From files that you set aside (to undo a restore, for example): `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`, then `"$S" -readonly "$OLD/isambard.sqlite" ".backup '$R/isambard.sqlite'"; echo "exit code: $?"` (success: `exit code: 0`; it takes the side files into account), then step 5 of [Get a copy from Time Machine](#get-a-copy-from-time-machine). If the only problem there is a `user_version` **higher** than this build expects, a newer build wrote the file. Install that build with steps 1 to 4 of [Deploy a chosen commit](#deploy-a-chosen-commit), and repeat the check. Do not start Izzy yet.
+   - From files that you set aside (to undo a restore, for example): `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`, then `"$S" -readonly "$OLD/isambard.sqlite" ".backup '$R/isambard.sqlite'"; echo "exit code: $?"` (success: `exit code: 0`; it takes the side files into account), then step 5 of [Get a copy from Time Machine](#get-a-copy-from-time-machine).
 3. See whether this is the copy that you want: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. Note the output. If it is wrong, repeat step 2 with another backup.
-4. List what the copy would still send, and what the file that you set aside says about it:
+4. List what the copy would still send, and what the file that you set aside says about it. **Keep the output.**
 
    ```sh
-   "$S" -readonly "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; SELECT r.id, r.type, r.state AS restored, c.state AS current FROM approved_actions r LEFT JOIN cur.approved_actions c USING (id) WHERE r.state IN ('approved', 'sending', 'unverified') OR (r.state = 'failed' AND r.failure_kind = 'transient') ORDER BY r.id; SELECT r.seq, json_extract(r.item, '$.type') AS type, r.dedupe_key, c.seq IS NOT NULL AS still_queued_now, json_extract(r.item, '$.progress') = json_extract(c.item, '$.progress') AS same_progress FROM outbox r LEFT JOIN cur.outbox c ON json_extract(c.item, '$.id') = json_extract(r.item, '$.id') ORDER BY r.seq;"; echo "exit code: $?"
+   "$S" -readonly -header "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; SELECT r.id, r.type, r.state AS restored, c.state AS current FROM approved_actions r LEFT JOIN cur.approved_actions c USING (id) WHERE r.state IN ('approved', 'sending', 'unverified') OR (r.state = 'failed' AND r.failure_kind = 'transient') ORDER BY r.id; SELECT r.seq, json_extract(r.item, '$.type') AS type, r.dedupe_key, c.seq IS NOT NULL AS still_queued_now, json_extract(r.item, '$.progress') = json_extract(c.item, '$.progress') AS same_progress FROM outbox r LEFT JOIN cur.outbox c ON json_extract(c.item, '$.id') = json_extract(r.item, '$.id') ORDER BY r.seq;"; echo "exit code: $?"
    ```
 
-   - It lists nothing, and `exit code: 0`: go to step 6.
+   - It lists nothing, and `exit code: 0`: go to step 7.
    - It lists rows: check the file that you set aside, with the tools **of the build that wrote it**: `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"; echo "exit code: $?"`. When you go back to an older build, the newer one is in the repository root: use `../tools/storage-check.ts`. If it says `CLEAN`, or its only problem is a `user_version` lower than expected, go to step 5.
-   - The check says anything else, or the command fails, or `$Q` has no `isambard.sqlite`: list the rows with the next command, decide **each one** by hand as step 5 says, and then go to step 6. Never change `user_version` to make a check pass.
-
-   ```sh
-   "$S" -readonly "$R/isambard.sqlite" "SELECT id, type, state FROM approved_actions WHERE state IN ('approved', 'sending', 'unverified') OR (state = 'failed' AND failure_kind = 'transient') ORDER BY id; SELECT seq, json_extract(item, '$.type'), dedupe_key FROM outbox ORDER BY seq;"; echo "exit code: $?"
-   ```
+   - The check says anything else, or the command fails, or `$Q` has no `isambard.sqlite`: go to step 6, and decide **every** row that it lists. Never change `user_version` to make a check pass.
 5. Only if step 4 sent you here: take what the file that you set aside knows about these rows into the copy.
 
    First the newer state of the approved actions, and how far each queued message was delivered. Without that, Izzy would post the first parts of a long message again.
@@ -281,27 +296,45 @@ The next `bun run deploy:running` installs the newer build again. Repair or reve
 
    Success: `exit code: 0`. Otherwise stop: nothing was changed.
 
-   Then remove the messages that left the queue after the copy was made. **Leave this command out if there was a restore or a reset between the copy and now**, for example when you undo one. A message that is missing now was then perhaps never sent, and you decide it below.
+   Then remove the messages that left the queue after the copy was made. **Leave this command out if there was a restore or a reset between the copy and now**, for example when you undo one. A message that is missing now was then perhaps never sent, and you decide it in step 6.
 
    ```sh
    "$S" -cmd ".timeout 5000" "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; DELETE FROM outbox WHERE NOT EXISTS (SELECT 1 FROM cur.outbox c WHERE json_extract(c.item, '$.id') = json_extract(outbox.item, '$.id'));"; echo "exit code: $?"
    ```
 
-   Success: `exit code: 0`. Then run the first command of step 4 again. These rows may stay as they are: approved actions whose `current` equals `restored`, and queued rows with `still_queued_now` = 1 and `same_progress` = 1.
+   Success: `exit code: 0`.
 
-   Decide every other row, above all one whose `current` is empty. Look at its destination: the Sent folder, the Bluesky profile or conversation, the Discord channel. If it was sent already, also if only its first part was posted, or if it must not be sent, delete it from the copy, and tell Izzy later what was lost. Each command prints `1`:
+   In both cases, list the rows with the command of step 4 again. If you left the removal out, every `seq` of the first list must still be there. If one is missing, go back to step 2, and make a new `$R`.
+
+   These rows may stay as they are: approved actions whose `current` equals `restored`, and queued rows with `still_queued_now` = 1 and `same_progress` = 1. Decide every other row in step 6, above all one whose `current` is empty. If there is none, go to step 7.
+6. Decide the rows that step 4 or 5 sent here. This command only reads, and shows where each row goes and what it says (private text). It also lists the rows that may stay: leave those.
+
+   ```sh
+   "$S" -readonly -line "$R/isambard.sqlite" "SELECT id, type, created_at AS approved, 'https://discord.com/channels/' || coalesce((SELECT scope FROM discord_channels WHERE channel_id = approval_channel_id), '@me') || '/' || approval_channel_id || '/' || approval_message_id AS card, params FROM approved_actions WHERE state IN ('approved', 'sending', 'unverified') OR (state = 'failed' AND failure_kind = 'transient') ORDER BY id; SELECT seq, item ->> '$.createdAt' AS queued, 'https://discord.com/channels/' || coalesce((SELECT nullif(scope, 'DM') FROM discord_channels WHERE channel_id = item ->> '$.destination'), '@me') || '/' || (item ->> '$.destination') AS channel, item ->> '$.progress.deliveredParts' AS parts_sent, item -> '$.payload' AS message FROM outbox ORDER BY seq;"; echo "exit code: $?"
+   ```
+
+   Was it sent? Look at the destination, from the time `approved` or `queued` on:
+   - An approved action: open `card`. The title `Sent ✓`, `Posted ✓` or `DM sent ✓` means yes. Any other title proves nothing: look for the `text` of `params` in the replies of the Bluesky profile (`bsky_reply`) or in the conversation (`bsky_dm`), or in the Sent folder for the email with the Message-ID `messageId` (`email_send`).
+   - A queued message: open `channel`, and look for `message`. A long text is posted in parts. `parts_sent` counts only the confirmed ones.
+
+   Keep a row only if you saw that nothing of it was sent, and you still want it sent. **Otherwise, also if you cannot tell, delete it from the copy**: a lost message can be sent again, but a second one cannot be taken back. Note what you delete, and tell Izzy after the start. Each command prints `1`:
    - an approved action: `"$S" "$R/isambard.sqlite" "DELETE FROM approved_actions WHERE id = 'ID'; SELECT changes();"`
    - a queued message: `"$S" "$R/isambard.sqlite" "DELETE FROM outbox WHERE seq = SEQ; SELECT changes();"`
-6. Close the open Bluesky requests of the copy, so that nobody can approve one again that you decided after the backup. First `"$S" -readonly "$R/isambard.sqlite" "PRAGMA user_version;"`. Below `4` there are none: go on, but read the end of [Go back to an older build](#go-back-to-an-older-build). Otherwise: `"$S" "$R/isambard.sqlite" "DELETE FROM bsky_approval_requests;"; echo "exit code: $?"`. Success: `exit code: 0`. Izzy has to propose them again.
-7. Install the copy. A `-wal` file that is in `$R` **now** goes with it, even if the backup had none. Never install `-shm`. Each command must print `exit code: 0`.
+
+   Then list the rows again. Success: only what Izzy may still send is left.
+7. Close the open Bluesky requests of the copy, so that nobody can approve one again that you decided after the backup. First `"$S" -readonly "$R/isambard.sqlite" "PRAGMA user_version;"`. Below `4` there are none: go on, but read the end of [Go back to an older build](#go-back-to-an-older-build). Otherwise: `"$S" "$R/isambard.sqlite" "DELETE FROM bsky_approval_requests;"; echo "exit code: $?"`. Success: `exit code: 0`. Izzy has to propose them again.
+8. Install the copy. A `-wal` file that is in `$R` **now** goes with it, even if the backup had none. Never install `-shm`. Each command must print `exit code: 0`.
    - `mv "$R/isambard.sqlite" "$DB"; echo "exit code: $?"`
    - `[ ! -e "$R/isambard.sqlite-wal" ] || mv "$R/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
    - `chmod 700 "$(dirname "$DB")"; echo "exit code: $?"`
    - `chmod 600 "$DB"; echo "exit code: $?"`
    - `[ ! -e "$DB-wal" ] || chmod 600 "$DB-wal"; echo "exit code: $?"`
-8. Check the files: `ls -la "$R" "$(dirname "$DB")"`. Success: `$R` is empty or holds only `isambard.sqlite-shm`. In the database directory, `.` is `drwx------`, and the main file and its `-wal` are `-rw-------`.
-9. Check the content: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` gives the same verdict as in step 2, and `"$S" -readonly "$DB" "SELECT count(*), max(updated_at) FROM memories;"` prints the same as in step 3.
-10. Start Izzy. The log line `Memory system initialized with SQLite: <path>` must name `$DB`. An older file is upgraded now. Izzy reads some messages again and can answer one a second time.
+9. Check the files: `ls -la "$R" "$(dirname "$DB")"`. Success: `$R` is empty or holds only `isambard.sqlite-shm`. In the database directory, `.` is `drwx------`, and the main file and its `-wal` are `-rw-------`.
+10. Check the content. Go on only when all three are right.
+    - `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` gives the same verdict as in step 2.
+    - `"$S" -readonly "$DB" "SELECT count(*), max(updated_at) FROM memories;"` prints the same as in step 3.
+    - `"$S" -readonly "$DB" "SELECT count(*) FROM bsky_approval_requests;"` prints `0`, or `no such table` if the version is below 4. Any other number: do the `DELETE` of step 7 on `"$DB"`, and check again.
+11. Start Izzy. The log line `Memory system initialized with SQLite: <path>` must name `$DB`. An older file is upgraded now. Izzy reads some messages again and can answer one a second time.
 
 Calendars need the encryption key of the time of the backup: see [The database encryption key](#the-database-encryption-key).
 
@@ -362,12 +395,14 @@ When the key cannot be used, everything but calendars works. The log says `Calen
 
 The passwords cannot be recovered. You enter them again; everything else is safe.
 
-1. [Set the variables](#set-the-variables). Stop Izzy, and check: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`. Do not start them before step 7.
+1. [Set the variables](#set-the-variables). [Stop Izzy](#stop-izzy), and do not start them before step 7.
 2. Save a copy, in case the key is found: `C=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$C"`, then `"$S" -readonly "$DB" ".backup '$C/isambard.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`.
 3. List what you must enter again, one line for each server: `"$S" -readonly "$DB" "SELECT s.scope, s.description, s.server_url, s.username, group_concat(e.label || ' = ' || e.calendar_path, '; ') FROM calendar_servers s LEFT JOIN calendar_entries e ON e.scope = s.scope AND e.server_position = s.position GROUP BY s.scope, s.position;"`. The first value is a Discord user ID, or `SHARED`. **Keep the output**, and check that no server is missing.
 4. Put a new key into the field: steps 1 to 3 of [Create the key](#create-the-key).
 5. Delete the servers: `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE; DELETE FROM operational_state WHERE owner = 'caldav' AND name = 'password-encryption'; DELETE FROM calendar_servers; SELECT changes(); COMMIT;"`. Success: it prints the number of lines of step 3. Always run the whole command. If the `operational_state` row goes while servers remain, their passwords are encrypted twice.
-6. Check: `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`.
+6. Check both. Start Izzy only when both are right.
+   - `"$S" -readonly "$DB" "SELECT (SELECT count(*) FROM calendar_servers), (SELECT count(*) FROM operational_state WHERE owner = 'caldav' AND name = 'password-encryption');"`. Success: `0|0`. Otherwise do step 5 again.
+   - `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: `CLEAN` and `exit code: 0`.
 7. Start Izzy. Success: `Database file rewritten: no plain-text calendar password remains in it`, and no `Calendars are off`.
 8. Add each server again: `/calendar add-server` (as admin, name the `user` for another person), or `/calendar shared add-server` for `SHARED`.
 9. When all calendars work, delete the copy: `rm -r "$C"`. If you find the old key before that, you can go back, but you lose everything that Izzy wrote since step 2: put the key back into the field, and follow [Restore the whole file](#restore-the-whole-file) with the path of `$C` as `OLD`. Do not only swap the files, or Izzy can send messages and approved posts a second time.
@@ -384,7 +419,7 @@ Such a build knows at most schema version 3, so you need [Restore the whole file
 
 When a build with encryption runs again with the same key, it encrypts them. Two limits:
 
-- A server that you added and removed again meanwhile leaves its password in the file. Stop Izzy, and run `"$S" "$DB" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"`. Success: `0|0|0`.
+- A server that you added and removed again meanwhile leaves its password in the file. [Stop Izzy](#stop-izzy), and run `"$S" "$DB" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"`. Success: `0|0|0`.
 - A password that begins with `enc:v` and a number is taken for an encrypted one, and calendars are off. Remove that server with the build that added it.
 
 ## Keyword index
@@ -395,7 +430,7 @@ Search by words uses one index over the memories and one over their earlier vers
 
 Do this when a check reports `integrity-check FAILED`, or when you do not trust the index. The memories are not touched.
 
-1. [Set the variables](#set-the-variables). Stop Izzy.
+1. [Set the variables](#set-the-variables). [Stop Izzy](#stop-izzy).
 2. Drop the bad index. Success: it prints only `exit code: 0`. Otherwise nothing was dropped.
    - `Keyword index`: `"$S" -cmd ".timeout 5000" "$DB" "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS memory_fts_ai; DROP TRIGGER IF EXISTS memory_fts_ad; DROP TRIGGER IF EXISTS memory_fts_au; DROP TABLE IF EXISTS memory_fts; COMMIT;"; echo "exit code: $?"`
    - `Revision keyword index`: `"$S" -cmd ".timeout 5000" "$DB" "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS memory_revisions_fts_ai; DROP TABLE IF EXISTS memory_revisions_fts; COMMIT;"; echo "exit code: $?"`
@@ -437,7 +472,7 @@ You seldom need this. The worker repairs ordinary gaps, also after a restore. Un
 
 **Rebuild the tables**, when the tables themselves are damaged. The memories are not touched.
 
-1. [Set the variables](#set-the-variables) and `MODEL`. Stop Izzy, and check: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process and `exit code: 1`. The script cannot check this.
+1. [Set the variables](#set-the-variables) and `MODEL`. [Stop Izzy](#stop-izzy). The script cannot check this.
 2. `bun --no-env-file scripts/rebuild-vectors.ts "$DB"; echo "exit code: $?"`. Success: `Created memory_vec and memory_embeddings, both empty.` and `exit code: 0`.
    - `Cannot load the sqlite-vec extension …`: nothing was changed. Run `brew install sqlite`, and try again.
    - `Refusing to open the database …`: see [When Izzy refuses to start](#when-izzy-refuses-to-start).
