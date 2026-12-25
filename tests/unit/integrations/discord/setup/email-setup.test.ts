@@ -908,6 +908,26 @@ describe('buildEmailProcessorCallbacks', () => {
         );
     });
 
+    it('onAuthFailed posts one card for each reference, again only while the card was not delivered', async () => {
+        const send = mock(async (_channelId: string, _content: unknown): Promise<{ status: 'sent' | 'unavailable' }> => ({ status: 'sent' }));
+        send.mockResolvedValueOnce({ status: 'unavailable' });
+        const deps = { ...cardDeps(), adminDiscordChannelId, discordCapability: { sendToChannel: send } as unknown as typeof discordCapability, notify };
+        const callbacks = buildEmailProcessorCallbacks(deps);
+        const cardsAfter = async (from: typeof callbacks, uid: number, folder: EmailFolder): Promise<number> => {
+            await from.onAuthFailed?.(makeEmail({ uid }), folder);
+            return send.mock.calls.length;
+        };
+
+        expect(await cardsAfter(callbacks, 9, EmailFolder.Inbox)).toBe(1);
+        expect(await cardsAfter(callbacks, 9, EmailFolder.Inbox)).toBe(2);
+        expect(await cardsAfter(callbacks, 9, EmailFolder.Inbox)).toBe(2);
+        expect(await cardsAfter(callbacks, 10, EmailFolder.Inbox)).toBe(3);
+        expect(await cardsAfter(callbacks, 9, EmailFolder.Junk)).toBe(4);
+        // The next start does not know of the card.
+        expect(await cardsAfter(buildEmailProcessorCallbacks(deps), 9, EmailFolder.Inbox)).toBe(5);
+        expect(notify).toHaveBeenCalledTimes(6);
+    });
+
     it('onUnsafe notifies with wake:true and a uid-keyed notify key, and posts the unchanged unsafe alert embed', async () => {
         const callbacks = buildEmailProcessorCallbacks({ ...cardDeps(), adminDiscordChannelId, discordCapability, notify });
         const email = makeEmail({ uid: 10 });

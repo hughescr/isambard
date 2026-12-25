@@ -205,6 +205,8 @@ export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: E
  */
 export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksDeps): ProcessEmailCallbacks {
     const { adminDiscordChannelId, discordCapability, notify } = deps;
+    /** The mails whose auth failure card was sent: mail that cannot leave the Inbox fails the check at every attempt. */
+    const authFailureCards = new Set<string>();
 
     return {
         onSafe: async (email, _verdict) => {
@@ -260,19 +262,22 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             });
         },
         onAuthFailed: async (email, folder) => {
-            await sendToAdminChannel(
+            const reference = `${folder}:${email.uid}`;
+            if(!authFailureCards.has(reference) && await sendToAdminChannel(
                 discordCapability,
                 adminDiscordChannelId,
                 { content: `Allowlisted sender **${email.from.address}** failed SPF/DKIM auth check.\nSubject: ${email.subject}\nEmail was sent to classifier instead of auto-approved.` },
                 'Failed to send auth-failure notification to admin channel'
-            );
+            )) {
+                authFailureCards.add(reference);
+            }
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
             // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
-                key:    `auth-failed:${folder}:${email.uid}`,
-                text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${folder}:${email.uid}.`,
+                key:    `auth-failed:${reference}`,
+                text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${reference}.`,
             });
         },
     };
