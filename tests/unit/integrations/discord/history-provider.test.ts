@@ -44,8 +44,7 @@ const DM_CHANNEL_ID = createChannelId('2001');
 type RegisteredChannel = Awaited<ReturnType<ChannelRegistryManager['getUnmutedChannels']>>[number];
 
 function channel(channelId: ChannelId, channelName: string, guildId: ChannelScope = createGuildId('3001')): RegisteredChannel {
-    const at = '2026-01-01T00:00:00.000Z';
-    return { channelId, channelName, guildId, isMuted: false, discoveredAt: at, lastSeenAt: at, updatedAt: at };
+    return { channelId, channelName, guildId, isMuted: false };
 }
 
 const UNMUTED_CHANNELS: RegisteredChannel[] = [

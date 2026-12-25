@@ -318,7 +318,7 @@ export class InboxManager {
      * that arrived while the bot was offline, and after a new connection to Discord.
      *
      * Algorithm:
-     * 1. Get unmuted channels from ChannelRegistryManager
+     * 1. Get the unmuted channels from ChannelRegistryManager, also those whose name is not known yet
      * 2. Load or initialize checkpoint for each channel (sets lastSeenAt to now if missing, or to
      *    the time since when messages can be missing)
      * 3. Search in the unread stretches of the checkpoint, and from the last-seen message on
@@ -337,8 +337,7 @@ export class InboxManager {
      * ```
      */
     async loadUnread(): Promise<number> {
-        // Get unmuted channels from registry instead of static list
-        const channels = await this.channelRegistry.getUnmutedChannels();
+        const channels = this.channelRegistry.getChannelsToSearch();
         const startMs = Date.now();
 
         logger.info({

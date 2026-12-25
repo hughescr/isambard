@@ -151,7 +151,7 @@ describe('messages found again after a restart', () => {
             }),
             config:          { maxCatchUpMessages },
             channelRegistry: {
-                getUnmutedChannels:        async () => registered.map(channelId => ({ channelId, channelName: `#${channelId}`, guildId, isMuted: false })),
+                getChannelsToSearch:       () => registered.map(channelId => ({ channelId, channelName: `#${channelId}`, guildId, isMuted: false })),
                 processesOrdinaryMessages: async (channelId: ChannelId, isDM: boolean) => isDM || !muted.has(channelId),
             } as unknown as ChannelRegistryManager,
         });

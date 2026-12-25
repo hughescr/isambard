@@ -351,8 +351,8 @@ export interface ConversationConductorResult {
      * (`runBootRecovery`) journals a `task_lost` entry for each of these same tasks via a
      * fire-and-forget `journal.append` (write-through, not awaited — see `journal.ts`'s module
      * doc). A read of the journal AFTER `open()` has run — as `runConductorInboxInit` used to do,
-     * recomputing recovery on its own — races that write; in production, with the channel
-     * registry hydration and other boot work that runs between `open()` and
+     * recomputing recovery on its own — races that write; in production, with the boot work that
+     * runs between `open()` and
      * `runConductorInboxInit` (reached through the session supervisor's boot recovery), that
      * write reliably lands first, and
      * `computeRecovery` treats a task with its own `task_lost` entry as already resolved — so the

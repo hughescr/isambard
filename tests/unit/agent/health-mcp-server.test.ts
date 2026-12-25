@@ -94,11 +94,10 @@ describe('createHealthMCPServer', () => {
         test('is reachable and answers normally when every registered service is offline or disabled', async () => {
             const registry = makeHealthRegistry({
                 entries: {
-                    discord:                    makeHealthEntry({ state: 'offline' }),
-                    'discord-channel-registry': makeHealthEntry({ state: 'disabled' }),
-                    email:                      makeHealthEntry({ state: 'offline' }),
-                    bsky:                       makeHealthEntry({ state: 'disabled' }),
-                    caldav:                     makeHealthEntry({ state: 'offline' }),
+                    discord: makeHealthEntry({ state: 'offline' }),
+                    email:   makeHealthEntry({ state: 'offline' }),
+                    bsky:    makeHealthEntry({ state: 'disabled' }),
+                    caldav:  makeHealthEntry({ state: 'offline' }),
                 },
             });
             const server = createHealthMCPServer({ healthRegistry: registry });
@@ -110,7 +109,7 @@ describe('createHealthMCPServer', () => {
             const parsed = JSON.parse(textContent(result.content[0])) as { services: Record<string, { state: string }> };
             expect(parsed.services.discord.state).toBe('offline');
             expect(parsed.services.bsky.state).toBe('disabled');
-            expect(Object.keys(parsed.services)).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
+            expect(Object.keys(parsed.services)).toEqual(['discord', 'email', 'bsky', 'caldav']);
             expect(parsed.services).not.toHaveProperty('dynamodb');
         });
 
@@ -121,7 +120,7 @@ describe('createHealthMCPServer', () => {
             const result = await tool.handler({});
 
             const parsed = JSON.parse(textContent(result.content[0])) as { services: Record<string, { state: string }> };
-            expect(Object.keys(parsed.services)).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
+            expect(Object.keys(parsed.services)).toEqual(['discord', 'email', 'bsky', 'caldav']);
         });
 
         test('has readOnlyHint true and destructiveHint false, with no health guard blocking it', () => {

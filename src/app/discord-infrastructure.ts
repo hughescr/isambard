@@ -66,7 +66,7 @@ interface DiscordInfrastructure {
  *
  * This factory wires together:
  * 1. Discord client (for Discord API access)
- * 2. Channel registry (backend + manager with caching)
+ * 2. Channel registry (backend + manager)
  * 3. Message history chain (fetcher → summarizer → search service)
  * 4. Inbox system (checkpoint manager + inbox manager)
  *

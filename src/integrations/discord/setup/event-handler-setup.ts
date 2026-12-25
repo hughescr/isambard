@@ -1,12 +1,10 @@
 import { logger } from '@hughescr/logger';
-import type { Client, Message, TextChannel } from 'discord.js';
-import { chain } from 'lodash-es';
+import type { Client, Message } from 'discord.js';
 import {
     type ChannelRegistryManager,
     discoverAllChannels,
     setupChannelEventHandlers,
-    type DMTracker,
-    type ResponseRouter
+    type DMTracker
 } from '../channel-registry';
 import { createMessageHandler, type PerchRoutingDeps } from '../handlers';
 import type { InboxManager } from '../inbox';
@@ -14,143 +12,17 @@ import type { IngressGate } from '../ingress-gate';
 import type { MessageCoordinator } from '../message-coordinator';
 import { createUserId, createChannelId, createGuildId, type ExchangeSpeaker } from '../types';
 import { type AnswerClassifier, type QuestionRegistry } from '@/agent';
-import { readerText } from '@/errors';
-import { createReconnectionLoop, type ServiceHealthRegistry } from '@/services';
 import { safeAsyncHandler } from '@/utils';
 
-// Operator notifications for registry errors have no associated origin channel.
-// We call responseRouter.routeToFallback() directly so the notification is
-// delivered to the configured fallback channel without needing a real ChannelId.
-
-// ---------------------------------------------------------------------------
-// No-op health registry stub (used when no registry is provided)
-// ---------------------------------------------------------------------------
-
-const NOOP_RECONNECTION_REGISTRY: Pick<ServiceHealthRegistry, 'sendEvent'> = {
-    sendEvent: () => undefined,
-};
-
 /**
- * Sends an urgent error notification to the owner via the fallback channel. It goes straight to
- * Discord: the channel table that failed to load is in the same database as the outbox.
+ * Lets the channel registry follow the channels that exist: stores the new ones, now and later, and
+ * looks up the direct messages that have no name yet. Nothing waits for that lookup; each part logs
+ * its own failures. Call it once, when the client is ready.
  */
-async function sendRegistryErrorNotification(
-    client: Client,
-    responseRouter: ResponseRouter,
-    errorMsg: string
-): Promise<void> {
-    try {
-        // Notification content must include the error message so the operator can diagnose the failure.
-        const notificationContent = `⚠️ **Channel Registry Error**: Failed to load the channel list. I still answer, also in a muted channel whenever I cannot read its mute setting. Error: ${errorMsg}`;
-
-        // Route to fallback channel for startup errors — no origin channel exists here.
-        const routing = await responseRouter.routeToFallback(notificationContent);
-
-        // Stryker disable next-line llm: RoutingResult.targetChannelId is a required ChannelId (min length 1) from every producer, so the dropped conjunct is always truthy.
-        if(routing.shouldSend && routing.targetChannelId) {
-            // Fetch the target channel and send directly
-            const targetChannel = await client.channels.fetch(routing.targetChannelId);
-            if(targetChannel && 'send' in (targetChannel as object)) {
-                await (targetChannel as TextChannel).send(routing.content);
-                logger.info({
-                    targetChannelId: routing.targetChannelId,
-                    msg:             'Channel registry error notification sent to fallback channel',
-                });
-            }
-        }
-    } catch (notificationError) {
-        logger.error({
-            error: notificationError,
-            msg:   'Failed to send channel registry error notification to owner',
-        });
-        // Continue - notification is best-effort
-    }
-}
-
-/**
- * Initializes the channel registry by starting self-healing hydration via a ReconnectionLoop,
- * then (once the registry is ready) discovering channels and setting up event handlers.
- *
- * @param client - Discord client (must be ready)
- * @param channelRegistry - Channel registry manager
- * @param responseRouter - Response router for sending notifications
- * @param healthRegistry - Service health registry for tracking connectivity (optional)
- */
-/** Number of consecutive warmCache() failures before a one-time operator notification is sent. */
-const HYDRATION_NOTIFY_THRESHOLD = 3;
-
-export function initializeChannelRegistry(
-    client: Client,
-    channelRegistry: ChannelRegistryManager,
-    responseRouter: ResponseRouter,
-    healthRegistry?: ServiceHealthRegistry
-): void {
-    // Stryker disable next-line llm: healthRegistry is `ServiceHealthRegistry | undefined`, so ?? and || pick the no-op stub for exactly the same value (an object registry is always truthy).
-    const registry = healthRegistry ?? NOOP_RECONNECTION_REGISTRY;
-
-    // Register the channel-registry service with the health registry so it
-    // appears in status summaries and transitions correctly through the state machine.
-    registry.sendEvent('discord-channel-registry', { type: 'CONFIGURE' });
-
-    // Count consecutive warmCache() failures so we can notify the operator after
-    // HYDRATION_NOTIFY_THRESHOLD failures without spamming on every retry.
-    //
-    // NOTE: These closure variables are scoped to this loop's lifetime and assume
-    // initializeChannelRegistry() is called exactly once per process. A second call
-    // would create an independent closure with fresh counters — no cross-loop sharing.
-    let consecutiveFailureCount = 0;
-    let notificationSent        = false;
-
-    const loop = createReconnectionLoop({
-        service:   'discord-channel-registry',
-        registry,
-        connectFn: async () => {
-            try {
-                await channelRegistry.warmCache();
-                consecutiveFailureCount = 0; // Reset on success
-                notificationSent = false;    // Allow re-notification if failures resume later
-            } catch (err: unknown) {
-                consecutiveFailureCount += 1;
-
-                if(consecutiveFailureCount >= HYDRATION_NOTIFY_THRESHOLD && !notificationSent) {
-                    notificationSent = true;
-                    void sendRegistryErrorNotification(client, responseRouter, readerText(err));
-                }
-
-                throw err;
-            }
-        },
-    });
-
-    channelRegistry.startHydration(loop);
-
-    // After the registry is ready (and on every subsequent stop/restart cycle),
-    // discover channels and wire up event handlers.
-    // onReady() re-attaches this callback each time a new ready promise is created
-    // so that a stop() → startHydration() cycle correctly re-fires discovery.
-    channelRegistry.onReady(async () => {
-        try {
-            const discoveryResult = await discoverAllChannels(client, channelRegistry);
-            logger.info({
-                discovered: discoveryResult.discovered,
-                updated:    discoveryResult.updated,
-                // Stryker disable next-line llm: discoveryResult.errors is a typed array, so the `|| []` fallback is a no-op
-                errors:     discoveryResult.errors.length,
-                msg:        `Channel discovery completed: ${discoveryResult.discovered} new, ${discoveryResult.updated} updated`,
-            });
-        } catch (error) {
-            logger.error({
-                error,
-                msg: 'Channel discovery failed after registry hydration',
-            });
-
-            // Send urgent notification to owner via fallback channel
-            await sendRegistryErrorNotification(client, responseRouter, readerText(error));
-        }
-
-        // Set up event handlers for channel changes regardless of discovery outcome
-        setupChannelEventHandlers(client, channelRegistry);
-    });
+export function initializeChannelRegistry(client: Client, channelRegistry: ChannelRegistryManager): void {
+    setupChannelEventHandlers(client, channelRegistry);
+    discoverAllChannels(client, channelRegistry);
+    void channelRegistry.lookUpDirectChannels();
 }
 
 /**
@@ -232,17 +104,9 @@ export function setupChannelCleanupHandlers(params: {
         }
     });
 
-    // guildDelete: Clean up coordinator state for all channels in a guild when bot leaves
+    // guildDelete: Clean up coordinator state for all channels in a guild when bot leaves. By now the
+    // client has forgotten the channels of the guild, so their ids come from the database.
     client.on('guildDelete', safeAsyncHandler(async (guild) => {
-        if(!coordinator) {
-            return;
-        }
-
-        const guildId = createGuildId(guild.id);
-        // Get all channel IDs for this guild from the channel registry
-        const allChannels = channelRegistry.getAllChannels();
-        const guildChannelIds = chain(allChannels).filter(['guildId', guildId]).map('channelId').value();
-
-        coordinator.removeGuildChannels(guildChannelIds);
+        coordinator?.removeGuildChannels(channelRegistry.channelIdsInScope(createGuildId(guild.id)));
     }, logger, 'guildDelete handler'));
 }

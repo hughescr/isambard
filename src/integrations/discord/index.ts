@@ -74,7 +74,6 @@ export {
 } from './setup/conductor-processor';
 
 export {
-    CHANNEL_LIST_HYDRATING_MARKER,
     channelListProvider,
     resolveNames,
     toEnvelopeInput,

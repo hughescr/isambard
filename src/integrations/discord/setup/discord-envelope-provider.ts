@@ -1,30 +1,18 @@
 /**
  * Builds the platform-agnostic `DiscordEnvelopeInput` a Discord turn hands to the conductor
  * (P9, design section 3.1/6): the channel list shown to every turn and boot bundle (unmuted
- * only, `(guild)` suffix, `[well-known: type]` annotation, a hydrating marker before the channel
- * registry has warmed — lifted verbatim from coordinator-setup.ts's inline block), per-message
- * name resolution for the envelope header, and the final, pure assembly of one batch of
+ * only, `(guild)` suffix, `[well-known: type]` annotation), per-message name resolution for the envelope header, and the final, pure assembly of one batch of
  * `DiscordMessageContext`s + already-fetched images into a `DiscordEnvelopeInput`.
  *
  * @module integrations/discord/setup/discord-envelope-provider
  */
+import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
 import type { ChannelRegistryManager } from '../channel-registry/manager';
 import type { ChannelMetadata } from '../channel-registry/types';
 import { createChannelId, isDmScope, type DiscordMessageContext } from '../types';
 import type { DiscordEnvelopeInput, PlatformImage } from '@/agent';
 import { InvariantViolationError } from '@/errors';
-
-/**
- * The sole `channelList` entry rendered before the channel registry has finished its initial
- * hydration — some channel names are not known yet, so a turn or boot bundle built during that
- * window gets a legible placeholder instead of a list that looks complete.
- */
-function channelListHydratingMarker(): string {
-    return '(channel list still hydrating — registry not ready yet)';
-}
-
-export const CHANNEL_LIST_HYDRATING_MARKER = channelListHydratingMarker();
 
 /**
  * `channelName (guildName) [well-known: type]`, with no leading `#`; the guild suffix is omitted
@@ -54,20 +42,21 @@ function formatChannelEntry(channel: ChannelMetadata, client: Client): string {
 
 /**
  * Builds the list of channel-name strings visible to a turn or the boot bundle: unmuted only,
- * each formatted by {@link formatChannelEntry}. Returns the single {@link CHANNEL_LIST_HYDRATING_MARKER}
- * entry (never an empty array) while `registry.isReady()` is false, without even calling
- * `getUnmutedChannels` (until then it can return placeholder names).
+ * each formatted by {@link formatChannelEntry}. A list that cannot be read is logged and replaced by
+ * a note that says so: it must not cost Izzy the message that the list goes with.
  * @param registry The channel registry to read unmuted channels from.
  * @param client The Discord client whose guild cache resolves guild names.
  * @returns A closure a turn or the boot bundle can call fresh on every use (mute state changes).
  */
 export function channelListProvider(registry: ChannelRegistryManager, client: Client): () => Promise<string[]> {
     return async () => {
-        if(!registry.isReady()) {
-            return [channelListHydratingMarker()];
+        try {
+            const channels = await registry.getUnmutedChannels();
+            return channels.map(channel => formatChannelEntry(channel, client));
+        } catch (err) {
+            logger.error({ err, msg: 'Cannot read the list of channels: Izzy is told so instead' });
+            return ['(the list of channels cannot be read at the moment)'];
         }
-        const channels = await registry.getUnmutedChannels();
-        return channels.map(channel => formatChannelEntry(channel, client));
     };
 }
 
@@ -82,8 +71,8 @@ export interface ResolvedDiscordNames {
 /**
  * Resolves the channel/guild/author display names for one {@link DiscordMessageContext}'s
  * envelope header. `isDmScope(context.guildId)` identifies the fixed DM sentinel; the channel name comes from the
- * registry (falling back to the raw channel id when the registry has no record yet — cosmetic
- * only, never fatal), and the guild name from the client's own guild cache (cosmetic
+ * registry (falling back to the raw channel id when the Discord client does not know the channel —
+ * cosmetic only, never fatal), and the guild name from the client's own guild cache (cosmetic
  * disambiguation only, per {@link formatChannelEntry}'s own note).
  * @param registry The channel registry to resolve the channel name from.
  * @param client The Discord client whose guild cache resolves the guild name.
@@ -93,9 +82,7 @@ export function resolveNames(registry: ChannelRegistryManager, client: Client): 
     return async (context) => {
         const isDM = isDmScope(context.guildId);
         // Stryker disable next-line llm: createChannelId is a brand-only schema parse (no transform) on an already-validated ChannelId, so it returns context.channelId unchanged (covers 29300 and 29301).
-        const channel = await registry.getChannel(createChannelId(context.channelId));
-        // Stryker disable next-line llm: channelName is z.string().min(1) in channelMetadataSchema and the registry builds it from Discord's non-empty name or a literal fallback, so the '' case || would additionally catch cannot occur.
-        const channelName = channel?.channelName ?? context.channelId;
+        const channelName = registry.channelName(createChannelId(context.channelId)) ?? context.channelId;
 
         let guildName: string | undefined;
         if(!isDM) {

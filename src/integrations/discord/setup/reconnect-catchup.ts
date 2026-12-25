@@ -2,16 +2,12 @@ import { logger } from '@hughescr/logger';
 import { GatewayDispatchEvents, type Client } from 'discord.js';
 import type { ChannelRegistryManager } from '../channel-registry';
 import type { InboxManager } from '../inbox';
-import { raceDeadline } from '@/services';
-
-/** How long a catch-up waits for the new channel list: one lookup that hangs must not hold up the search of the other channels. */
-const REFRESH_LIMIT_MS = 15_000;
 
 /** Parameters for {@link setupReconnectCatchUp}. */
 interface SetupReconnectCatchUpParams {
     client:          Pick<Client, 'on' | 'ws'>
     inboxManager:    Pick<InboxManager, 'noteConnectionLost' | 'noteConnectionResumed' | 'noteConnectionReplaced' | 'loadUnread' | 'hasUnreported' | 'recordUnreadReported'>
-    channelRegistry: Pick<ChannelRegistryManager, 'warmCache'>
+    channelRegistry: Pick<ChannelRegistryManager, 'lookUpDirectChannels'>
     /** Resolves when the boot recovery has ended; a catch-up waits for it, so that the two do not handle one message twice. */
     recovered:       Promise<void>
     /** Tells Izzy about the unread mail. */
@@ -30,25 +26,17 @@ interface SetupReconnectCatchUpParams {
  *
  * The inbox is told of a new session when the gateway's own `READY` arrives. `shardReady` is too
  * late: it waits for the servers, and the session delivers live messages meanwhile. The search
- * itself starts when the session is ready, or when it resumes after a loss before that. If it
- * fails, or never runs, the next one or the next start still finds the messages.
+ * itself starts when the session is ready, or when it resumes after a loss before that, and again
+ * when a server becomes available only later. If it fails, or never runs, the next one or the next
+ * start still finds the messages.
  */
 export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, recovered, submitCatchUp }: SetupReconnectCatchUpParams): void {
     // One catch-up at a time, so that Izzy is not told twice about the same mail.
     let catchUps = recovered;
 
-    async function refreshChannels(): Promise<void> {
-        try {
-            if(await raceDeadline(channelRegistry.warmCache(), REFRESH_LIMIT_MS) === undefined) {
-                logger.warn({ limitMs: REFRESH_LIMIT_MS, msg: 'The refresh of the channel list after a new connection to Discord is slow: searching the known channels' });
-            }
-        } catch (err) {
-            logger.warn({ err, msg: 'Cannot refresh the channel list after a new connection to Discord: searching the known channels' });
-        }
-    }
-
     async function catchUp(): Promise<void> {
-        await refreshChannels();
+        // Only for the names of the channels, so the search does not wait for it. It does not reject.
+        void channelRegistry.lookUpDirectChannels();
         try {
             await inboxManager.loadUnread();
             // Without this test, every new connection would cost a turn.
@@ -77,6 +65,12 @@ export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, r
         }
     }
     client.on('shardReady', startDueSearch);
+    // A server that comes after `shardReady` was not available until now: the search could not know its new channels.
+    client.on('guildAvailable', () => {
+        if(!isSearchDue) {
+            catchUps = catchUps.then(catchUp);
+        }
+    });
     client.on('shardResume', () => {
         inboxManager.noteConnectionResumed().catch((err: unknown) => {
             logger.warn({ err, msg: 'Cannot record that the connection to Discord resumed: a later search can list answered messages again' });

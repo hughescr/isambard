@@ -142,19 +142,13 @@ describe('Bot Lifecycle Integration', () => {
         };
 
         // Mock ChannelRegistryBackend and ChannelRegistryManager
-        const mockChannelRegistryBackend = {
-            warmCache:     mock(async () => undefined),
-            getChannel:    mock(async () => null),
-            upsertChannel: mock(async () => undefined),
-            listChannels:  mock(async () => []),
-            deleteChannel: mock(async () => undefined),
-        };
+        const mockChannelRegistryBackend = {};
         const mockChannelRegistryManager = {
-            shouldProcess:      mock(() => true),
-            getChannel:         mock(() => null),
-            warmCache:          mock(async () => undefined),
-            getUnmutedChannels: mock(async () => []),
-            getAllChannels:     mock(() => []),
+            shouldProcess:        mock(() => true),
+            lookUpDirectChannels: mock(async () => undefined),
+            getUnmutedChannels:   mock(async () => []),
+            getChannelsToSearch:  mock(() => []),
+            getAllChannels:       mock(() => []),
         };
 
         spies.push(

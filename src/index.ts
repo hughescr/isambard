@@ -824,8 +824,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         });
         conversationJournal = storage.createJournal('conversation', systemClock);
         // discord-envelope-provider.ts's own channelListProvider (unmuted only, '(guild)' suffix,
-        // '[well-known: type]' annotations, a 'registry hydrating' marker before the channel
-        // registry warms), bound to this process's channel registry/client and adapted from its
+        // '[well-known: type]' annotations), bound to this process's channel registry/client and adapted from its
         // native `Promise<string[]>` to the boot-bundle's `Promise<string | undefined>` shape
         // (joined into one already-formatted section, matching boot-bundle.ts's own rendering).
         const rawChannelListProvider = discordChannelListProvider(discordInfra.channelRegistry, discordInfra.discordClient);

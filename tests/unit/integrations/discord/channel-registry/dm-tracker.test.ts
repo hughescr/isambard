@@ -1,31 +1,9 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { Client, DMChannel } from 'discord.js';
 import type { ResolvedUser, UserResolveResult } from '../../../../../src/agent/types';
-import { DMTracker, formatDMChannelName  } from '../../../../../src/integrations/discord/channel-registry/dm-tracker';
+import { DMTracker } from '../../../../../src/integrations/discord/channel-registry/dm-tracker';
 import type { ChannelRegistryManager } from '../../../../../src/integrations/discord/channel-registry/manager';
 import { createChannelId, createUserId } from '../../../../../src/integrations/discord/types';
-
-const noop = (): undefined => undefined;
-
-describe('DM Tracker Utilities', () => {
-    describe('formatDMChannelName', () => {
-        test('should format username as DM channel name', () => {
-            expect(formatDMChannelName('alice')).toBe('@alice');
-        });
-
-        test('should handle usernames with spaces', () => {
-            expect(formatDMChannelName('alice smith')).toBe('@alice smith');
-        });
-
-        test('should handle usernames with special characters', () => {
-            expect(formatDMChannelName('alice_123')).toBe('@alice_123');
-        });
-
-        test('should handle empty username', () => {
-            expect(formatDMChannelName('')).toBe('@');
-        });
-    });
-});
 
 describe('DMTracker', () => {
     let mockManager: ChannelRegistryManager;
@@ -35,7 +13,7 @@ describe('DMTracker', () => {
     beforeEach(() => {
         // Mock ChannelRegistryManager
         mockManager = {
-            upsertChannel: mock(noop),
+            storeChannels: mock(() => 1),
         } as unknown as ChannelRegistryManager;
 
         // Mock Discord.js Client
@@ -50,16 +28,15 @@ describe('DMTracker', () => {
         test('should return existing channel from cache', async () => {
             const userId = createUserId('123456789');
             const channelId = createChannelId('987654321');
-            const username = 'alice';
 
             // Track the DM first
-            await tracker.trackFromMessage(userId, channelId, username);
+            tracker.trackFromMessage(userId, channelId);
 
             const result = await tracker.getOrCreateDM(userId);
 
             expect(result).toBe(channelId);
-            // Should not call upsertChannel again since it's cached
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1); // Only from trackFromMessage
+            // Should not store the channel again since it's cached
+            expect(mockManager.storeChannels).toHaveBeenCalledTimes(1); // Only from trackFromMessage
         });
 
         test('should create new DM channel when not cached', async () => {
@@ -67,7 +44,7 @@ describe('DMTracker', () => {
             const channelId = createChannelId('987654321');
             const username = 'alice';
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
+            mockManager.storeChannels = mock(() => 1);
 
             // Mock Discord.js User and DMChannel
             const mockDMChannel = {
@@ -91,28 +68,19 @@ describe('DMTracker', () => {
             expect(mockClient.users.fetch).toHaveBeenCalledTimes(1);
             expect(mockUser.createDM).toHaveBeenCalled();
             expect(mockUser.createDM).toHaveBeenCalledTimes(1);
-            expect(mockManager.upsertChannel).toHaveBeenCalled();
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
+            expect(mockManager.storeChannels).toHaveBeenCalled();
+            expect(mockManager.storeChannels).toHaveBeenCalledTimes(1);
 
             const cachedResult = await tracker.getOrCreateDM(userId);
             expect(cachedResult).toBe(channelId);
             expect(mockClient.users.fetch).toHaveBeenCalledTimes(1);
             expect(mockUser.createDM).toHaveBeenCalledTimes(1);
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
+            expect(mockManager.storeChannels).toHaveBeenCalledTimes(1);
 
-            // Verify upsertChannel called with correct metadata
-            const upsertCall = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0][0] as Record<string, unknown>;
-            expect(upsertCall.channelId).toBe(channelId);
-            expect(upsertCall.guildId).toBe('DM');
-            expect(upsertCall.channelName).toBe('@alice');
-            expect(upsertCall.recipientId).toBe('123456789');
-            expect(upsertCall.isMuted).toBe(false);
-            expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+            expect(mockManager.storeChannels).toHaveBeenCalledWith('DM', [channelId]);
         });
 
-        test('should propagate a registry upsert rejection', async () => {
+        test('should propagate a failure of the registry write', async () => {
             const userId = createUserId('123456789');
             const channelId = createChannelId('987654321');
 
@@ -129,7 +97,9 @@ describe('DMTracker', () => {
             mockClient.users = {
                 fetch: mock(async () => mockUser),
             } as unknown as typeof mockClient.users;
-            mockManager.upsertChannel = mock(() => Promise.reject(new Error('registry unavailable')));
+            mockManager.storeChannels = mock(() => {
+                throw new Error('registry unavailable');
+            });
 
             // The registry write is part of the operation: its failure must reject the
             // caller rather than vanish into an unhandled rejection while this resolves.
@@ -147,7 +117,7 @@ describe('DMTracker', () => {
             const userId = createUserId('123456789');
             const channelId = createChannelId('987654321');
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
+            mockManager.storeChannels = mock(() => 1);
 
             // Mock Discord.js Guild and GuildMember
             const mockDMChannel = {
@@ -192,7 +162,7 @@ describe('DMTracker', () => {
             expect(result).toBe(channelId);
             expect(mockGuild.members.fetch).toHaveBeenCalledWith({ query: username, limit: 10 });
             expect(mockUser.createDM).toHaveBeenCalled();
-            expect(mockManager.upsertChannel).toHaveBeenCalled();
+            expect(mockManager.storeChannels).toHaveBeenCalled();
             // The DM is opened for the member's user id, not their username.
             expect(mockClient.users.fetch).toHaveBeenCalledTimes(1);
             expect(mockClient.users.fetch).toHaveBeenCalledWith(userId);
@@ -204,7 +174,7 @@ describe('DMTracker', () => {
             const userId = createUserId('123456789');
             const channelId = createChannelId('987654321');
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
+            mockManager.storeChannels = mock(() => 1);
 
             const mockDMChannel = {
                 id: channelId,
@@ -317,7 +287,7 @@ describe('DMTracker', () => {
             const userId = createUserId('123456789');
             const channelId = createChannelId('987654321');
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
+            mockManager.storeChannels = mock(() => 1);
 
             const mockDMChannel = {
                 id: channelId,
@@ -378,50 +348,18 @@ describe('DMTracker', () => {
             tracker = new DMTracker(mockManager, mockClient);
         });
 
-        test('should track DM and upsert to registry', async () => {
-            const userId = createUserId('123456789');
-            const channelId = createChannelId('987654321');
-            const username = 'alice';
+        test('should store the channel as a direct channel', () => {
+            tracker.trackFromMessage(createUserId('123456789'), createChannelId('987654321'));
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
-
-            await tracker.trackFromMessage(userId, channelId, username);
-
-            expect(mockManager.upsertChannel).toHaveBeenCalled();
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-
-            // Verify upsertChannel called with correct metadata
-            const upsertCall = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0][0] as Record<string, unknown>;
-            expect(upsertCall.channelId).toBe(channelId);
-            expect(upsertCall.guildId).toBe('DM');
-            expect(upsertCall.channelName).toBe('@alice');
-            expect(upsertCall.recipientId).toBe('123456789');
-            expect(upsertCall.isMuted).toBe(false);
-            expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+            expect((mockManager.storeChannels as ReturnType<typeof mock>).mock.calls).toEqual([['DM', [createChannelId('987654321')]]]);
         });
 
-        test('should handle usernames with special characters', async () => {
-            const userId = createUserId('123456789');
-            const channelId = createChannelId('987654321');
-            const username = 'alice_123';
+        test('should propagate a failure of the registry write', () => {
+            mockManager.storeChannels = mock(() => {
+                throw new Error('registry unavailable');
+            });
 
-            mockManager.upsertChannel = mock(() => Promise.resolve());
-
-            await tracker.trackFromMessage(userId, channelId, username);
-
-            const upsertCall = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0][0] as Record<string, unknown>;
-            expect(upsertCall.channelName).toBe('@alice_123');
-        });
-
-        test('should propagate a registry upsert rejection', async () => {
-            const userId = createUserId('123456789');
-            const channelId = createChannelId('987654321');
-
-            mockManager.upsertChannel = mock(() => Promise.reject(new Error('registry unavailable')));
-
-            await expect(tracker.trackFromMessage(userId, channelId, 'alice')).rejects.toThrow('registry unavailable');
+            expect(() => tracker.trackFromMessage(createUserId('123456789'), createChannelId('987654321'))).toThrow('registry unavailable');
         });
     });
 
@@ -652,12 +590,12 @@ describe('DMTracker', () => {
             mockClient.guilds = {
                 cache: { values: mock((): unknown[] => [makeMockGuild(members)]) },
             } as unknown as typeof mockClient.guilds;
-            mockManager.upsertChannel = mock(() => Promise.resolve());
+            mockManager.storeChannels = mock(() => 1);
 
             await tracker.resolveUserByName('craig');
 
-            // Must NOT have called upsertChannel or users.fetch (no DM creation)
-            expect(mockManager.upsertChannel).not.toHaveBeenCalled();
+            // Must NOT have called storeChannels or users.fetch (no DM creation)
+            expect(mockManager.storeChannels).not.toHaveBeenCalled();
         });
 
         test('should produce resolved user with correct ResolvedUser shape', async () => {

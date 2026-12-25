@@ -564,7 +564,7 @@ describe('runConductorInboxInit', () => {
     });
 
     test('missing catch-up channel yields a skipped recovery delivery instead of throwing', async () => {
-        const registry = { getWellKnownChannel: mock(async () => null) };
+        const registry = { wellKnownChannelId: mock(() => undefined) };
         const router = new ResponseRouter({ manager: registry as never });
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
@@ -586,7 +586,7 @@ describe('runConductorInboxInit', () => {
         await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, responseRouter: router }));
 
         expect(conductor.deliver).toHaveBeenCalledWith('env-missing-channel', expect.any(Function));
-        expect(registry.getWellKnownChannel).toHaveBeenCalledWith('catch-up');
+        expect(registry.wellKnownChannelId).toHaveBeenCalledWith('catch-up');
         expect(delivered).toEqual({ kind: 'skipped', reason: 'Well-known channel #catch-up not configured' });
         expect(warnSpy).not.toHaveBeenCalled();
     });

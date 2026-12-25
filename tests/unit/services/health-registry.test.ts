@@ -33,14 +33,13 @@ describe('ServiceHealthRegistryImpl', () => {
     describe('getState()', () => {
         test('should return disabled for all services initially', () => {
             expect(registry.getState('discord')).toBe('disabled');
-            expect(registry.getState('discord-channel-registry')).toBe('disabled');
             expect(registry.getState('email')).toBe('disabled');
             expect(registry.getState('bsky')).toBe('disabled');
             expect(registry.getState('caldav')).toBe('disabled');
         });
 
-        test('should have exactly the five services, so none can be added or lost unnoticed', () => {
-            expect(serviceNameSchema.options).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
+        test('should have exactly the four services, so none can be added or lost unnoticed', () => {
+            expect(serviceNameSchema.options).toEqual(['discord', 'email', 'bsky', 'caldav']);
         });
 
         test('should return starting after CONFIGURE', () => {
@@ -141,20 +140,19 @@ describe('ServiceHealthRegistryImpl', () => {
     });
 
     describe('getAll()', () => {
-        test('should return all 5 services', () => {
+        test('should return all 4 services', () => {
             const all = registry.getAll();
             expect(Object.keys(all)).toContain('discord');
-            expect(Object.keys(all)).toContain('discord-channel-registry');
             expect(Object.keys(all)).toContain('email');
             expect(Object.keys(all)).toContain('bsky');
             expect(Object.keys(all)).toContain('caldav');
             expect(Object.keys(all)).not.toContain('dynamodb');
-            expect(Object.keys(all)).toHaveLength(5);
+            expect(Object.keys(all)).toHaveLength(4);
         });
 
         test('should return all services initially in disabled state', () => {
             const all = registry.getAll();
-            expect(Object.keys(all)).toHaveLength(5);
+            expect(Object.keys(all)).toHaveLength(4);
             for(const entry of Object.values(all)) {
                 expect(entry.state).toBe('disabled');
             }
@@ -177,13 +175,7 @@ describe('ServiceHealthRegistryImpl', () => {
         });
 
         test('should list services in the canonical SERVICE_NAMES order on every call', () => {
-            const canonicalOrder = [
-                'discord',
-                'discord-channel-registry',
-                'email',
-                'bsky',
-                'caldav',
-            ];
+            const canonicalOrder = ['discord', 'email', 'bsky', 'caldav'];
 
             expect(Object.keys(registry.getAll())).toEqual(canonicalOrder);
             expect(Object.keys(registry.getAll())).toEqual(canonicalOrder);

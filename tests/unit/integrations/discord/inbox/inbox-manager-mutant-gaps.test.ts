@@ -46,7 +46,7 @@ function dependencies(channelNames: string[]) {
             metadata: { coverage: 'complete' as const, fetched: 1, matchedInFetched: 1, timeRange: { start: lastSeenAt, end: '2025-01-02T00:00:00.000Z' } },
         })),
     } as unknown as MessageSearchService;
-    const channelRegistry = { getUnmutedChannels: mock(async () => channels) } as unknown as ChannelRegistryManager;
+    const channelRegistry = { getChannelsToSearch: mock(() => channels) } as unknown as ChannelRegistryManager;
     return { channels, checkpointManager, messageSearchService, channelRegistry };
 }
 
