@@ -1009,6 +1009,31 @@ describe('ContactCommandHandler - list subcommand', () => {
         );
     });
 
+    test.each([null, new Error('follow-up lost')])('keeps the first page of a long private list when followUp rejects with %p', async (followUpError) => {
+        const contacts = [967, 968, 8].map((length, index) => ({
+            ...SAMPLE_CONTACT,
+            personId:    createPersonId(`contact-${index}`),
+            displayName: String(index).repeat(length),
+        }));
+        backend.listContacts.mockResolvedValue(contacts);
+        const { asChatInput, editReply, deferReply } = createMockInteraction(ADMIN_USER_ID, 'list');
+        const followUp = mock(async (_part: { content: string, flags: MessageFlags }) => {});
+        if(followUpError) {
+            followUp.mockRejectedValueOnce(followUpError);
+        }
+        Object.assign(asChatInput, { followUp });
+
+        const handling = handler.handle(asChatInput);
+        await expect(handling.then(() => null).catch((error: unknown) => error)).resolves.toBe(followUpError);
+
+        const [first, second, third] = contacts.map(({ displayName, personId }) => `**${displayName}** (\`${personId}\`) — name, email`);
+        const firstPage = `${first}\n${second}`;
+        expect(firstPage).toHaveLength(2000);
+        expect(deferReply.mock.calls).toEqual([[{ flags: MessageFlags.Ephemeral }]]);
+        expect(editReply.mock.calls).toEqual([[{ content: firstPage }]]);
+        expect(followUp.mock.calls).toEqual([[{ content: third, flags: MessageFlags.Ephemeral }]]);
+    });
+
     test('replies with error message when listContacts throws', async () => {
         backend.listContacts.mockImplementation(async () => {
             throw new Error('database error');

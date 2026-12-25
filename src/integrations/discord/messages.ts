@@ -159,3 +159,8 @@ export function splitMessage(text: string, maxLength: number = DISCORD_SAFE_LENG
     // Stryker disable next-line llm: splitByParagraphs trims every paragraph and compacts the empties away, so the edge whitespace that normalization removes can never reach a chunk and text and normalized yield the same paragraphs.
     return splitByParagraphs(normalized, maxLength);
 }
+
+/** Pack formatted rows into Discord messages, splitting a row only if it cannot fit by itself. */
+export function splitMessageLines(lines: string[]): string[] {
+    return splitUnits(lines, DISCORD_MAX_LENGTH, '\n', splitMessage);
+}

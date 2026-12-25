@@ -1244,6 +1244,18 @@ describe('CalendarCommandHandler - /calendar remove-server', () => {
         }));
     });
 
+    test('does not report failed removal when the server removal reply is lost', async () => {
+        mockRegistry.getUserRecord.mockResolvedValue(testServerRecord);
+        mockRegistry.removeServer.mockResolvedValue(true);
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'remove-server', { server_id: TEST_SERVER_UUID });
+        const lost = new Error('reply lost');
+        editReply.mockRejectedValueOnce(lost);
+
+        await expect(handler.handle(asChatInput)).rejects.toBe(lost);
+        expect(mockRegistry.removeServer).toHaveBeenCalledTimes(1);
+        expect(editReply.mock.calls).toEqual([[{ content: `Removed server "iCloud" (${TEST_SERVER_UUID}).` }]]);
+    });
+
     test('waits for remove-server outcome replies before resolving', async () => {
         const missing = createMockInteraction(USER_ID, null, 'remove-server');
         await expectHandlerToWaitForReply(
@@ -1506,6 +1518,18 @@ describe('CalendarCommandHandler - /calendar remove-calendar', () => {
             expect(mockRegistry.removeCalendar).not.toHaveBeenCalled();
             expect(editReply).toHaveBeenCalledWith({ content: 'Missing required calendar details.' });
         }));
+    });
+
+    test('does not report failed removal when the calendar removal reply is lost', async () => {
+        mockRegistry.getUserRecord.mockResolvedValue(testServerRecord);
+        mockRegistry.removeCalendar.mockResolvedValue(true);
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'remove-calendar', { server_id: TEST_SERVER_UUID, calendar_path: 'Home' });
+        const lost = new Error('reply lost');
+        editReply.mockRejectedValueOnce(lost);
+
+        await expect(handler.handle(asChatInput)).rejects.toBe(lost);
+        expect(mockRegistry.removeCalendar).toHaveBeenCalledTimes(1);
+        expect(editReply.mock.calls).toEqual([[{ content: 'Removed calendar "Home" (/calendars/home) from server "iCloud".' }]]);
     });
 
     test('waits for remove-calendar outcome replies before resolving', async () => {

@@ -10,15 +10,15 @@ import type { ServiceHealthRegistry } from '@/services';
 // Per-client tsdav test double
 // ---------------------------------------------------------------------------
 
-const mockFetchCalendars        = mock(async (): Promise<Record<string, unknown>[]> => ([]));
-const mockFetchCalendarObjects  = mock(async (_params?: { calendar: { url: string } }): Promise<Record<string, unknown>[]> => ([]));
+const mockFetchCalendars        = mock(async (_params?: { fetchOptions?: RequestInit }): Promise<Record<string, unknown>[]> => ([]));
+const mockFetchCalendarObjects  = mock(async (_params?: { calendar: { url: string }, fetchOptions?: RequestInit }): Promise<Record<string, unknown>[]> => ([]));
 
 const mockDAVClient = {
     fetchCalendars:       mockFetchCalendars,
     fetchCalendarObjects: mockFetchCalendarObjects,
 };
 
-const mockCreateDAVClient = mock(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+const mockCreateDAVClient = mock(async (_params?: { fetchOptions?: RequestInit }): Promise<typeof mockDAVClient> => mockDAVClient);
 
 // The test doubles return fixture data instead of the libraries' full response types.
 const TEST_DEPENDENCIES = { createDAVClient: mockCreateDAVClient } as unknown as CalDAVClientDependencies;
@@ -189,6 +189,7 @@ describe('CalDAVClient.discoverCalendars', () => {
             credentials:        { username: 'myuser', password: 'mypass' },
             authMethod:         'Basic',
             defaultAccountType: 'caldav',
+            fetchOptions:       { signal: expect.any(AbortSignal) },
         });
     });
 
@@ -697,7 +698,7 @@ describe('CalDAVClient.getEvents', () => {
 
         const result = await createClient().getEvents([server], start, end);
 
-        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: listed, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: listed, timeRange: { start: start.toISOString(), end: end.toISOString() }, fetchOptions: { signal: expect.any(AbortSignal) } });
         expect(result.events.map(event => [event.uid, event.calendarLabel])).toEqual([['event-uid-1', 'Home']]);
         expect(result.unavailable).toEqual([]);
     });
@@ -719,7 +720,7 @@ describe('CalDAVClient.getEvents', () => {
         const result = await createClient().getEvents([server], start, end);
 
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
-        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: exact, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: exact, timeRange: { start: start.toISOString(), end: end.toISOString() }, fetchOptions: { signal: expect.any(AbortSignal) } });
         expect(result.events.map(event => event.calendarLabel)).toEqual(['Home']);
         expect(result.unavailable).toEqual([]);
     });
@@ -761,7 +762,7 @@ describe('CalDAVClient.getEvents', () => {
         const result = await createClient().getEvents([server], start, end);
 
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
-        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: wanted, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: wanted, timeRange: { start: start.toISOString(), end: end.toISOString() }, fetchOptions: { signal: expect.any(AbortSignal) } });
         expect(result.unavailable).toEqual([]);
     });
 
@@ -836,8 +837,9 @@ describe('CalDAVClient.getEvents', () => {
         await client.getEvents([makeServer()], start, end);
 
         expect(mockFetchCalendarObjects).toHaveBeenCalledWith({
-            calendar:  makeDAVCalendar(),
-            timeRange: { start: start.toISOString(), end: end.toISOString() },
+            calendar:     makeDAVCalendar(),
+            timeRange:    { start: start.toISOString(), end: end.toISOString() },
+            fetchOptions: { signal: expect.any(AbortSignal) },
         });
     });
 
@@ -892,8 +894,11 @@ describe('CalDAVClient.getEvents', () => {
         const client = createClient({ timeoutMs: 50 });
         const pending = client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
         await drainMicrotasks();
+        const signal = mockFetchCalendars.mock.calls[0]?.[0]?.fetchOptions?.signal;
+        expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
         const { unavailable } = await pending;
+        expect(signal?.aborted).toBe(true);
         const loggedError = (mockLogger.warn.mock.calls[0][0] as { error: CaldavTimeoutError }).error;
         expect(loggedError.context).toMatchObject({ operation: 'fetchCalendars' });
         expect(unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason: REASON_TIMEOUT }]);
@@ -1332,7 +1337,7 @@ describe('CalDAVClient.getContextEvents', () => {
         await createClient().getContextEvents([makeServer()], new Date(now));
 
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
-        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: makeDAVCalendar(), timeRange: { start, end } });
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: makeDAVCalendar(), timeRange: { start, end }, fetchOptions: { signal: expect.any(AbortSignal) } });
     });
 
     test('reads within one hour share a cached result, and the next hour does not', async () => {
@@ -1420,8 +1425,12 @@ describe('CalDAVClient timeout', () => {
 
         const client = createClient({ timeoutMs: 50 }); // 50ms timeout
         const promise = client.discoverCalendars('https://caldav.example.com', 'user', 'pass');
+        const signal = mockCreateDAVClient.mock.calls[0]?.[0]?.fetchOptions?.signal;
+        expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
         await expect(promise).rejects.toBeInstanceOf(CaldavTimeoutError);
+        expect(signal?.aborted).toBe(true);
+        expect(signal?.reason).toBeInstanceOf(CaldavTimeoutError);
     });
 
     test('CaldavTimeoutError has correct context for connect timeout', async () => {
@@ -1457,8 +1466,11 @@ describe('CalDAVClient timeout', () => {
         // Drain microtasks to let createDAVClient resolve and its withTimeout chain complete,
         // so that discoverCalendars reaches the fetchCalendars withTimeout and registers its timer
         await drainMicrotasks(10);
+        const signal = mockFetchCalendars.mock.calls[0]?.[0]?.fetchOptions?.signal;
+        expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
         await expect(promise).rejects.toBeInstanceOf(CaldavTimeoutError);
+        expect(signal?.aborted).toBe(true);
     });
 
     test('throws CaldavTimeoutError when fetchCalendarObjects hangs in getEvents', async () => {
@@ -1477,8 +1489,11 @@ describe('CalDAVClient timeout', () => {
         // Drain microtasks to let createDAVClient and fetchCalendars resolve through their withTimeout chains
         // before fetchCalendarObjects withTimeout registers its timer
         await drainMicrotasks(20);
+        const signal = mockFetchCalendarObjects.mock.calls[0]?.[0]?.fetchOptions?.signal;
+        expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
         const result = await resultPromise;
+        expect(signal?.aborted).toBe(true);
         expect(result).toEqual({ events: [], failed: [], unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: REASON_TIMEOUT }] });
         expect(mockLogger.warn).toHaveBeenCalledWith(
             { error: expect.any(CaldavTimeoutError), serverUrl: server.serverUrl },
