@@ -465,11 +465,33 @@ describe('QuestionRegistry', () => {
 
             expect(registry.findPendingQuestion('ch1' as ChannelId)).toBeNull();
             expect(registry.findPendingQuestion('ch2' as ChannelId)?.state).toBe('waiting');
+            expect(registry.getQuestion('shared-id')?.channelId).toBe('ch2' as ChannelId);
             expect(await firstPromise).toMatchObject({ state: 'timed_out', channelId: 'ch1' });
 
             jest.advanceTimersByTime(100);
 
+            expect(registry.getQuestion('shared-id')).toBeNull();
             expect(await secondPromise).toMatchObject({ state: 'timed_out', channelId: 'ch2' });
+        });
+
+        it('still times out after a later question with the same id has ended', async () => {
+            const now = Date.now();
+            const base = {
+                questionId:      'shared-id',
+                originMessageId: 'msg1',
+                triggerUserId:   'user1' as UserId,
+                questionText:    'What is your name?',
+                createdAt:       now,
+                expiresAt:       now + 100,
+            };
+
+            const firstPromise = registry.register({ ...base, channelId: 'ch1' as ChannelId });
+            const secondPromise = registry.register({ ...base, channelId: 'ch2' as ChannelId });
+            registry.cancel('shared-id');
+            jest.advanceTimersByTime(100);
+
+            expect(await secondPromise).toMatchObject({ state: 'cancelled', channelId: 'ch2' });
+            expect(await firstPromise).toMatchObject({ state: 'timed_out', channelId: 'ch1' });
         });
 
         it('should not timeout if answered before expiry', async () => {

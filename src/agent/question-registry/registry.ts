@@ -125,7 +125,10 @@ export class QuestionRegistry {
         const { questionId, channelId, threadId } = question;
         question.state = outcome.state;
         clearTimeout(timer);
-        this.questionsById.delete(questionId);
+        // A later question that reused the id keeps its entry.
+        if(this.questionsById.get(questionId)?.question === question) {
+            this.questionsById.delete(questionId);
+        }
         this.questionsByLocation.delete(this.makeLocationKey(channelId, threadId));
         resolve({ questionId, channelId, threadId, ...outcome });
     }
