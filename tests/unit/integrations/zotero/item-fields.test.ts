@@ -84,6 +84,12 @@ describe('fitToTemplate', () => {
         expect(item.extra).toBe('DOI: 10.1/x');
     });
 
+    test('a template without extra gets none when nothing is left over', () => {
+        const item = fitToTemplate(mapped({ itemType: 'note', fields: {} }), { itemType: 'note', tags: [], collections: [], relations: {} });
+
+        expect(Object.hasOwn(item, 'extra')).toBe(false);
+    });
+
     test('does not mutate the template', () => {
         fitToTemplate(mapped(), journalTemplate, { tags: ['x'] });
 

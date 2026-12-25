@@ -15,12 +15,11 @@ export const STORAGE = 'https://storage.test';
 /** A real client talking to `server` with the fake clock. */
 export function clientFor(server: FakeZoteroServer): ZoteroClient {
     return new ZoteroClient({
-        apiKey:        TEST_API_KEY,
-        groupId:       6_692_257,
-        fetch:         server.fetch,
-        sleep:         server.clock.sleep,
-        now:           server.clock.now,
-        timeoutSignal: () => new AbortController().signal,
+        apiKey:  TEST_API_KEY,
+        groupId: 6_692_257,
+        fetch:   server.fetch,
+        sleep:   server.clock.sleep,
+        now:     server.clock.now,
     });
 }
 

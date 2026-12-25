@@ -6,8 +6,8 @@ describe('textToNoteHtml', () => {
         expect(textToNoteHtml('<script>alert("x") & \'y\'</script>')).toBe('<p>&lt;script&gt;alert(&quot;x&quot;) &amp; &#39;y&#39;&lt;/script&gt;</p>');
     });
 
-    test('splits paragraphs on blank lines and turns single newlines into <br>', () => {
-        expect(textToNoteHtml('First line\nsecond line\n\nNext para\r\n  \r\nLast')).toBe('<p>First line<br>second line</p><p>Next para</p><p>Last</p>');
+    test('splits paragraphs on blank lines, trims each line and turns single newlines into <br>', () => {
+        expect(textToNoteHtml('First line \n  second line\n\nNext para\r\n  \r\nLast')).toBe('<p>First line<br>second line</p><p>Next para</p><p>Last</p>');
     });
 
     test('drops leading, trailing and repeated blank lines', () => {

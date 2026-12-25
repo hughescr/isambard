@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from 'bun:test';
+import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { ABS_ATTENTION, ABS_MALDACENA } from '../../../fixtures/zotero/arxiv-abs-pages';
 import { deferred, fakeClock, hangingFetch, recordingFetch, status, type FakeClock, type FakeHandler, type RecordedCall } from '../../../helpers/zotero-fake';
 import { ZoteroMetadataError } from '@/errors';
@@ -25,7 +25,7 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
       You Need</title>
     <summary>  The dominant sequence transduction models &amp; more.
   </summary>
-    <author><name>Ashish Vaswani</name></author>
+    <author><name>Ashish Vaswani</name><title>Dr</title><arxiv:affiliation>Google Brain</arxiv:affiliation></author>
     <author><name>Noam  Shazeer</name></author>
     <author><name>Prince</name></author>
     <link href="http://arxiv.org/abs/1706.03762v7" rel="alternate" type="text/html"/>
@@ -41,7 +41,7 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
     <author><name>A B</name></author>
     <arxiv:doi>10.1016/S0550-3213(99)00001-1</arxiv:doi>
     <arxiv:journal_ref>Nucl.Phys. B550 (1999) 1</arxiv:journal_ref>
-    <link title="pdf" href="https://example.org/mirror.pdf" rel="related" type="application/pdf"/>
+    <link title="pdf" href="https://example.org/mirror?u=http://arxiv.org/pdf/hep-th/9901001" rel="related" type="application/pdf"/>
   </entry>
   <entry>
     <id>http://arxiv.org/api/errors#incorrect_id_format_for_nope</id>
@@ -54,17 +54,12 @@ function setup(handler: FakeHandler, gated?: ReturnType<typeof gatedSleep>) {
     const clock = fakeClock();
     clock.advance(NOW);
     const { fetch, calls } = recordingFetch(handler, clock);
-    const signals: number[] = [];
     const resolver = new ArxivResolver({
         fetch,
-        sleep:         gated === undefined ? clock.sleep : async ms => gated.sleep(clock, ms),
-        now:           clock.now,
-        timeoutSignal: (ms) => {
-            signals.push(ms);
-            return new AbortController().signal;
-        },
+        sleep: gated === undefined ? clock.sleep : async ms => gated.sleep(clock, ms),
+        now:   clock.now,
     });
-    return { resolver, calls, clock, signals };
+    return { resolver, calls, clock };
 }
 
 function feed(): Response {
@@ -135,11 +130,11 @@ function failingCancel(code: number, headers: Record<string, string> = {}): { re
     return { response, cancelled: () => count };
 }
 
-/** A response whose body `cancel()` stays pending until `release()`; with `brokenText`, reading it fails. */
-function heldCancel(code: number, brokenText = false): { response: Response, release: () => void } {
-    const gate = deferred<void>();
+/** A response whose body `cancel()` never settles; with `brokenText`, reading it fails. */
+function stuckCancel(code: number, brokenText: boolean) {
+    const cancel = mock(async () => deferred<void>().promise);
     const response = status(code, 'x');
-    Object.defineProperty(response, 'body', { value: { cancel: async () => gate.promise } });
+    Object.defineProperty(response, 'body', { value: { cancel } });
     if(brokenText) {
         Object.defineProperty(response, 'text', {
             value: async () => {
@@ -147,12 +142,7 @@ function heldCancel(code: number, brokenText = false): { response: Response, rel
             },
         });
     }
-    return {
-        response,
-        release: () => {
-            gate.resolve();
-        },
-    };
+    return { response, cancel };
 }
 
 /** Lets every already-queued continuation run (far more turns than any lookup step needs). */
@@ -250,6 +240,22 @@ describe('ArxivResolver default deadline', () => {
         await settled;
     });
 
+    test('gives an abs-page request a 30-second deadline of its own', async () => {
+        jest.useFakeTimers();
+        const abs = hangingFetch();
+        const { resolver } = setup(route(throttled, (_id, call) => abs.fetch(call.url, call.init)));
+        const settled = caught(resolver.lookupIds(['1706.03762']));
+        const signal = await abs.inFlight;
+
+        jest.advanceTimersByTime(29_999);
+        expect(signal.aborted).toBe(false);
+        jest.advanceTimersByTime(1);
+
+        expect(signal.aborted).toBe(true);
+        const error = await settled;
+        expect(error.message).toBe('arXiv lookup failed: export API HTTP 429; abs page for 1706.03762 The operation timed out.');
+    });
+
     test('leaves no deadline timer armed after a successful export-API lookup', async () => {
         jest.useFakeTimers();
 
@@ -292,7 +298,7 @@ describe('ArxivResolver default deadline', () => {
 
 describe('ArxivResolver', () => {
     test('sends one request for every id', async () => {
-        const { resolver, calls, signals } = setup(feed);
+        const { resolver, calls } = setup(feed);
 
         await resolver.lookupIds(['1706.03762', 'hep-th/9901001', '1706.03762', 'nope']);
 
@@ -302,7 +308,6 @@ describe('ArxivResolver', () => {
         expect(url.searchParams.get('id_list')).toBe('1706.03762,hep-th/9901001,nope');
         expect(url.searchParams.get('max_results')).toBe('3');
         expect(calls[0].headers.get('User-Agent')).toBe('Isambard (+https://github.com/hughescr/isambard)');
-        expect(signals).toEqual([30_000]);
     });
 
     test('no ids means no request', async () => {
@@ -351,11 +356,11 @@ describe('ArxivResolver', () => {
         expect(old?.fields.extra).toBe('Published version DOI: 10.1016/S0550-3213(99)00001-1\nJournal ref: Nucl.Phys. B550 (1999) 1');
         expect(old?.fields.DOI).toBe('10.48550/arXiv.hep-th/9901001');
         expect(old?.fields.date).toBe('1999-01-01');
-        expect(old?.pdfCandidates).toEqual(['https://example.org/mirror.pdf']);
+        expect(old?.pdfCandidates).toEqual(['https://example.org/mirror?u=http://arxiv.org/pdf/hep-th/9901001']);
     });
 
     test('an entry with only a journal reference, no date, title, summary or PDF link still maps', async () => {
-        const minimal = '<feed><entry><id>http://arxiv.org/abs/2101.00001</id><arxiv:journal_ref>J 1</arxiv:journal_ref><published>bad</published></entry></feed>';
+        const minimal = '<feed><entry><id>http://arxiv.org/abs/2101.00001</id><arxiv:journal_ref>J 1</arxiv:journal_ref><published>Updated: 2020-01-01</published></entry></feed>';
         const { resolver } = setup(() => new Response(minimal, { status: 200 }));
 
         const found = await resolver.lookupIds(['2101.00001']);
@@ -374,6 +379,45 @@ describe('ArxivResolver', () => {
             creators:      [],
             pdfCandidates: [],
         });
+    });
+
+    test.each([
+        ['a blank journal_ref and doi', '<arxiv:doi> </arxiv:doi><arxiv:journal_ref> \n\t </arxiv:journal_ref>', undefined],
+        ['an empty journal_ref beside a real doi', '<arxiv:doi>10.1/x</arxiv:doi><arxiv:journal_ref></arxiv:journal_ref>', 'Published version DOI: 10.1/x'],
+        ['an empty doi beside a real journal_ref', '<arxiv:doi></arxiv:doi><arxiv:journal_ref>J 1</arxiv:journal_ref>', 'Journal ref: J 1'],
+    ])('%s is left out of extra, exactly as an absent one is', async (_label, elements, extra) => {
+        const { resolver } = setup(() => new Response(`<feed><entry><id>http://arxiv.org/abs/2101.00001</id>${elements}</entry></feed>`));
+
+        const item = await lookupOne(resolver, '2101.00001');
+
+        expect(item?.fields.extra).toBe(extra);
+        expect(Object.hasOwn(item!.fields, 'extra')).toBe(extra !== undefined);
+    });
+
+    test('the feed is read as XML: a <Title> is not a <title>, and CDATA is text', async () => {
+        const { resolver } = setup(() => new Response('<feed><entry><id>http://arxiv.org/abs/2101.00001</id><Title>No</Title><summary><![CDATA[a < b]]></summary></entry></feed>'));
+
+        const item = await lookupOne(resolver, '2101.00001');
+
+        expect(item?.fields).not.toHaveProperty('title');
+        expect(item?.fields.abstractNote).toBe('a < b');
+    });
+
+    test('an entry cut off before its closing tag still maps', async () => {
+        const { resolver } = setup(() => new Response('<feed><entry><id>http://arxiv.org/abs/2101.00001</id><title>T</title>'));
+
+        const item = await lookupOne(resolver, '2101.00001');
+
+        expect(item?.fields.title).toBe('T');
+    });
+
+    test('the first request is free only from time 0 on', async () => {
+        const { resolver, clock } = setup(feed);
+        clock.advance(-NOW - 5);
+
+        await resolver.lookupIds(['1706.03762']);
+
+        expect(clock.sleeps).toEqual([5]);
     });
 
     test('a second lookup waits out the rest of arXiv\'s 3 s spacing', async () => {
@@ -437,24 +481,21 @@ describe('ArxivResolver', () => {
         expect(error.context).toEqual({ source: 'arxiv', status: 503 });
     });
 
-    test('a network failure on both is a metadata error without a status', async () => {
+    test.each([
+        // eslint-disable-next-line unicorn/error-message -- the empty message is the input under test
+        ['an Error with an empty message', new Error(''), ''],
+        ['an Error with padded text', new TypeError('  fetch failed  '), '  fetch failed  '],
+        ['a string', 'socket closed', 'socket closed'],
+        ['undefined', undefined, 'undefined'],
+    ] as [string, unknown, string][])('a fetch that fails on both with %s is a metadata error naming it verbatim, without a status', async (_label, thrown, text) => {
         const { resolver } = setup(() => {
-            throw new TypeError('fetch failed');
+            throw thrown;
         });
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
-        expect(error.message).toBe('arXiv lookup failed: export API fetch failed; abs page for 1706.03762 fetch failed');
+        expect(error.message).toBe(`arXiv lookup failed: export API ${text}; abs page for 1706.03762 ${text}`);
         expect(error.context).toEqual({ source: 'arxiv' });
-    });
-
-    test('a non-Error rejection is described as a string', async () => {
-        const { resolver } = setup(() => {
-            throw 'socket closed';
-        });
-
-        const error = await caught(resolver.lookupIds(['1706.03762']));
-        expect(error.message).toBe('arXiv lookup failed: export API socket closed; abs page for 1706.03762 socket closed');
     });
 
     test('stamps accessDate in Zotero\'s form with the milliseconds dropped, never toISOString\'s', async () => {
@@ -672,15 +713,14 @@ describe('ArxivResolver abs-page fallback', () => {
         expect(absUrls(calls)).toEqual(['https://arxiv.org/abs/1706.03762', 'https://arxiv.org/abs/hep-th/9711200']);
     });
 
-    test('the abs request sends the User-Agent, Accept text/html and a timeout signal', async () => {
-        const { resolver, calls, signals } = setup(route(throttled, pages({ '1706.03762': ABS_ATTENTION })));
+    test('the abs request sends the User-Agent, Accept text/html and an abort signal', async () => {
+        const { resolver, calls } = setup(route(throttled, pages({ '1706.03762': ABS_ATTENTION })));
 
         await resolver.lookupIds(['1706.03762']);
 
         expect(calls[1].headers.get('User-Agent')).toBe('Isambard (+https://github.com/hughescr/isambard)');
         expect(calls[1].headers.get('Accept')).toBe('text/html');
         expect(calls[1].init.signal).toBeInstanceOf(AbortSignal);
-        expect(signals).toEqual([30_000, 30_000]);
     });
 
     test('the PDF candidate stays fixed and the page\'s citation_pdf_url is never fetched', async () => {
@@ -772,31 +812,20 @@ describe('ArxivResolver abs-page fallback', () => {
         ['a throttled export API', 'api', false, 429, 'resolved'],
         ['an abs body-read failure', 'abs', true, 200, 'rejected'],
         ['a failed abs page', 'abs', false, 503, 'rejected'],
-    ] as const)('waits for the body cancel after %s before going on', async (_name, held, brokenText, code, outcome) => {
-        const pending = heldCancel(code, brokenText);
-        const { resolver, calls } = setup(route(
-            () => (held === 'api' ? pending.response : throttled()),
-            () => (held === 'abs' ? pending.response : html(ABS_ATTENTION))
+    ] as const)('cancels the body after %s, and goes on although the cancel never settles', async (_name, stuck, brokenText, code, outcome) => {
+        const pending = stuckCancel(code, brokenText);
+        const { resolver } = setup(route(
+            () => (stuck === 'api' ? pending.response : throttled()),
+            () => (stuck === 'abs' ? pending.response : html(ABS_ATTENTION))
         ));
 
-        let done = false;
-        const settled = (async () => {
-            try {
-                await resolver.lookupIds(['1706.03762']);
-                return 'resolved';
-            } catch{
-                return 'rejected';
-            } finally {
-                done = true;
-            }
-        })();
-        await drainMicrotasks();
+        const settled = await Promise.race([
+            resolver.lookupIds(['1706.03762']).then(() => 'resolved').catch(() => 'rejected'),
+            drainMicrotasks().then(() => 'stuck'),
+        ]);
 
-        // Held at the cancel: no abs request after a held API body, no settled lookup after a held abs body.
-        expect(calls).toHaveLength(held === 'api' ? 1 : 2);
-        expect(done).toBe(false);
-        pending.release();
-        expect(await settled).toBe(outcome);
+        expect(settled).toBe(outcome);
+        expect(pending.cancel).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -995,6 +1024,32 @@ describe('ArxivResolver Retry-After', () => {
 
         expect(early.message).toContain('backing off (Retry-After)');
         expect(found.has('1706.03762')).toBe(true);
+        expect(absHits).toBe(2);
+    });
+
+    test('a later shorter abs Retry-After does not shorten an existing abs cooldown', async () => {
+        const first = deferred<Response>();
+        const started = deferred<void>();
+        let absHits = 0;
+        const { resolver, clock } = setup(route(throttled, async () => {
+            absHits += 1;
+            if(absHits === 1) {
+                started.resolve();
+                return first.promise;
+            }
+            return status(503, 'busy', { 'Retry-After': '600' });
+        }));
+
+        // A is in flight on its abs page; B gets the long cooldown first, then A's short one arrives.
+        const a = caught(resolver.lookupIds(['1706.03762']));
+        await started.promise;
+        await caught(resolver.lookupIds(['1706.03762']));
+        first.resolve(status(503, 'busy', { 'Retry-After': '10' }));
+        await a;
+        clock.advance(500_000 - (clock.now() - NOW));
+        const third = await caught(resolver.lookupIds(['1706.03762']));
+
+        expect(third.message).toContain('abs page for 1706.03762 backing off (Retry-After)');
         expect(absHits).toBe(2);
     });
 

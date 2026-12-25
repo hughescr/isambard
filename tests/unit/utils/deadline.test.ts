@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import { stalledResponse } from '../../helpers/stalled-response';
-import { clearDeadlineWhenBodySettles, createDeadline, deadlineFactory, discardBody } from '@/utils/deadline';
+import { clearDeadlineWhenBodySettles, createDeadline, discardBody } from '@/utils/deadline';
 
 describe('createDeadline', () => {
     beforeEach(() => {
@@ -43,40 +43,6 @@ describe('createDeadline', () => {
         deadline.clear();
 
         expect(deadline.signal.aborted).toBe(true);
-        expect(jest.getTimerCount()).toBe(0);
-    });
-});
-
-describe('deadlineFactory', () => {
-    beforeEach(() => {
-        jest.useFakeTimers();
-    });
-
-    afterEach(() => {
-        jest.useRealTimers();
-    });
-
-    it('builds real cancellable deadlines when nothing is injected', () => {
-        const deadline = deadlineFactory(undefined)(500);
-        expect(jest.getTimerCount()).toBe(1);
-
-        deadline.clear();
-
-        expect(jest.getTimerCount()).toBe(0);
-    });
-
-    it('wraps an injected signal source, passing the duration through, with a clear() that does nothing', () => {
-        const seen: number[] = [];
-        const controller = new AbortController();
-        const deadline = deadlineFactory((ms) => {
-            seen.push(ms);
-            return controller.signal;
-        })(250);
-
-        deadline.clear();
-
-        expect(seen).toEqual([250]);
-        expect(deadline.signal).toBe(controller.signal);
         expect(jest.getTimerCount()).toBe(0);
     });
 });

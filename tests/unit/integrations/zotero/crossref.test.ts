@@ -10,17 +10,8 @@ const ACCESSED = '2026-09-27 12:00:00';
 
 function setup(handler: FakeHandler, mailto?: string) {
     const { fetch, calls } = recordingFetch(handler);
-    const signals: number[] = [];
-    const resolver = new CrossrefResolver({
-        fetch,
-        now:           () => NOW,
-        timeoutSignal: (ms) => {
-            signals.push(ms);
-            return new AbortController().signal;
-        },
-        ...mailto === undefined ? {} : { mailto },
-    });
-    return { resolver, calls, signals };
+    const resolver = new CrossrefResolver({ fetch, now: () => NOW, ...mailto === undefined ? {} : { mailto } });
+    return { resolver, calls };
 }
 
 async function caught(promise: Promise<unknown>): Promise<ZoteroMetadataError> {
@@ -43,7 +34,7 @@ function worksResponse(items: unknown[]): Response {
 
 describe('CrossrefResolver request', () => {
     test('sends one filtered request for every DOI with rows and the select list', async () => {
-        const { resolver, calls, signals } = setup(() => json(okFixture));
+        const { resolver, calls } = setup(() => json(okFixture));
 
         await resolver.lookupDois(['10.1038/nature14539', '10.1101/2020.03.22.002386', '10.9999/nonexistent.xyz']);
 
@@ -55,7 +46,6 @@ describe('CrossrefResolver request', () => {
         expect(url.searchParams.get('select')).toBe(CROSSREF_SELECT);
         expect(calls[0].headers.get('Accept')).toBe('application/json');
         expect(calls[0].headers.get('User-Agent')).toBe('Isambard (+https://github.com/hughescr/isambard)');
-        expect(signals).toEqual([30_000]);
     });
 
     test('a configured mailto joins the user agent for the polite pool', async () => {
@@ -80,7 +70,7 @@ describe('CrossrefResolver request', () => {
 
     test('stamps accessDate in Zotero\'s form with the milliseconds dropped, never toISOString\'s', async () => {
         const { fetch } = recordingFetch(() => worksResponse([work({})]));
-        const resolver = new CrossrefResolver({ fetch, now: () => Date.UTC(2026, 8, 28, 23, 15, 51, 133), timeoutSignal: () => new AbortController().signal });
+        const resolver = new CrossrefResolver({ fetch, now: () => Date.UTC(2026, 8, 28, 23, 15, 51, 133) });
 
         const found = await resolver.lookupDois(['10.1234/x']);
 
@@ -209,6 +199,14 @@ describe('CrossrefResolver responses', () => {
         expect(preprint.pdfCandidates).toEqual([]);
     });
 
+    test('works are keyed by their lowercased DOI', async () => {
+        const { resolver } = setup(() => worksResponse([work({ DOI: '10.1234/ABC.Def' })]));
+
+        const found = await resolver.lookupDois(['10.1234/abc.def']);
+
+        expect([...found.keys()]).toEqual(['10.1234/abc.def']);
+    });
+
     test('a DOI missing from a successful response is simply absent (not found)', async () => {
         const { resolver } = setup(() => worksResponse([]));
 
@@ -222,12 +220,15 @@ describe('CrossrefResolver responses', () => {
         const error = await caught(resolver.lookupDois(['10.1038/nature14539']));
 
         expect(error.message).toStartWith('Crossref rejected the request: Select \'subtype\' specified but there is no such select for this route.');
-        expect(error.message.length).toBeLessThanOrEqual('Crossref rejected the request: '.length + 300);
+        expect(error.message).toHaveLength('Crossref rejected the request: '.length + 300);
         expect(error.context).toEqual({ source: 'crossref', status: 400, reason: 'request rejected' });
     });
 
-    test('a failed status without a message still reads as a rejection', async () => {
-        const { resolver } = setup(() => json({ status: 'failed' }, { status: 200 }));
+    test.each([
+        ['without a message', { status: 'failed' }],
+        ['whose message list holds null', { status: 'failed', message: [null] }],
+    ])('a failed status %s still reads as a rejection', async (_label, body) => {
+        const { resolver } = setup(() => json(body, { status: 200 }));
 
         const error = await caught(resolver.lookupDois(['10.1038/nature14539']));
 
@@ -269,8 +270,8 @@ describe('CrossrefResolver responses', () => {
         expect(error.message).toBe('unexpected Crossref response shape');
     });
 
-    test('a non-JSON success body is an unexpected shape', async () => {
-        const { resolver } = setup(() => status(200, '<html>'));
+    test.each(['<html>', 'null'])('the success body %p is an unexpected shape', async (body) => {
+        const { resolver } = setup(() => status(200, body));
 
         const error = await caught(resolver.lookupDois(['10.1038/x']));
         expect(error.message).toBe('unexpected Crossref response shape');
@@ -342,6 +343,7 @@ describe('Crossref type mapping', () => {
 
     test.each([
         [[[2015]], '2015'],
+        [[[5]], '5'],
         [[[2015, 5]], '2015-05'],
         [[[2015, 5, 7]], '2015-05-07'],
         [[[2015, 12, 31]], '2015-12-31'],
@@ -360,7 +362,7 @@ describe('Crossref type mapping', () => {
     test('organisation authors use a single name; editors are kept only for books and sections', async () => {
         const people = {
             author: [{ given: 'Ada', family: 'Lovelace' }, { name: 'The Consortium' }, { family: 'Mononym' }, {}],
-            editor: [{ given: 'Ed', family: 'Itor' }],
+            editor: [{ given: 'Ed', family: 'Itor' }, { name: 'Editorial Board' }],
         };
 
         const article = await mapOne({ type: 'journal-article', ...people });
@@ -373,7 +375,7 @@ describe('Crossref type mapping', () => {
         for(const type of ['book', 'book-chapter']) {
             // eslint-disable-next-line no-await-in-loop -- two sequential cases of one assertion
             const item = await mapOne({ type, ...people });
-            expect(item.creators.at(-1)).toEqual({ creatorType: 'editor', firstName: 'Ed', lastName: 'Itor' });
+            expect(item.creators.slice(-2)).toEqual([{ creatorType: 'editor', firstName: 'Ed', lastName: 'Itor' }, { creatorType: 'editor', name: 'Editorial Board' }]);
         }
     });
 
@@ -387,6 +389,7 @@ describe('Crossref type mapping', () => {
                 { name: '', given: ' Given Only ' },
                 { name: ' ', given: 'Fallback' },
                 { name: ' Org ', given: 'Ignored' },
+                { name: ' ', given: 'Ada', family: 'Lovelace' },
             ],
         });
 
@@ -394,13 +397,17 @@ describe('Crossref type mapping', () => {
             { creatorType: 'author', name: ' Given Only ' },
             { creatorType: 'author', name: 'Fallback' },
             { creatorType: 'author', name: ' Org ' },
+            { creatorType: 'author', firstName: 'Ada', lastName: 'Lovelace' },
         ]);
     });
 
-    test('a JATS abstract becomes plain text with paragraphs separated', async () => {
-        const item = await mapOne({ 'abstract': '<jats:title>Abstract</jats:title><jats:p>One &amp; <jats:italic>two</jats:italic></jats:p>\n<jats:p>Three</jats:p><jats:sec><jats:p>Four</jats:p></jats:sec>' });
+    test.each([
+        ['<jats:title>Abstract</jats:title><jats:p>One &amp; <jats:italic>two</jats:italic></jats:p>\n<jats:p>Three</jats:p><jats:sec><jats:p>Four</jats:p></jats:sec>', 'Abstract One & two Three Four'],
+        ['A<jats:p>B</jats:p>C', 'A B C'],
+    ])('the JATS abstract %p becomes plain text with paragraphs separated', async (abstract, expected) => {
+        const item = await mapOne({ abstract });
 
-        expect(item.fields.abstractNote).toBe('Abstract One & two Three Four');
+        expect(item.fields.abstractNote).toBe(expected);
     });
 
     test('an empty abstract or title is left out', async () => {

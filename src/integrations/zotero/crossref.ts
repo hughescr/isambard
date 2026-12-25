@@ -11,7 +11,7 @@ import type { MappedCreator, MappedItem } from './item-fields';
 import { zoteroTimestamp } from './timestamp';
 import type { FetchLike } from './types';
 import { ZoteroMetadataError } from '@/errors';
-import { deadlineFactory, type Deadline } from '@/utils';
+import { createDeadline } from '@/utils';
 
 /**
  * Only fields in the valid-select list Crossref itself returned (2026-09-27). `select` stays because
@@ -24,13 +24,12 @@ const USER_AGENT = 'Isambard (+https://github.com/hughescr/isambard';
 const MAX_REASON_CHARS = 300;
 
 export interface CrossrefDeps {
-    fetch?:         FetchLike
+    fetch?:     FetchLike
     /** Sent in the User-Agent so requests join Crossref's polite pool. */
-    mailto?:        string
-    now?:           () => number
+    mailto?:    string
+    now?:       () => number
     /** Default 30 s. */
-    timeoutMs?:     number
-    timeoutSignal?: (ms: number) => AbortSignal
+    timeoutMs?: number
 }
 
 const personSchema = z.looseObject({
@@ -233,7 +232,6 @@ export class CrossrefResolver {
     readonly #userAgent: string;
     readonly #now:       () => number;
     readonly #timeoutMs: number;
-    readonly #deadline:  (ms: number) => Deadline;
 
     constructor(deps: CrossrefDeps) {
         // Stryker disable next-line all: production default; tests always inject a fake fetch (no network in tests)
@@ -242,7 +240,6 @@ export class CrossrefResolver {
         this.#userAgent = `${USER_AGENT}${contact})`;
         this.#now = deps.now ?? (() => Date.now());
         this.#timeoutMs = deps.timeoutMs ?? 30_000;
-        this.#deadline = deadlineFactory(deps.timeoutSignal);
     }
 
     /**
@@ -262,7 +259,7 @@ export class CrossrefResolver {
         let response: Response;
         let text: string;
         // The deadline covers reading the body too, so it stands down only once the body is in
-        const deadline = this.#deadline(this.#timeoutMs);
+        const deadline = createDeadline(this.#timeoutMs);
         try {
             try {
                 response = await this.#fetch(url.href, {

@@ -48,6 +48,21 @@ describe('parseCitationMeta', () => {
         });
     });
 
+    test('an author name splits at its first comma, else at its last space', () => {
+        const meta = parseCitationMeta(page('<meta name="citation_author" content="Doe, Jr., John"><meta name="citation_author" content="John Ronald Tolkien">'), PAGE, ACCESSED);
+
+        expect(meta.item.creators).toEqual([
+            { creatorType: 'author', firstName: 'Jr., John', lastName: 'Doe' },
+            { creatorType: 'author', firstName: 'John Ronald', lastName: 'Tolkien' },
+        ]);
+    });
+
+    test('a meta tag with both a name and a property is filed under its name', () => {
+        const meta = parseCitationMeta(page('<meta name="citation_doi" property="og:other" content="10.1234/x">'), PAGE, ACCESSED);
+
+        expect(meta.doi).toBe('10.1234/x');
+    });
+
     test('a conference title gives a conference paper; a lone first page is the page range', () => {
         const meta = parseCitationMeta(page(`
             <META NAME="Citation_Title" CONTENT="Attention">

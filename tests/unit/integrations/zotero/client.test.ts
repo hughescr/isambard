@@ -1,11 +1,13 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
     API,
     FakeZoteroServer,
     LIBRARY,
+    STORAGE,
     TEST_API_KEY,
     fakeKey,
+    hangingFetch,
     json,
     status,
     type RecordedCall
@@ -18,10 +20,15 @@ import {
     ZoteroQuotaError,
     ZoteroServerError
 } from '@/errors';
-import { ZoteroClient } from '@/integrations/zotero/client';
+import { ZOTERO_KEY_PATTERN, ZoteroClient, newZoteroKey } from '@/integrations/zotero/client';
 import type { ZoteroItemData } from '@/integrations/zotero/types';
 
 const servers: FakeZoteroServer[] = [];
+
+afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+});
 
 afterAll(() => {
     // Every API call anywhere in this suite stayed inside the group library or the template endpoint.
@@ -39,12 +46,11 @@ function setup(configure?: (server: FakeZoteroServer) => void, readConcurrency?:
     servers.push(server);
     configure?.(server);
     const client = new ZoteroClient({
-        apiKey:        TEST_API_KEY,
-        groupId:       6_692_257,
-        fetch:         server.fetch,
-        sleep:         server.clock.sleep,
-        now:           server.clock.now,
-        timeoutSignal: () => new AbortController().signal,
+        apiKey:  TEST_API_KEY,
+        groupId: 6_692_257,
+        fetch:   server.fetch,
+        sleep:   server.clock.sleep,
+        now:     server.clock.now,
         ...readConcurrency === undefined ? {} : { readConcurrency },
     });
     return { server, client };
@@ -74,6 +80,28 @@ function posts(server: FakeZoteroServer): RecordedCall[] {
 function addItems(server: FakeZoteroServer, count: number, extra: (i: number) => Record<string, unknown> = () => ({})): string[] {
     return Array.from({ length: count }, (_, i) => server.addItem({ key: fakeKey(i), title: `T${i}`, ...extra(i) }).key);
 }
+
+/** Answers the first call that `matches` with HTTP 500; every other call goes on. Counts the matching calls. */
+function failFirst(matches: (call: RecordedCall) => boolean) {
+    const attempts = { count: 0 };
+    const answer = (call: RecordedCall): Response | undefined => {
+        if(!matches(call)) {
+            return undefined;
+        }
+        attempts.count++;
+        return attempts.count === 1 ? status(500, 'boom') : undefined;
+    };
+    return { attempts, answer };
+}
+
+test('newZoteroKey draws valid keys from the whole Zotero alphabet', () => {
+    const keys = Array.from({ length: 200 }, () => newZoteroKey());
+
+    expect(keys.filter(key => !ZOTERO_KEY_PATTERN.test(key))).toEqual([]);
+    expect(new Set(keys).size).toBe(200);
+    // 1,600 draws miss one of 33 characters with a probability of about 1e-20.
+    expect(new Set(keys.join('')).size).toBe(33);
+});
 
 describe('ZoteroClient reads', () => {
     test('searchItems reads top-level items with every filter, tags repeated for AND', async () => {
@@ -134,6 +162,8 @@ describe('ZoteroClient reads', () => {
 
     test.each([
         ['searchItems', (client: ZoteroClient) => client.searchItems({ limit: 25, start: 0, sort: 'title', direction: 'asc' }), '/items/top'],
+        ['searchItems in the trash', (client: ZoteroClient) => client.searchItems({ inTrash: true, limit: 25, start: 0, sort: 'title', direction: 'asc' }), '/items/trash'],
+        ['searchItems in a collection', (client: ZoteroClient) => client.searchItems({ collectionKey: 'CLLN2345', limit: 25, start: 0, sort: 'title', direction: 'asc' }), '/collections/CLLN2345/items/top'],
         ['getItems', (client: ZoteroClient) => client.getItems(['ABCD2345']), '/items'],
         ['getChildren', (client: ZoteroClient) => client.getChildren(['ABCD2345']), '/items/ABCD2345/children'],
         ['scanTopItems', (client: ZoteroClient) => client.scanTopItems(), '/items/top'],
@@ -149,11 +179,33 @@ describe('ZoteroClient reads', () => {
         expect(error.context).toEqual({ path });
     });
 
-    test('searchItems rejects a malformed collection key before sending', async () => {
+    // A lowercase key is a harmless path, so only the client's own key check can refuse it.
+    test.each([
+        ['searchItems', (client: ZoteroClient) => client.searchItems({ collectionKey: 'abcd2345', limit: 1, start: 0, sort: 'title', direction: 'asc' })],
+        ['getItems', (client: ZoteroClient) => client.getItems(['abcd2345'])],
+        ['getChildren', (client: ZoteroClient) => client.getChildren(['abcd2345'])],
+        ['uploadAttachmentFile', (client: ZoteroClient) => client.uploadAttachmentFile('abcd2345', { bytes: new Uint8Array(1), filename: 'a.pdf', contentType: 'application/pdf', mtimeMs: 1 })],
+        ['downloadAttachmentFile', (client: ZoteroClient) => client.downloadAttachmentFile('abcd2345', 10)],
+    ] as [string, (client: ZoteroClient) => Promise<unknown>][])('%s rejects a malformed key by name before sending', async (_label, run) => {
         const { server, client } = setup();
 
-        expect(await caught(client.searchItems({ collectionKey: '../x', limit: 1, start: 0, sort: 'title', direction: 'asc' }))).toBeInstanceOf(InvariantViolationError);
+        const error = await caught(run(client)) as InvariantViolationError;
+
+        expect(error).toBeInstanceOf(InvariantViolationError);
+        expect(error.message).toBe('Invariant violated in ZoteroClient: invalid Zotero key "abcd2345"');
         expect(server.calls).toHaveLength(0);
+    });
+
+    test('a read is repeated after a transient server error', async () => {
+        const { attempts, answer } = failFirst(call => pathOf(call) === '/items/top');
+        const { client } = setup((s) => {
+            s.override = answer;
+        });
+
+        const result = await client.searchItems({ limit: 25, start: 0, sort: 'title', direction: 'asc' });
+
+        expect(result.totalResults).toBe(0);
+        expect(attempts.count).toBe(2);
     });
 
     test('getItems reads 30 keys in one request with an explicit limit of 50', async () => {
@@ -198,24 +250,29 @@ describe('ZoteroClient reads', () => {
         expect(result.items[0]?.data.deleted).toBe(1);
     });
 
-    test('getItems throws rather than reporting keys missing when a chunk comes back short', async () => {
+    test('getItems reports a key asked for twice and not found as missing once', async () => {
+        const { client } = setup();
+
+        expect(await client.getItems([fakeKey(1), fakeKey(1)])).toEqual({ items: [], missing: [fakeKey(1)] });
+    });
+
+    test.each([0, 2])('getItems throws rather than reporting keys missing when only %d of 3 come back', async (returned) => {
         const { client } = setup((s) => {
             addItems(s, 3);
-            s.override = () => json([], { headers: { 'Total-Results': '3' } });
+            s.override = () => json([...s.items.values()].slice(0, returned), { headers: { 'Total-Results': '3' } });
         });
 
         const error = await caught(client.getItems([fakeKey(0), fakeKey(1), fakeKey(2)])) as ZoteroError;
 
         expect(error).toBeInstanceOf(ZoteroError);
-        expect(error.message).toBe('incomplete keyed read from /items: Zotero reported 3 results but returned 0');
+        expect(error.message).toBe(`incomplete keyed read from /items: Zotero reported 3 results but returned ${returned}`);
+        expect(error.context).toEqual({ path: '/items' });
     });
 
-    test('getItems rejects malformed keys before sending', async () => {
+    test.each(['ABCD234O', 'ABCD23456', 'ABCD2345 '])('getItems rejects the malformed key %p before sending', async (key) => {
         const { server, client } = setup();
 
-        expect(await caught(client.getItems(['abcd2345']))).toBeInstanceOf(InvariantViolationError);
-        expect(await caught(client.getItems(['ABCD234O']))).toBeInstanceOf(InvariantViolationError);
-        expect(await caught(client.getItems(['ABCD23456']))).toBeInstanceOf(InvariantViolationError);
+        expect(await caught(client.getItems([key]))).toBeInstanceOf(InvariantViolationError);
         expect(server.calls).toHaveLength(0);
     });
 
@@ -288,9 +345,11 @@ describe('ZoteroClient reads', () => {
             s.addItem({ key: 'EMPT2345' });
         });
 
-        const children = await client.getChildren(['PDFK2345', 'EMPT2345']);
+        const children = await client.getChildren(['PDFK2345', 'EMPT2345', 'PDFK2345']);
 
-        expect(children.get('PDFK2345')).toHaveLength(130);
+        // In page order, and a parent named twice is read once.
+        expect(children.get('PDFK2345')!.map(item => item.key)).toEqual(Array.from({ length: 130 }, (_, i) => fakeKey(i)));
+        expect([...children.keys()]).toEqual(['PDFK2345', 'EMPT2345']);
         expect(children.get('EMPT2345')).toEqual([]);
         const pdfCalls = server.calls.filter(call => pathOf(call) === '/items/PDFK2345/children');
         expect(pdfCalls.map(call => params(call).get('start'))).toEqual(['0', '100']);
@@ -331,6 +390,21 @@ describe('ZoteroClient reads', () => {
         const error = await caught(client.getChildren(['PDFK2345'])) as ZoteroError;
 
         expect(error.message).toBe('incomplete paged read from /items/PDFK2345/children: got 100 of 150');
+        expect(error.context).toEqual({ path: '/items/PDFK2345/children' });
+    });
+
+    test('a paged read keeps going while pages come back short but not empty', async () => {
+        const keys = [fakeKey(10), fakeKey(11), fakeKey(12)];
+        const { client } = setup((s) => {
+            s.override = (call) => {
+                const key = keys[Number(params(call).get('start'))];
+                return json([{ key, version: 1, data: { key, version: 1, name: 'C', parentCollection: false } }], { headers: { 'Total-Results': '3' } });
+            };
+        });
+
+        const collections = await client.listCollections({ includeTrashed: false });
+
+        expect(collections.map(collection => collection.key)).toEqual(keys);
     });
 
     test('listCollections pages every collection, optionally including the trash', async () => {
@@ -468,6 +542,7 @@ describe('ZoteroClient reads', () => {
 
         const error = await caught(client.scanTopItems()) as ZoteroError;
 
+        expect(error).toBeInstanceOf(ZoteroError);
         expect(error.message).toBe('library changed during duplicate check; retry');
         expect(server.calls).toHaveLength(4);
     });
@@ -504,6 +579,7 @@ describe('ZoteroClient reads', () => {
         const error = await caught(client.scanTopItems()) as ZoteroError;
 
         expect(error.message).toBe('Zotero did not report a library version for /items/top');
+        expect(error.context).toEqual({ path: '/items/top' });
     });
 
     test('getItemTemplate is memoised per item type and hands out copies', async () => {
@@ -520,6 +596,17 @@ describe('ZoteroClient reads', () => {
         expect(second).toEqual({ itemType: 'book', title: '', tags: [] });
         expect(server.calls).toHaveLength(2);
         expect(server.calls[0].url).toBe(`${API}/items/new?itemType=book`);
+    });
+
+    test('getItemTemplate is repeated after a transient server error', async () => {
+        const { attempts, answer } = failFirst(call => pathOf(call) === '/items/new');
+        const { client } = setup((s) => {
+            s.templates.set('book', { itemType: 'book' });
+            s.override = answer;
+        });
+
+        expect(await client.getItemTemplate('book')).toEqual({ itemType: 'book' });
+        expect(attempts.count).toBe(2);
     });
 
     test('a failed template read is not memoised', async () => {
@@ -573,14 +660,15 @@ describe('ZoteroClient batch creates', () => {
                 writes++;
                 return writes === 2
                     ? json({ successful: {}, unchanged: { '1': 'UNCH2345' }, failed: { '0': { key: 'FAIL2345', code: 400, message: 'bad field' }, '2': { code: 413, message: 'too big' } } })
-                    : json({ successful: {} });
+                    : json({ successful: {}, unchanged: { '0': 'FRST2345' } });
             };
         });
 
         const result = await client.createItems(Array.from({ length: 53 }, () => ({ itemType: 'book' })));
 
-        expect(result.unchanged).toEqual([{ index: 51, key: 'UNCH2345' }]);
-        expect(result.failed).toEqual([
+        expect(result.unchanged).toEqual([{ index: 0, key: 'FRST2345' }, { index: 51, key: 'UNCH2345' }]);
+        // Strict: a failure without a key has no `key` property at all.
+        expect(result.failed).toStrictEqual([
             { index: 50, key: 'FAIL2345', code: 400, message: 'bad field' },
             { index: 52, code: 413, message: 'too big' },
         ]);
@@ -641,10 +729,34 @@ describe('ZoteroClient read-modify-write', () => {
             { key: 'EFGH6789', expectedVersion: 1, apply: retitle('x') },
         ]);
 
-        expect(outcomes).toEqual([
+        // Strict: an unknown detail has no property at all.
+        expect(outcomes).toStrictEqual([
             { key: 'ABCD2345', status: 'conflict', expectedVersion: 1, currentVersion: 3, lastModifiedBy: 'isambard' },
             { key: 'EFGH6789', status: 'conflict', expectedVersion: 1, currentVersion: 3 },
         ]);
+    });
+
+    test.each([
+        ['a username with surrounding spaces, untouched', ' alice ', undefined, ' alice '],
+        ['a username with surrounding spaces, untouched even beside a creator', ' alice ', 'bob', ' alice '],
+        ['a single-character username, untouched even beside a creator', 'a', 'bob', 'a'],
+        ['an empty username: the creator', '', 'bob', 'bob'],
+        ['a whitespace-only username: the creator', ' \t\n ', 'bob', 'bob'],
+        ['a single-space username: the creator', ' ', 'bob', 'bob'],
+        ['an empty username with no creator: nobody', '', undefined, undefined],
+        ['a whitespace-only username with an empty creator: nobody', '  ', '', undefined],
+        ['an empty username with a whitespace-only creator: nobody', '', '  ', undefined],
+    ])('a conflict reports the last modifier as %s', async (_label, username, creator, expected) => {
+        const { client } = setup((s) => {
+            s.addItem({ key: 'ABCD2345', version: 5 }, {
+                lastModifiedByUser: { username },
+                ...creator === undefined ? {} : { createdByUser: { username: creator } },
+            });
+        });
+
+        const outcomes = await client.modifyItems([{ key: 'ABCD2345', expectedVersion: 4, apply: retitle('x') }]);
+
+        expect(outcomes).toStrictEqual([{ key: 'ABCD2345', status: 'conflict', expectedVersion: 4, currentVersion: 5, ...expected === undefined ? {} : { lastModifiedBy: expected } }]);
     });
 
     test('writes the full fresh object with its version and reports the new version', async () => {
@@ -853,15 +965,65 @@ describe('ZoteroClient read-modify-write', () => {
         expect(server.calls.map(call => call.method)).toEqual(['GET', 'POST']);
     });
 
-    test('other per-object failures are reported with their code and message', async () => {
-        const { client } = setup((s) => {
-            s.addItem({ key: 'ABCD2345', version: 7 });
-            s.override = call => (call.method === 'POST' ? json({ failed: { '0': { key: 'ABCD2345', code: 400, message: "Invalid field 'bogus'" } } }) : undefined);
+    test('a whole-chunk conflict is re-read in the order the chunks were written', async () => {
+        let keys: string[] = [];
+        const { server, client } = setup((s) => {
+            keys = addItems(s, 51);
+            s.override = call => (call.method === 'POST' ? status(412, 'Library has been modified', { 'Last-Modified-Version': '20' }) : undefined);
+        }, 1);
+
+        await client.modifyItems(keys.map(key => ({ key, apply: retitle('new') })));
+
+        const gets = server.calls.filter(call => call.method === 'GET');
+        expect(gets).toHaveLength(4);
+        expect(params(gets[2]).get('itemKey')).toBe(keys.slice(0, 50).join(','));
+        expect(params(gets[3]).get('itemKey')).toBe(keys[50]);
+    });
+
+    test('only the objects of a chunk that conflicted are re-read, in write order', async () => {
+        const { server, client } = setup((s) => {
+            for(const key of ['AAAA2345', 'BBBB2345', 'CCCC2345']) {
+                s.addItem({ key, version: 1 });
+            }
+            s.override = call => (call.method === 'POST'
+                ? json({
+                    successful: { '1': { key: 'BBBB2345', version: 2, data: { key: 'BBBB2345', version: 2, itemType: 'book' } } },
+                    failed:     {
+                        '0': { key: 'AAAA2345', code: 412, message: 'modified' },
+                        '2': { key: 'CCCC2345', code: 412, message: 'modified' },
+                    },
+                })
+                : undefined);
         });
 
-        const outcomes = await client.modifyItems([{ key: 'ABCD2345', apply: data => ({ ...data, bogus: 'x' }) }]);
+        await client.modifyItems(['AAAA2345', 'BBBB2345', 'CCCC2345'].map(key => ({ key, apply: retitle('x') })));
 
-        expect(outcomes).toEqual([{ key: 'ABCD2345', status: 'failed', code: 400, message: "Invalid field 'bogus'" }]);
+        const gets = server.calls.filter(call => call.method === 'GET');
+        expect(gets).toHaveLength(2);
+        expect(params(gets[1]).get('itemKey')).toBe('AAAA2345,CCCC2345');
+    });
+
+    test('other per-object failures are reported for the right object, with their code and message', async () => {
+        const { client } = setup((s) => {
+            s.addItem({ key: 'ABCD2345', version: 7 });
+            s.addItem({ key: 'EFGH6789', version: 7 });
+            s.override = call => (call.method === 'POST'
+                ? json({
+                    successful: { '0': { key: 'ABCD2345', version: 8, data: { key: 'ABCD2345', version: 8, itemType: 'book' } } },
+                    failed:     { '1': { key: 'EFGH6789', code: 400, message: "Invalid field 'bogus'" } },
+                })
+                : undefined);
+        });
+
+        const outcomes = await client.modifyItems([
+            { key: 'ABCD2345', apply: retitle('x') },
+            { key: 'EFGH6789', apply: data => ({ ...data, bogus: 'x' }) },
+        ]);
+
+        expect(outcomes).toEqual([
+            { key: 'ABCD2345', status: 'updated', version: 8, data: { key: 'ABCD2345', version: 8, itemType: 'book' } },
+            { key: 'EFGH6789', status: 'failed', code: 400, message: "Invalid field 'bogus'" },
+        ]);
     });
 
     test('a write Zotero does not account for is reported as failed', async () => {
@@ -887,9 +1049,11 @@ describe('ZoteroClient read-modify-write', () => {
     test('a key may appear only once in a batch', async () => {
         const { server, client } = setup();
 
-        const error = await caught(client.modifyItems([{ key: 'ABCD2345', apply: retitle('a') }, { key: 'ABCD2345', apply: retitle('b') }])) as ZoteroError;
+        const error = await caught(client.modifyItems(['EFGH6789', 'ABCD2345', 'ABCD2345'].map(key => ({ key, apply: retitle('a') })))) as ZoteroError;
 
+        expect(error).toBeInstanceOf(ZoteroError);
         expect(error.message).toBe('ABCD2345 appears more than once in one batch; combine the edits');
+        expect(error.context).toEqual({ key: 'ABCD2345' });
         expect(server.calls).toHaveLength(0);
     });
 
@@ -944,15 +1108,25 @@ describe('ZoteroClient read-modify-write', () => {
         expect((JSON.parse(posts(server)[1].bodyText!) as { deleted: unknown }[])[0]?.deleted).toBe(false);
     });
 
-    test('setCollectionsDeleted trashes a collection with the deleted flag', async () => {
+    test.each(['1', 'yes', 2])('an item with deleted %p is not in the trash, so restoring it writes nothing', async (deleted) => {
         const { server, client } = setup((s) => {
-            s.addCollection({ key: 'CLLN2345', version: 2 });
+            s.addItem({ key: 'ABCD2345', deleted });
         });
 
-        const outcomes = await client.setCollectionsDeleted([{ key: 'CLLN2345', expectedVersion: 2 }], true);
+        expect(await client.setItemsDeleted([{ key: 'ABCD2345' }], false)).toEqual([{ key: 'ABCD2345', status: 'unchanged' }]);
+        expect(posts(server)).toHaveLength(0);
+    });
 
-        expect(outcomes[0]?.status).toBe('updated');
-        expect((JSON.parse(posts(server)[0].bodyText!) as { deleted: unknown }[])[0]?.deleted).toBe(true);
+    test('setCollectionsDeleted trashes a collection with the deleted flag, and leaves a trashed one unchanged', async () => {
+        const { server, client } = setup((s) => {
+            s.addCollection({ key: 'CLLN2345', version: 2 });
+            s.addCollection({ key: 'TRSH2345', version: 2, deleted: true });
+        });
+
+        const outcomes = await client.setCollectionsDeleted([{ key: 'CLLN2345', expectedVersion: 2 }, { key: 'TRSH2345', expectedVersion: 2 }], true);
+
+        expect(outcomes.map(outcome => outcome.status)).toEqual(['updated', 'unchanged']);
+        expect((JSON.parse(posts(server)[0].bodyText!) as { key: string, deleted: unknown }[]).map(o => [o.key, o.deleted])).toEqual([['CLLN2345', true]]);
     });
 });
 
@@ -961,11 +1135,12 @@ describe('ZoteroClient file upload', () => {
     const MD5 = createHash('md5').update(PDF).digest('hex');
     const file = { bytes: PDF, filename: 'paper.pdf', contentType: 'application/pdf' as const, mtimeMs: 1_700_000_000_123.7 };
 
-    function uploadServer(steps: { authorize?: Response, storage?: Response, register?: Response }) {
+    function uploadServer(steps: { authorize?: Response, storage?: Response | Response[], register?: Response }) {
+        const storageAnswers = [steps.storage ?? []].flat();
         return setup((s) => {
             s.override = (call) => {
                 if(call.url === 'https://storage.test/upload') {
-                    return steps.storage ?? status(201);
+                    return storageAnswers.shift() ?? status(201);
                 }
                 if(pathOf(call) === '/items/ATTC2345/file') {
                     return call.bodyText?.startsWith('upload=')
@@ -1040,8 +1215,65 @@ describe('ZoteroClient file upload', () => {
         expect(server.calls).toHaveLength(2);
     });
 
-    test('a non-https upload URL is refused before anything is sent to it', async () => {
-        const { server, client } = uploadServer({ authorize: json({ url: 'http://storage.test/upload', contentType: 'x', prefix: '', suffix: '', uploadKey: 'K' }) });
+    test.each([
+        ['authorisation', { authorize: status(500, 'boom') }, 1],
+        ['registration', { register: status(500, 'boom') }, 3],
+    ])('a server error on %s is not repeated, because the write may have been applied', async (_label, steps, calls) => {
+        const { server, client } = uploadServer(steps);
+
+        const error = await caught(client.uploadAttachmentFile('ATTC2345', file)) as ZoteroServerError;
+
+        expect(error).toBeInstanceOf(ZoteroServerError);
+        expect(error.message).toContain('may or may not have been applied');
+        expect(server.calls).toHaveLength(calls);
+    });
+
+    test('the transfer to storage is repeated after a transient server error', async () => {
+        const { server, client } = uploadServer({ storage: status(500, 'boom') });
+
+        expect(await client.uploadAttachmentFile('ATTC2345', file)).toBe('uploaded');
+        expect(server.calls.filter(call => call.url === `${STORAGE}/upload`)).toHaveLength(2);
+    });
+
+    describe('when discarding the storage answer fails, its status alone decides', () => {
+        /** An answer whose `cancel` rejects. It never closes: a closed stream does not run `cancel`. */
+        function uncancellable(code: number, headers: Record<string, string> = {}) {
+            const cancel = mock(() => Promise.reject(new Error('cancel boom')));
+            return { response: new Response(new ReadableStream({ cancel }), { status: code, headers }), cancel };
+        }
+
+        test('an accepted upload is registered', async () => {
+            const { response, cancel } = uncancellable(201);
+            const { server, client } = uploadServer({ storage: response });
+
+            expect(await client.uploadAttachmentFile('ATTC2345', file)).toBe('uploaded');
+            expect(cancel).toHaveBeenCalledTimes(1);
+            expect(posts(server).at(-1)!.bodyText).toBe('upload=UPKEY');
+        });
+
+        test('a refused upload is upload_failed', async () => {
+            const { response, cancel } = uncancellable(400);
+            const { client } = uploadServer({ storage: response });
+
+            const error = await caught(client.uploadAttachmentFile('ATTC2345', file)) as ZoteroFileError;
+
+            expect(error.message).toBe('Uploading the file for ATTC2345 to Zotero storage failed (HTTP 400)');
+            expect(cancel).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([429, 503])('an upload put off with HTTP %d is repeated and registered', async (code) => {
+            const { response, cancel } = uncancellable(code, { 'Retry-After': '1' });
+            const { server, client } = uploadServer({ storage: [response, status(201)] });
+
+            expect(await client.uploadAttachmentFile('ATTC2345', file)).toBe('uploaded');
+            expect(cancel).toHaveBeenCalledTimes(1);
+            expect(server.calls.filter(call => call.url === `${STORAGE}/upload`)).toHaveLength(2);
+            expect(posts(server).at(-1)!.bodyText).toBe('upload=UPKEY');
+        });
+    });
+
+    test.each(['http://storage.test/upload', 'http://evil.test/a?x=https://y'])('the non-https upload URL %p is refused before anything is sent to it', async (url) => {
+        const { server, client } = uploadServer({ authorize: json({ url, contentType: 'x', prefix: '', suffix: '', uploadKey: 'K' }) });
 
         const error = await caught(client.uploadAttachmentFile('ATTC2345', file)) as ZoteroFileError;
 
@@ -1063,13 +1295,6 @@ describe('ZoteroClient file upload', () => {
         const { client } = uploadServer({ authorize: status(403) });
 
         expect(await caught(client.uploadAttachmentFile('ATTC2345', file))).toBeInstanceOf(ZoteroAuthError);
-    });
-
-    test('a malformed attachment key is rejected before sending', async () => {
-        const { server, client } = uploadServer({});
-
-        expect(await caught(client.uploadAttachmentFile('../../x', file))).toBeInstanceOf(InvariantViolationError);
-        expect(server.calls).toHaveLength(0);
     });
 });
 
@@ -1112,7 +1337,40 @@ describe('ZoteroClient.cleanupPlaceholders', () => {
             { key: 'EDIT2345', outcome: 'changed', detail: 'attachment changed concurrently; left as is' },
             { key: 'SAME2345', outcome: 'changed', detail: 'attachment changed concurrently; left as is' },
         ]);
+        // One read decides all three: none reaches the trash write, which would read again.
+        expect(server.calls).toHaveLength(1);
         expect(posts(server)).toHaveLength(0);
+    });
+
+    test('outcomes follow the order of the entries, not the order they were decided in', async () => {
+        const { client } = setup((s) => {
+            s.addItem({ key: 'ATTC2345', version: 5, itemType: 'attachment' });
+            s.addItem({ key: 'FNSH2345', version: 6, itemType: 'attachment', md5: OURS });
+        });
+
+        const outcomes = await client.cleanupPlaceholders([
+            { key: 'ATTC2345', createdVersion: 5, md5: OURS },
+            { key: 'FNSH2345', createdVersion: 5, md5: OURS },
+        ]);
+
+        expect(outcomes).toEqual([{ key: 'ATTC2345', outcome: 'trashed' }, { key: 'FNSH2345', outcome: 'completed' }]);
+    });
+
+    test.each([
+        // eslint-disable-next-line unicorn/error-message -- the empty message is the input under test
+        ['an Error with an empty message', new Error(''), ''],
+        ['a string', 'boom', 'boom'],
+        ['undefined', undefined, 'undefined'],
+        ['a symbol', Symbol('s'), 'Symbol(s)'],
+        ['a plain object', { a: 1 }, '[object Object]'],
+        ['a number', 42, '42'],
+    ] as [string, unknown, string][])('a re-read that rejects with %s is reported in its own words', async (_label, thrown, text) => {
+        const { client } = setup();
+        jest.spyOn(client, 'getItems').mockRejectedValueOnce(thrown);
+
+        const outcomes = await client.cleanupPlaceholders([{ key: 'ATTC2345', createdVersion: 5, md5: OURS }]);
+
+        expect(outcomes).toEqual([{ key: 'ATTC2345', outcome: 'indeterminate', detail: `could not re-read the attachment: ${text}` }]);
     });
 
     test('a failed re-read or a missing key is indeterminate and nothing is trashed', async () => {
@@ -1230,6 +1488,38 @@ describe('ZoteroClient file download', () => {
         });
     }
 
+    test('the download gets the 120-second file deadline, not the one of an API call', async () => {
+        jest.useFakeTimers();
+        const { fetch, inFlight } = hangingFetch();
+        const client = new ZoteroClient({ apiKey: TEST_API_KEY, groupId: 6_692_257, fetch, sleep: async () => {}, now: () => 0 });
+        const settled = caught(client.downloadAttachmentFile('ATTC2345', 100));
+        const signal = await inFlight;
+
+        jest.advanceTimersByTime(119_999);
+        expect(signal.aborted).toBe(false);
+        jest.advanceTimersByTime(1);
+
+        expect(signal.aborted).toBe(true);
+        expect(await settled).toBeInstanceOf(ZoteroServerError);
+    });
+
+    test.each([
+        ['from Zotero', (call: RecordedCall) => pathOf(call) === '/items/ATTC2345/file'],
+        ['from storage', (call: RecordedCall) => call.url.startsWith(STORAGE)],
+    ])('the read %s is repeated after a transient server error', async (_label, matches) => {
+        const { attempts, answer } = failFirst(matches);
+        const { client } = setup((s) => {
+            s.addItem({ key: 'ATTC2345', itemType: 'attachment' });
+            s.storeFile('ATTC2345', new TextEncoder().encode('hi'));
+            s.override = answer;
+        });
+
+        const result = await client.downloadAttachmentFile('ATTC2345', 100);
+
+        expect(new TextDecoder().decode(result.bytes)).toBe('hi');
+        expect(attempts.count).toBe(2);
+    });
+
     function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
         return new ReadableStream({
             start(controller) {
@@ -1244,7 +1534,7 @@ describe('ZoteroClient file download', () => {
     test('a 302 is followed manually, without the key, to the storage host', async () => {
         const { server, client } = downloadServer(
             status(302, '', { Location: 'https://storage.test/file?sig=abc' }),
-            new Response('%PDF-1.7 bytes', { status: 200, headers: { 'Content-Type': 'Application/PDF; charset=binary' } })
+            new Response('%PDF-1.7 bytes', { status: 200, headers: { 'Content-Type': 'Application/PDF ; charset=binary' } })
         );
 
         const result = await client.downloadAttachmentFile('ATTC2345', 1000);
@@ -1296,8 +1586,8 @@ describe('ZoteroClient file download', () => {
         expect(await caught(client.downloadAttachmentFile('ATTC2345', 10))).toBeInstanceOf(ZoteroAuthError);
     });
 
-    test('a declared Content-Length over the cap is refused before reading', async () => {
-        const { client } = downloadServer(new Response('hello world', { status: 200, headers: { 'Content-Length': '11' } }));
+    test('a declared Content-Length over the cap is refused, even when the body is shorter', async () => {
+        const { client } = downloadServer(new Response('hi', { status: 200, headers: { 'Content-Length': '11' } }));
 
         const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
 
@@ -1323,6 +1613,45 @@ describe('ZoteroClient file download', () => {
         expect(cancelled).toBe(true);
     });
 
+    describe('when discarding an answer fails, the outcome stays what its status and size say', () => {
+        /** An open answer whose `cancel` rejects. It never closes: a closed stream does not run `cancel`. */
+        function uncancellable(code: number, headers: Record<string, string> = {}) {
+            const cancel = mock(() => Promise.reject(new Error('cancel boom')));
+            const body = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    controller.enqueue(new TextEncoder().encode('123456'));
+                },
+                cancel,
+            });
+            return { response: new Response(body, { status: code, headers }), cancel };
+        }
+
+        test('a redirect is followed', async () => {
+            const { response, cancel } = uncancellable(302, { Location: 'https://storage.test/f' });
+            const { client } = downloadServer(response, new Response('ok', { status: 200 }));
+
+            const result = await client.downloadAttachmentFile('ATTC2345', 10);
+
+            expect(new TextDecoder().decode(result.bytes)).toBe('ok');
+            expect(cancel).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([
+            ['a non-200 answer', 206, {}, { reason: 'download_failed', status: 206, key: 'ATTC2345' }],
+            ['a declared size over the cap', 200, { 'Content-Length': '999' }, { reason: 'too_large', limit: 10, key: 'ATTC2345' }],
+            ['a body that passes the cap', 200, {}, { reason: 'too_large', limit: 10, key: 'ATTC2345' }],
+        ] as const)('%s is refused', async (_label, code, headers, context) => {
+            const { response, cancel } = uncancellable(code, headers);
+            const { client } = downloadServer(response);
+
+            const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
+
+            expect(error).toBeInstanceOf(ZoteroFileError);
+            expect(error.context).toEqual(context);
+            expect(cancel).toHaveBeenCalledTimes(1);
+        });
+    });
+
     test('a file of exactly the cap, in several chunks, is read whole', async () => {
         const { client } = downloadServer(new Response(streamOf(['12345', '67890']), { status: 200 }));
 
@@ -1331,23 +1660,27 @@ describe('ZoteroClient file download', () => {
         expect(new TextDecoder().decode(result.bytes)).toBe('1234567890');
     });
 
-    test('an empty body is an empty file', async () => {
-        const { client } = downloadServer(status(200));
+    test.each([
+        ['an empty', ''],
+        ['no', null],
+    ])('a file with %s body is an empty file', async (_label, body) => {
+        const { client } = downloadServer(new Response(body, { status: 200 }));
 
         const result = await client.downloadAttachmentFile('ATTC2345', 10);
         expect(result.bytes).toHaveLength(0);
     });
 
     test.each([
-        ['a non-https Location', status(302, '', { Location: 'http://storage.test/f' })],
-        ['a missing Location', status(302)],
-        ['a non-200 API status', status(204)],
-    ])('%s is download_failed', async (_label, response) => {
+        ['a non-https Location', status(302, '', { Location: 'http://storage.test/f' }), 'Zotero redirected the download of ATTC2345 to a non-https location'],
+        ['a missing Location', status(302), 'Zotero redirected the download of ATTC2345 to a non-https location'],
+        ['a non-200 API status', status(204), 'Downloading the stored file for ATTC2345 failed (HTTP 204)'],
+    ])('%s is download_failed', async (_label, response, message) => {
         const { client } = downloadServer(response);
 
         const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
 
         expect(error.reason).toBe('download_failed');
+        expect(error.message).toBe(message);
         expect(error.context.key).toBe('ATTC2345');
     });
 
@@ -1358,12 +1691,5 @@ describe('ZoteroClient file download', () => {
 
         expect(error.context).toEqual({ reason: 'download_failed', status: 403, key: 'ATTC2345' });
         expect(error.message).toBe('Downloading the stored file for ATTC2345 failed (HTTP 403)');
-    });
-
-    test('a malformed key is rejected before sending', async () => {
-        const { server, client } = downloadServer(status(200));
-
-        expect(await caught(client.downloadAttachmentFile('x/../y', 10))).toBeInstanceOf(InvariantViolationError);
-        expect(server.calls).toHaveLength(0);
     });
 });
