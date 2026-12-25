@@ -65,8 +65,8 @@ function downloadFilename(filename: string): string {
 }
 
 /**
- * The log fields that describe a failure without its message, which for a WildDuck error can carry
- * the upstream response body: the error's class name, and the HTTP status of a WildDuck error that has one.
+ * The log fields that describe a failure without its text: the error's class name, and the HTTP
+ * status of a WildDuck error that has one.
  */
 function failureFields(err: unknown): { errorName: string, upstreamStatus?: number } {
     const errorName = err instanceof Error ? err.name : typeof err;

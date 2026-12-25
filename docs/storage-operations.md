@@ -437,7 +437,7 @@ When some memories cannot be embedded (for example, the embedder throws on a par
 Some memories failed to embed; they stay pending until the next wake
 ```
 
-The line carries `failed` (how many), `firstIds` (the first ten memory ids), and `error` (the first error message). Failed memories stay pending and are tried again at the next wake. Nothing else is held back: the memories that embedded fine are stored.
+The line carries `failed` (how many), `firstIds` (the first ten memory ids), and `error` (the first error; only its name and code if it is not Isambard's own). Failed memories stay pending and are tried again at the next wake. Nothing else is held back: the memories that embedded fine are stored.
 
 A persistently broken embedder has a price. Splitting costs about two encode calls for every pending memory at each wake, and wakes come with every content-changing memory write and every hour. If the log shows this line on every pass, fix the embedder (see below) rather than waiting.
 

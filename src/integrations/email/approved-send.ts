@@ -33,8 +33,9 @@ function wildDuckFailureDetail({ status, kind }: WildDuckErrorContext): string {
 }
 
 /**
- * A failed pre-send read, re-raised with a short message of Isambard's own: the original can
- * carry WildDuck's whole response body, which would otherwise land in the action row. It keeps
+ * A failed pre-send read, re-raised with a short message of Isambard's own: the text for the
+ * reader of the original can be WildDuck's whole answer, which would otherwise land in the action
+ * row. It keeps
  * what the executor reads — a WildDuckError's class, code, status, kind and retry time,
  * a DOMException's name — so the send is classified and retried as before; anything else (a network
  * failure) becomes an EmailProcessingError, which is classified as ambiguous just as it was.

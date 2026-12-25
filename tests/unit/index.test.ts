@@ -789,7 +789,7 @@ describe('createApp', () => {
 
             const error = await staticIndexModule.createApp().catch((error_: unknown) => error_);
 
-            // The fatal log prints this message and stack as plain text (launchApp).
+            // The fatal log prints this message (launchApp).
             expect((error as Error).message).toBe('Izzy\'s identity could not be read in two attempts, so no session can open with it: Error');
             expect((error as Error).stack).not.toContain('PRIVATE');
             expect(prompts()).toEqual([]);

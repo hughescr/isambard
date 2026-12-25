@@ -156,4 +156,4 @@ A link is tied to one version of one draft, or to one message in one mailbox. It
 - The inbound page has the same strict Content-Security-Policy minus the frame: no script, no remote resource, no images.
 - Inbound attachments always download as a generic binary file (`application/octet-stream`), whatever type the sender declared, in a sandboxed response, with each invisible character, quote, backslash, line break and lone surrogate in the saved name replaced by `_` (never removed, so neighbouring characters cannot join into a new extension). **They are not scanned.** Opening a downloaded file is at your own risk; a deceptive-name finding is a hint, not a check of the file.
 - Pages are marked `no-store` and `no-referrer`, so browsers neither cache them nor leak the link to other sites.
-- The inbound handler's log lines carry the error's class name and, for a WildDuck error with one, its HTTP status, never the error message, which can hold WildDuck's response body.
+- The inbound handler's log lines carry the error's class name and, for a WildDuck error with one, its HTTP status, never the error itself.

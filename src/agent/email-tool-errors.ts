@@ -70,7 +70,7 @@ export function classifyEmailToolError(error: unknown): EmailToolErrorCode {
 
 /**
  * What to log about a failed WildDuck call: its HTTP status, else its error's name — never its
- * message, which can carry WildDuck's response body.
+ * text.
  */
 export function failureDetail(err: unknown): { status: number } | { errorName: string } {
     const status = err instanceof WildDuckError ? err.context?.status : undefined;
