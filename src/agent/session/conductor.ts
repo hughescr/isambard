@@ -378,13 +378,10 @@ export interface CreateConductorParams {
     queryFn:                   SessionQueryFn
     /**
      * Builds full Agent SDK `Options` for a fresh (`undefined`) or resumed (session id) open, once
-     * per query. `cause` is why this query is being opened — `boot` from {@link Conductor.open},
-     * `crash_reopen`/`requested_reopen` from an in-process reopen — including the fresh fallback
-     * after a failed resume, which keeps its attempt's cause. Anything built from it (the
-     * conversation's compaction boot-bundle hook, in `src/app/sessions.ts`) is bound to that one
-     * query, so a later query can never change what an earlier one's hooks see.
+     * per query, also for the fresh fallback after a failed resume. So each query gets the prompt
+     * that is current when it opens.
      */
-    buildOptions:              (resume: string | undefined, cause: SessionOpenCause) => Options
+    buildOptions:              (resume: string | undefined) => Options
     clock:                     Clock
     ledgerStore:               LedgerStore
     config:                    SessionConfig
@@ -1885,9 +1882,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * A `result` frame arriving before `system/init` is dropped: that is how a
      * failed resume reports itself (an `error_during_execution` result with no echo, then the
      * generator throws and `onClosed` rejects), and it is not the result of any turn.
-     *
-     * The plan's `cause` is handed to {@link CreateConductorParams.buildOptions} with the resume
-     * id, so the query's own hooks know why it was opened (see that field's doc).
      */
     function attemptOpen(plan: OpenPlan, outcome: SessionOpenOutcome, resumeId: string | undefined, handshakeText: string): Promise<string> {
         return new Promise((resolve, reject) => {
@@ -1899,7 +1893,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             /** True until this attempt has started its session or failed. */
             let pending = true;
             const queue = new InputQueue();
-            const options = buildOptions(resumeId, plan.cause);
+            const options = buildOptions(resumeId);
             // Counted here, at the single point where a query's options are actually built, so
             // `maybeStartRequestedReopen` can tell "a query already captured the new prompt" from
             // "every live query predates the request" without comparing handle identities.

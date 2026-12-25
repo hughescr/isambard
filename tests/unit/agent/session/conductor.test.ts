@@ -245,7 +245,7 @@ describe('createConductor', () => {
             const result = await openWith(h2, 'sess-old');
 
             expect(result).toEqual({ sessionId: 'sess-old', resumed: true, lostTasks: [] });
-            expect(buildOptions).toHaveBeenCalledWith('sess-old', 'boot');
+            expect(buildOptions).toHaveBeenCalledWith('sess-old');
             expect(h2.journal.byKind('session_opened')).toEqual([
                 { type: 'session_opened', at: expect.any(Date), role: 'conversation', sessionId: 'sess-old', outcome: 'resumed', cause: 'boot' },
             ]);
@@ -9103,15 +9103,15 @@ describe('createConductor', () => {
             await flush();
         }
 
-        it('a boot open with no stored id builds its options with (undefined, boot)', async () => {
+        it('a boot open with no stored id builds its options without an id', async () => {
             const h = buildWithOptionsSpy();
 
             await openWith(h, 'sess-1');
 
-            expect(h.buildOptions.mock.calls).toEqual([[undefined, 'boot']]);
+            expect(h.buildOptions.mock.calls).toEqual([[undefined]]);
         });
 
-        it('a boot open whose resume fails builds both attempts with cause boot', async () => {
+        it('a boot open whose resume fails builds the options of the fresh attempt without an id', async () => {
             const h = buildWithOptionsSpy();
             h.resumeStore.save('conversation', 'sess-old');
 
@@ -9122,10 +9122,10 @@ describe('createConductor', () => {
             h.instances[1].emit(frames.init('sess-new'));
             await openPromise;
 
-            expect(h.buildOptions.mock.calls).toEqual([['sess-old', 'boot'], [undefined, 'boot']]);
+            expect(h.buildOptions.mock.calls).toEqual([['sess-old'], [undefined]]);
         });
 
-        it('a crash reopen builds the resume attempt and its fresh fallback with cause crash_reopen', async () => {
+        it('a crash reopen builds the options of the resume attempt with the id, and of its fresh fallback without', async () => {
             const h = buildWithOptionsSpy();
             await openWith(h, 'sess-1');
 
@@ -9134,10 +9134,10 @@ describe('createConductor', () => {
             h.instances[1].fail(new Error('resume also failed'));
             await flush();
 
-            expect(h.buildOptions.mock.calls).toEqual([[undefined, 'boot'], ['sess-1', 'crash_reopen'], [undefined, 'crash_reopen']]);
+            expect(h.buildOptions.mock.calls).toEqual([[undefined], ['sess-1'], [undefined]]);
         });
 
-        it('a requested reopen builds the resume attempt and its fresh fallback with cause requested_reopen', async () => {
+        it('a requested reopen builds the options of the resume attempt with the id, and of its fresh fallback without', async () => {
             const h = buildWithOptionsSpy();
             await openWith(h, 'sess-1');
 
@@ -9146,7 +9146,7 @@ describe('createConductor', () => {
             h.instances[1].fail(new Error('resume rejected by CLI'));
             await flush();
 
-            expect(h.buildOptions.mock.calls).toEqual([[undefined, 'boot'], ['sess-1', 'requested_reopen'], [undefined, 'requested_reopen']]);
+            expect(h.buildOptions.mock.calls).toEqual([[undefined], ['sess-1'], [undefined]]);
         });
 
         it('a crash reopen with no background task running pushes the exact handshake with no tasks paragraph', async () => {
