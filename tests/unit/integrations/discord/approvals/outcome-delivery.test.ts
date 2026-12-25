@@ -126,8 +126,8 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect((h.edit.mock.calls[0][1] as { components: unknown[] }).components).toEqual([]);
         // Strict: a sent card has no description key at all.
         expect(editedEmbeds(h)).toStrictEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
-        // Text left above the embeds (an earlier click's error or instruction) goes with the outcome.
-        expect(h.edit.mock.calls[0]?.[1]).toHaveProperty('content', null);
+        // Discord keeps the content that an edit leaves out, and with it the card's delivery code.
+        expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
         // An ordinary outcome does not re-read the row.
         expect(h.get).not.toHaveBeenCalled();
     });
@@ -153,7 +153,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect(await h.deliver(row())).toBe(true);
 
         expect(h.edit.mock.calls.map(([messageId]) => messageId)).toEqual(['card-msg']);
-        expect(h.edit.mock.calls[0][1]).toHaveProperty('content', null);
+        expect(h.edit.mock.calls[0][1]).not.toHaveProperty('content');
         expect(h.send).not.toHaveBeenCalled();
     });
 
@@ -507,7 +507,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
             expect(editedEmbeds(h)).toEqual([{ title: 'Outcome still unknown after 24 h — still checking Sent Mail; Mark sent or Resend below', description: 'fetch failed', color: 0xFF_AA_00 }]);
             expect(componentsJson(h.edit.mock.calls[0]?.[1])).toEqual(CONTROLS);
-            expect(h.edit.mock.calls[0]?.[1]).toHaveProperty('content', null);
+            expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
             // Once before the card is redrawn and once more before the ping goes out.
             expect(h.get.mock.calls).toEqual([[ID], [ID]]);
             expect(h.getAdminPing.mock.calls).toEqual([[ID]]);

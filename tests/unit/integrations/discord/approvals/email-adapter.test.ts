@@ -11,6 +11,10 @@ import { DRAFT_STATE_FLAG } from '@/integrations/email/draft-review-state';
 import { EmailOutboundApprovals } from '@/integrations/email/outbound-approvals';
 import type { WildDuckClient } from '@/integrations/email/wildduck-client';
 import type { ApprovedOutboundActionBackend } from '@/services';
+import { appendDeliveryCode } from '@/utils';
+
+/** The content of a card: only the invisible code that proves to a replay that the card was posted. */
+const DELIVERY_CODE = appendDeliveryCode('', 'iz0');
 
 /**
  * The collaborators behind the adapter: the email operations' dependencies plus the Discord
@@ -85,8 +89,8 @@ function storedDraft(overrides: Record<string, unknown> = {}): Record<string, un
 type CardFetch = ReturnType<typeof mock<(force: boolean) => Promise<{ components: unknown[] }>>>;
 
 /** The clicked card: Discord's fresh read shows controls acting on uid 42 unless a test says otherwise. */
-function makeCardMessage(uid: number | undefined = 42): { id: string, channelId: string, fetch: CardFetch } {
-    return { id: CARD_MESSAGE_ID, channelId: CARD_CHANNEL_ID, fetch: mock(async (_force: boolean) => liveCard(uid)) };
+function makeCardMessage(uid: number | undefined = 42): { id: string, channelId: string, content: string, fetch: CardFetch } {
+    return { id: CARD_MESSAGE_ID, channelId: CARD_CHANNEL_ID, content: DELIVERY_CODE, fetch: mock(async (_force: boolean) => liveCard(uid)) };
 }
 
 function makeButtonInteraction(customId: string, userId: string = ADMIN_USER_ID): {
@@ -685,8 +689,8 @@ describe('EmailApprovalInteractionAdapter', () => {
 
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(followUp).not.toHaveBeenCalled();
-                const replyArg = editReply.mock.calls[0]?.[0] as { content: null, embeds: { toJSON: () => unknown }[], components: unknown[] };
-                expect(replyArg.content).toBeNull();
+                const replyArg = editReply.mock.calls[0]?.[0] as { content: string, embeds: { toJSON: () => unknown }[], components: unknown[] };
+                expect(replyArg.content).toBe(DELIVERY_CODE);
                 expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([{ title: 'Draft no longer exists — nothing was approved or rejected', color: 0x99_AA_B5 }]);
                 expect(replyArg.components).toEqual([]);
             });
@@ -775,7 +779,7 @@ describe('EmailApprovalInteractionAdapter', () => {
                     content:    string
                     components: { components: { data: { placeholder: string, min_values: number }, options: { data: { value: string } }[] }[] }[]
                 };
-                expect(replyArg.content).toBe('Select recipients to add to allowlist, then click Submit:');
+                expect(replyArg.content).toBe(`Select recipients to add to allowlist, then click Submit:${DELIVERY_CODE}`);
                 expect(replyArg.components[0].components[0].data.placeholder).toBe('Select recipients to add to allowlist');
                 expect(replyArg.components[0].components[0].data.min_values).toBe(0);
                 expect(replyArg.components[0].components[0].options[0].data.value).toBe('recipient@example.com');
@@ -1557,7 +1561,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deps.notify).not.toHaveBeenCalled();
         });
 
-        test('should show the pending sending embed, no components and no content on success', async () => {
+        test('should show the pending sending embed, no components and only the delivery code as content on success', async () => {
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
             const { interaction, editReply } = makeSelectMenuInteraction('email-allowlist-select:42', []);
@@ -1567,7 +1571,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             const replyArg = editReply.mock.calls[0]?.[0] as { content: unknown, embeds: { toJSON: () => unknown }[], components: unknown[] };
             expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([PENDING_EMBED]);
             expect(replyArg.components).toEqual([]);
-            expect(replyArg.content).toBeNull();
+            expect(replyArg.content).toBe(DELIVERY_CODE);
         });
 
         test('select menu records the approval, then edits the card to pending, then allowlists, and notes it once without waking', async () => {

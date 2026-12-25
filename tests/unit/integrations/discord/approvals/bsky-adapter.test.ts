@@ -30,7 +30,7 @@ function makeInteraction(customId: string, events: string[], messageId: string =
     const interaction = {
         customId,
         // Not what is stored: nothing may be read back from the card.
-        message: { id: messageId, channelId: CARD.channelId, embeds: [{ description: 'the text on the card', fields: [] }], components: [] },
+        message: { id: messageId, channelId: CARD.channelId, content: '', embeds: [{ description: 'the text on the card', fields: [] }], components: [] },
         fields:  { getTextInputValue: () => 'Off topic' },
         ...calls,
     };

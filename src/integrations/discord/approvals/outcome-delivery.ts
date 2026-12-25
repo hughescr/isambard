@@ -217,8 +217,8 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             if(!deps.isDiscordReady() || (report.escalation !== undefined && !await stillEscalated(action))) {
                 return undefined;
             }
-            // The card's own content is cleared, so no earlier error or instruction stays above the outcome.
-            return await drawCard(action, card, report, standIn === undefined ? { content: null } : pingWords(report));
+            // The card's own content stays: the click left only the delivery code there (see replaceVisibleContent).
+            return await drawCard(action, card, report, standIn === undefined ? {} : pingWords(report));
         } finally {
             release();
         }

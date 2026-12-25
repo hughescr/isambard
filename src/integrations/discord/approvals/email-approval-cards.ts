@@ -6,7 +6,7 @@ import { EmailFolder } from '@/config';
 import type { SendResult } from '@/integrations/discord/capability';
 import { buildDraftSummary, readDraftApprovalMeta, type EmailOutboundApprovals, type WildDuckClient, type WildDuckMessage } from '@/integrations/email';
 import type { OutboxCompletion } from '@/services';
-import { appendDeliveryCode, decodeDeliveryCode } from '@/utils';
+import { replaceVisibleContent } from '@/utils';
 
 /** A posted approval card, as far as the presenter reads and edits it. */
 export interface ApprovalCardMessage {
@@ -107,9 +107,8 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
                         // The content of a card can hold the instruction of its allowlist menu, which goes. Its
                         // delivery code stays: without the controls, only that proves to a replay that the
                         // card was posted.
-                        const token = decodeDeliveryCode(fresh.content);
                         // eslint-disable-next-line no-await-in-loop -- as above
-                        await fresh.edit({ ...notice, content: token === undefined ? '' : appendDeliveryCode('', token) });
+                        await fresh.edit({ ...notice, content: replaceVisibleContent(fresh.content) });
                         marked = true;
                     }
                 } finally {

@@ -130,7 +130,7 @@ test.each([
         isTextBased: () => true,
         messages:    { edit: async (id: string, edited: { embeds: { toJSON(): APIEmbed }[] }) => show(channel, id)(edited) },
     } as unknown as Channel); // boundary cast: only what an edit of the card uses
-    const message = { id: CARD, channelId: CARD_CHANNEL, embeds: [card.embed], components: [{ components: card.buttons }], fetch: async () => message };
+    const message = { id: CARD, channelId: CARD_CHANNEL, content: '', embeds: [card.embed], components: [{ components: card.buttons }], fetch: async () => message };
     const reporter = createApprovedActionOutcomeReporter({
         backend,
         logger:  mockLogger,

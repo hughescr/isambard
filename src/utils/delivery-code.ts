@@ -98,6 +98,16 @@ export function decodeDeliveryCode(content: string): string | undefined {
     return token;
 }
 
+/**
+ * The content for an edit of a posted message: `visible` in place of its old words, followed by the
+ * delivery code of `content` when it has one. The outbox looks for that code before it posts a row
+ * again, so an edit that drops it can lead to a second post.
+ */
+export function replaceVisibleContent(content: string, visible = ''): string {
+    const token = decodeDeliveryCode(content);
+    return token === undefined ? visible : appendDeliveryCode(visible, token);
+}
+
 const DELIVERY_TOKEN_PREFIX = 'iz';
 const DELIVERY_TOKEN_BASE_MAX_LENGTH = 17;
 const DELIVERY_TOKEN_PART_LENGTH = 6;

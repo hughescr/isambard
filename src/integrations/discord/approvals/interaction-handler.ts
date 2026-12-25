@@ -4,7 +4,7 @@ import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectM
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
 import { CLICK_FAILED, replyPrivately } from './private-reply';
 import type { ApprovalCardRef } from '@/services';
-import { parseCustomId } from '@/utils';
+import { parseCustomId, replaceVisibleContent } from '@/utils';
 
 /** Approval-card palette, shared by the adapters and the outcome reporter. Sent. */
 export const APPROVAL_GREEN   = 0x00_AA_00;
@@ -226,7 +226,7 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
             }
             try {
                 await interaction.editReply({
-                    content:    null,
+                    content:    replaceVisibleContent(interaction.message.content),
                     embeds:     [this.buildPendingEmbed(pendingTitle)],
                     components: [],
                 });

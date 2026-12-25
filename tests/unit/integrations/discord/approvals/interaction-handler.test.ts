@@ -10,6 +10,10 @@ import {
     APPROVAL_RED,
     DiscordOutboundApprovalInteractionHandler
 } from '@/integrations/discord/approvals/interaction-handler';
+import { appendDeliveryCode } from '@/utils';
+
+/** The invisible code that proves to a replay that the card was posted. */
+const DELIVERY_CODE = appendDeliveryCode('', 'iz0');
 
 // ---------------------------------------------------------------------------
 // Minimal concrete subclass — exercises the shared base-class behaviour
@@ -171,7 +175,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
     describe('recordApprovalThenShowPending()', () => {
         function cardInteraction(): { interaction: ButtonInteraction, editReply: ReturnType<typeof mock> } {
             const editReply = mock(async () => ({}));
-            return { interaction: { message: { channelId: 'ch-1', id: 'msg-1' }, editReply } as unknown as ButtonInteraction, editReply };
+            return { interaction: { message: { channelId: 'ch-1', id: 'msg-1', content: `An earlier instruction${DELIVERY_CODE}` }, editReply } as unknown as ButtonInteraction, editReply };
         }
 
         test('records under the card\'s exclusive hold, then shows the pending card, and resolves true', async () => {
@@ -186,7 +190,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
 
             expect(recorded).toBe(true);
             expect(seen).toEqual(['ch-1/msg-1:held']);
-            expect(editReply.mock.calls).toEqual([[{ content: null, embeds: [expect.any(EmbedBuilder)], components: [] }]]);
+            expect(editReply.mock.calls).toEqual([[{ content: DELIVERY_CODE, embeds: [expect.any(EmbedBuilder)], components: [] }]]);
             expect(inspectCardEditGate(cardEdits).pendingEdit('msg-1')).toBeUndefined();
         });
 

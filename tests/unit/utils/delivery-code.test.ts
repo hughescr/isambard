@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { ErrorCode } from '@/errors/codes';
 import { InvalidDeliveryTokenError } from '@/errors/discord';
 import { DISCORD_MAX_LENGTH } from '@/integrations/discord/messages';
-import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, deliveryTokenForBase, maxContentLengthForDeliveryCode, singlePostNonce, DELIVERY_TOKEN_MAX_LENGTH } from '@/utils/delivery-code';
+import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, deliveryTokenForBase, maxContentLengthForDeliveryCode, replaceVisibleContent, singlePostNonce, DELIVERY_TOKEN_MAX_LENGTH } from '@/utils/delivery-code';
 
 const zeroWidth = (...codePoints: string[]): string => String.fromCodePoint(...codePoints.map(codePoint => Number.parseInt(codePoint, 16)));
 
@@ -27,7 +27,16 @@ describe('zero-width delivery code', () => {
         expect(appendDeliveryCode('Visible content', token)).toBe(`Visible content ${deliveryCodeFor(token)}`);
     });
 
-    test('separates the delivery code from a trailing URL with a space so link detection is not broken', () => {
+    test.each([
+        ['the code alone', appendDeliveryCode('Old words', 'iz0'), undefined, ` ${deliveryCodeFor('iz0')}`],
+        ['new words and the code', appendDeliveryCode('Old words', 'iz0'), 'New words', `New words ${deliveryCodeFor('iz0')}`],
+        ['no words when there is no code', 'Old words', undefined, ''],
+        ['only new words when there is no code', 'Old words', 'New words', 'New words'],
+    ])('replacing the visible content leaves %s', (_what, content, visible, expected) => {
+        expect(replaceVisibleContent(content, visible)).toBe(expected);
+    });
+
+    test('separates the delivery code from a trailing URLwith a space so link detection is not broken', () => {
         const token = 'iz0';
         const tagged = appendDeliveryCode('See https://example.com/path', token);
         expect(tagged).toBe(`See https://example.com/path ${deliveryCodeFor(token)}`);
