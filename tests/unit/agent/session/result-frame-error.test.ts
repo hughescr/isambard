@@ -34,12 +34,12 @@ describe('resultFrameToError', () => {
         expect(classifyClaudeError(error).category).toBe('transient');
     });
 
-    it('success + is_error with api_error_status 429 classifies rate_limited', () => {
+    it('success + is_error with api_error_status 429 classifies transient', () => {
         const frame = frames.resultSuccess({ is_error: true, result: 'slow down', api_error_status: 429 });
 
         const error = resultFrameToError(frame);
 
-        expect(classifyClaudeError(error).category).toBe('rate_limited');
+        expect(classifyClaudeError(error).category).toBe('transient');
     });
 
     it('success + is_error with api_error_status 400 classifies permanent', () => {

@@ -123,10 +123,10 @@ import * as realDiscordRetry from '@/integrations/discord/retry';
 
 // Capture original functions before mock.module
 const originalWithDiscordRetry = realDiscordRetry.withDiscordRetry;
-const originalClassifyDiscordError = realDiscordRetry.classifyDiscordError;
+const originalIsUnansweredDiscordRequest = realDiscordRetry.isUnansweredDiscordRequest;
 
 // Export original for tests that need real behavior
-export { originalWithDiscordRetry, originalClassifyDiscordError };
+export { originalWithDiscordRetry };
 
 // Create controllable mock that DEFAULTS to executing immediately without retry delays
 // For handler tests: operations run without delays
@@ -140,8 +140,8 @@ export const mockWithDiscordRetry = mock(async <T>(
 });
 
 void mock.module('@/integrations/discord/retry', () => ({
-    withDiscordRetry:     mockWithDiscordRetry,
-    classifyDiscordError: originalClassifyDiscordError,
+    withDiscordRetry:           mockWithDiscordRetry,
+    isUnansweredDiscordRequest: originalIsUnansweredDiscordRequest,
 }));
 
 // Mock heic-convert with mutable indirection for per-test customization

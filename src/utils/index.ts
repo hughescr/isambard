@@ -62,11 +62,10 @@ export {
     setupRetryContext,
     calculateDelay,
     retryAfterDeadline,
-    defaultClassifier,
-    classifyNetworkError,
-    classifyHttpStatus,
+    AFTER_BACKOFF,
+    isNetworkError,
+    isTemporaryHttpStatus,
     type ErrorClassification,
-    type ErrorClassifier,
     type RetryDeps,
     type RetryPolicy
 } from './retry';

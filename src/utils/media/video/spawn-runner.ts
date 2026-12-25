@@ -1,4 +1,5 @@
 import type { SpawnRunner, BinarySpawnResult, BinarySpawnRunner } from './types';
+import { readerText } from '@/errors';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -28,7 +29,7 @@ async function runBinaryProcess(
             env:    environment,
         });
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = readerText(err);
         if(msg.includes('ENOENT') || msg.includes('not found')) {
             return { stdout: Buffer.alloc(0), stderr: `Command not found: ${cmd[0] ?? ''}`, exitCode: 127 };
         }

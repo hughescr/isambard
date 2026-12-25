@@ -6,7 +6,7 @@ import { ChannelNotFoundByIdError } from '@/errors';
 import { currentCardDraftUid } from '@/integrations/discord/approvals/email-approval-card';
 import type { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { DISCORD_MAX_LENGTH, splitMessage } from '@/integrations/discord/messages';
-import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
+import { isUnansweredDiscordRequest, withDiscordRetry } from '@/integrations/discord/retry';
 import { OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, type OutboxDeliverFn, type OutboxItem } from '@/services';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '@/utils';
 
@@ -68,7 +68,7 @@ export function textPartPayload(item: OutboxItem, part: number, chunk: string): 
  */
 export function isIndeterminateDiscordError(error: unknown): boolean {
     const details = typeof error === 'object' && error !== null ? error as { status?: unknown } : {};
-    return classifyDiscordError(error).category === 'transient' || (typeof details.status === 'number' && details.status >= 500);
+    return isUnansweredDiscordRequest(error) || (typeof details.status === 'number' && details.status >= 500);
 }
 
 /** Most characters of undelivered text a discard notice repeats to Izzy (two Discord messages). */

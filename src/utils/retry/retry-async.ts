@@ -1,21 +1,21 @@
-import { defaultClassifier } from './classifier';
 import { setupRetryContext } from './defaults';
 import { calculateDelay } from './delay';
-import { type ErrorClassifier, type RetryDeps, type RetryPolicy } from './types';
+import { AFTER_BACKOFF, type RepeatAfter, type RetryDeps, type RetryPolicy } from './types';
 
 interface RetryAsyncOptions {
-    policy?:     Partial<RetryPolicy>
-    classifier?: ErrorClassifier
-    deps?:       Partial<RetryDeps>
+    policy?:      Partial<RetryPolicy>
+    /** Decides after each failure. Without it, every failure is repeated after the backoff. */
+    repeatAfter?: RepeatAfter
+    deps?:        Partial<RetryDeps>
 }
 
 /**
- * Retries an async operation with exponential backoff, jitter, and error classification.
+ * Runs an async operation, and repeats it with exponential backoff and jitter while `repeatAfter` allows it.
  *
  * @param operation - The async operation to retry
  * @param options - Configuration options
  * @returns The result of the operation
- * @throws The last error if all retry attempts are exhausted or a permanent error occurs
+ * @throws The last error, when the attempts are used up or `repeatAfter` says no
  *
  * @warning Total wall-clock time grows exponentially with maxAttempts due to exponential backoff.
  * With default settings (1s base delay), maxAttempts=3 takes ~3s total, maxAttempts=10 takes
@@ -25,7 +25,7 @@ export async function retryAsync<T>(
     operation: () => Promise<T>,
     options: RetryAsyncOptions = {}
 ): Promise<T> {
-    const { classifier = defaultClassifier, policy: policyInput = {}, deps: depsInput = {} } = options;
+    const { repeatAfter = () => AFTER_BACKOFF, policy: policyInput = {}, deps: depsInput = {} } = options;
 
     const { policy, deps } = setupRetryContext(policyInput, depsInput);
 
@@ -41,30 +41,15 @@ export async function retryAsync<T>(
         } catch (error) {
             lastError = error;
 
-            // Classify the error
-            const { category, retryAfterMs } = classifier(error);
-
-            // Permanent errors are not retried
-            if(category === 'permanent') {
+            const leastWaitMs = repeatAfter(error);
+            if(leastWaitMs === undefined || attempt === maxAttempts) {
                 throw error;
             }
 
-            // If we've exhausted all attempts, throw
-            if(attempt === maxAttempts) {
-                throw error;
-            }
-
-            // Calculate delay for next retry.
-            // Take the larger of the server's retry-after hint and the exponential backoff so that:
-            // - A zero-valued server hint (clock skew / just-rolled-over window) does not bypass backoff.
-            // - A large server hint (long rate-limit window) is respected even when backoff is smaller.
-            // Stryker disable next-line llm,NumberLiteralValue: the ?? 0 fallback can never win the Math.max below — calculateDelay(attempt, policy) >= 50 for any schema-valid policy (baseDelayMs >= 100, jitterFraction <= 0.5, maxDelayMs >= 1000), so 0, 1 and -1 are indistinguishable
-            const serverHintMs = retryAfterMs ?? 0;
-            const delayMs = Math.max(serverHintMs, calculateDelay(attempt, policy));
-
-            // Wait before retrying
+            // The larger one counts: a time that the server named is respected, and one that has
+            // passed already (clock skew, a window that just rolled over) does not bypass the backoff.
             // eslint-disable-next-line no-await-in-loop -- sequential: retry backoff delay between attempts
-            await sleep(delayMs);
+            await sleep(Math.max(leastWaitMs, calculateDelay(attempt, policy)));
         }
     }
 
