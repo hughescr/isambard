@@ -144,6 +144,14 @@ describe('createMcpServerInstances', () => {
         }
     });
 
+    test.each(['memory', 'discord', 'inbox'] as const)('fails when the %s server cannot be built, instead of leaving it out', (name) => {
+        spies[name].mockImplementation(() => {
+            throw new Error(`no ${name} server`);
+        });
+
+        expect(() => names(optional, { role: 'conversation' })).toThrow(`no ${name} server`);
+    });
+
     test('builds new servers for each session, from one direct-message tracker and one Bluesky reading position', () => {
         const shared = createMcpSharedDeps({ ...options, ...optional });
         const first = createMcpServerInstances(shared, { role: 'conversation', emailServerFactory: fake('email') });
