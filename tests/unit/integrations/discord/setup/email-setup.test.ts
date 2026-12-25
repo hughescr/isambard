@@ -1174,7 +1174,6 @@ describe('buildStuckMailReport', () => {
     });
 
     it('says that the notice was not delivered when the admin channel cannot be reached, logs that, and does not tell Izzy yet', async () => {
-        mockLogger.error.mockClear();
         const notify = makeNotify();
 
         const delivered = await buildStuckMailReport({ adminDiscordChannelId: channel, discordCapability: { sendToChannel: () => failure('offline') }, notify })('check', [7]);

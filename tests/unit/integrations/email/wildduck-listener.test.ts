@@ -256,7 +256,6 @@ describe('createWildDuckListener', () => {
         }
 
         beforeEach(() => {
-            mockLogger.error.mockClear();
             unread = new Set();
             trusted = new Set();
             pageSize = 250;

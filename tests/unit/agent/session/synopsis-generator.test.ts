@@ -1369,15 +1369,6 @@ describe('SynopsisGenerator', () => {
         });
 
         describe('logging', () => {
-            // Note: These logging tests verify that the production code logs correctly.
-            // Due to Bun's mock.module behavior, the logger mock can be corrupted by
-            // other tests (specifically context-builder-loading.test.ts which modifies
-            // logger.debug directly). When the mock is corrupted, the production code
-            // sees a non-functional logger that doesn't record calls.
-            //
-            // These tests work correctly when run in isolation. When run with the full
-            // suite, we skip assertions if the mock has been corrupted.
-
             it('should log debug before generating synopsis', async () => {
                 const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 

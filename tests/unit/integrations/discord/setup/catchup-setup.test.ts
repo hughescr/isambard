@@ -986,7 +986,6 @@ describe('runConductorInboxInit', () => {
             const conductor = makeFakeConductor();
             const ingressGate = makeFakeIngressGate();
             const errorSpy = spyOn(loggerModule.logger, 'error');
-            errorSpy.mockClear();
             spies.push(errorSpy, spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
 
             await runConductorInboxInit(conductorParams({
