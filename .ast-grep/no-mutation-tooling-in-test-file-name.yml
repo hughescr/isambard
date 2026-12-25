@@ -1,0 +1,33 @@
+id: no-mutation-tooling-in-test-file-name
+language: typescript
+severity: error
+message: |
+  A test file is named after the source file that it tests, not after a mutation-testing run. Put
+  the cases into that file (see .claude/CLAUDE.md).
+
+files:
+  - glob: 'tests/**/*{mutant,mutation,stryker}*.test.ts'
+    caseInsensitive: true
+
+# The first group tests the mutation tooling itself and stays. Remove a line from the second when its cases move.
+ignores:
+  - 'tests/unit/stryker-checker-batch-patch.test.ts'
+  - 'tests/unit/stryker-llm-patch.test.ts'
+  - 'tests/unit/tools/mutation-baseline-core.test.ts'
+  - 'tests/unit/tools/mutation-baseline.test.ts'
+  - 'tests/unit/tools/run-stryker-script.test.ts'
+  - 'tests/unit/tools/stryker-directive-check.test.ts'
+  # Present exceptions:
+  - 'tests/unit/agent/context-builder-final-mutant-gaps.test.ts'
+  - 'tests/unit/integrations/discord/channel-registry/manager-mutant-gaps.test.ts'
+  - 'tests/unit/integrations/discord/inbox/checkpoint-manager-mutant-gaps.test.ts'
+  - 'tests/unit/integrations/discord/inbox/inbox-manager-mutant-gaps.test.ts'
+  - 'tests/unit/integrations/discord/messages-mutations-chunk.test.ts'
+  - 'tests/unit/integrations/discord/messages-mutations-codex.test.ts'
+  - 'tests/unit/integrations/discord/messages-mutations-method.test.ts'
+  - 'tests/unit/integrations/discord/messages-mutations-operators.test.ts'
+  - 'tests/unit/integrations/discord/messages-mutations.test.ts'
+  - 'tests/unit/integrations/discord/task-board/render-mutant-gaps.test.ts'
+
+rule:
+  kind: program
