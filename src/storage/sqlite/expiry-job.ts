@@ -8,6 +8,9 @@
  * - `deleteExpiredOutbox(nowSeconds)` deletes the expired outbox rows: the outbox backend lives in
  *   another module and logs each expired item, so the job never deletes outbox rows itself, and
  *   the hook is required. It returns the number of rows deleted.
+ * - `deleteExpiredApprovedActions(nowSeconds)` deletes the expired approved actions that are
+ *   finished: their backend keeps one that still has to be closed or reported. An admin ping stays
+ *   as long as its action. Without the hook every expired action goes.
  * - `deleteMemoryVectors(db, memoryIds)` runs inside the transaction that deletes expired
  *   memories, before the delete, with the ids about to go: the vector table is virtual, so no
  *   foreign key reaches it. Without the hook no vector statement runs.
@@ -40,6 +43,9 @@ const LOCATION = 'expiry job';
 /** Deletes the expired outbox rows (logging each), synchronously; returns how many went. */
 export type DeleteExpiredOutbox = (nowSeconds: EpochSeconds) => number;
 
+/** Deletes the expired approved actions that are finished, synchronously; returns how many went. */
+export type DeleteExpiredApprovedActions = (nowSeconds: EpochSeconds) => number;
+
 /** Deletes the vector rows of the memories about to be deleted, synchronously, inside the job's transaction. */
 export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) => undefined;
 
@@ -47,9 +53,10 @@ export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) =
 export type AfterExpiryPass = () => void;
 
 export interface ExpiryJobHooks {
-    readonly deleteExpiredOutbox:  DeleteExpiredOutbox
-    readonly deleteMemoryVectors?: DeleteMemoryVectors
-    readonly afterPass?:           AfterExpiryPass
+    readonly deleteExpiredOutbox:           DeleteExpiredOutbox
+    readonly deleteExpiredApprovedActions?: DeleteExpiredApprovedActions
+    readonly deleteMemoryVectors?:          DeleteMemoryVectors
+    readonly afterPass?:                    AfterExpiryPass
 }
 
 export interface ExpiryJobLogger {
@@ -80,6 +87,13 @@ export interface ExpiryJob {
     stop:    () => void
 }
 
+/** Deletes the expired rows of a table through its own backend, with the hook called `name`. */
+function throughHook(hook: (nowSeconds: EpochSeconds) => number, name: string, nowSeconds: EpochSeconds): number {
+    const deleted = hook(nowSeconds);
+    refuseThenable(deleted, LOCATION, name);
+    return deleted;
+}
+
 /** Creates the job, not started. */
 export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
     const { db, now, hooks, logger } = options;
@@ -105,11 +119,14 @@ export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
             return deleteExpiredMemories(nowSeconds);
         }
         if(table === 'outbox') {
-            const deleted = hooks.deleteExpiredOutbox(nowSeconds);
-            refuseThenable(deleted, LOCATION, 'deleteExpiredOutbox');
-            return deleted;
+            return throughHook(hooks.deleteExpiredOutbox, 'deleteExpiredOutbox', nowSeconds);
         }
-        return immediateTransaction(db, () => db.run(`DELETE FROM ${table} WHERE expires_at <= ?`, [nowSeconds]).changes);
+        if(table === 'approved_actions' && hooks.deleteExpiredApprovedActions !== undefined) {
+            return throughHook(hooks.deleteExpiredApprovedActions, 'deleteExpiredApprovedActions', nowSeconds);
+        }
+        // A ping can stand in for its action's card, so it stays while that action is kept.
+        const kept = table === 'approved_action_admin_pings' ? ' AND action_id NOT IN (SELECT id FROM approved_actions)' : '';
+        return immediateTransaction(db, () => db.run(`DELETE FROM ${table} WHERE expires_at <= ?${kept}`, [nowSeconds]).changes);
     }
 
     function runOnce(): ExpiryPassResult {

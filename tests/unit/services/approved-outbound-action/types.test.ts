@@ -5,6 +5,7 @@ import {
     approvedOutboundActionSchema,
     deliveryWindowStart,
     isClaimed,
+    isPastSendWindow,
     isUnverified,
     type ApprovedOutboundAction
 } from '@/services/approved-outbound-action/types';
@@ -79,9 +80,16 @@ describe('approvedOutboundActionSchema', () => {
     });
 
     test('accepts a failed row with each failureKind', () => {
-        for(const failureKind of ['transient', 'permanent'] as const) {
+        for(const failureKind of ['transient', 'permanent', 'expired'] as const) {
             expect(approvedOutboundActionSchema.parse({ ...ROW, state: 'failed', lastError: 'boom', failureKind, firstClaimedAt: FIRST_CLAIMED_AT }).failureKind).toBe(failureKind);
         }
+    });
+
+    test('of the rows past approved, only one that expired may lack firstClaimedAt: it was never tried', () => {
+        const row = { ...ROW, state: 'failed' as const, failureKind: 'expired' as const };
+        expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
+        expect(approvedOutboundActionSchema.safeParse({ ...row, failureKind: 'permanent' }).success).toBe(false);
+        expect(approvedOutboundActionSchema.safeParse({ ...row, state: 'executed' }).success).toBe(false);
     });
 
     test('rejects a failed row without a failureKind', () => {
@@ -208,6 +216,17 @@ describe('isUnverified', () => {
         expect(isUnverified({ ...ROW, state: 'unverified' })).toBe(true);
         expect(isUnverified({ ...ROW, state: 'sending' })).toBe(false);
         expect(isUnverified(ROW)).toBe(false);
+    });
+});
+
+describe('isPastSendWindow', () => {
+    const END = Date.parse('2026-09-26T00:00:00.000Z');
+
+    test('is true from exactly 3 days after the approval, whenever the first claim was', () => {
+        const claimedLater = { ...ROW, firstClaimedAt: '2026-09-25T00:00:00.000Z', updatedAt: '2026-09-25T12:00:00.000Z' };
+        expect(isPastSendWindow(claimedLater, END - 1)).toBe(false);
+        expect(isPastSendWindow(claimedLater, END)).toBe(true);
+        expect(isPastSendWindow(ROW, END + 1)).toBe(true);
     });
 });
 

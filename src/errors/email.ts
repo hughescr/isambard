@@ -86,11 +86,15 @@ export class EmailPreviewError extends EmailError {
  */
 export type WildDuckErrorKind = 'http' | 'auth' | 'invalid_request' | 'bad_response' | 'timeout';
 
-/** A WildDuckError's context: its kind and HTTP status when known, plus any detail for the log. */
+/**
+ * A WildDuckError's context: its kind and HTTP status when known, when WildDuck takes requests
+ * again (`retryAtMs`, epoch milliseconds) if its answer said so, plus any detail for the log.
+ */
 export interface WildDuckErrorContext {
     [key: string]: unknown
     status?:       number
     kind?:         WildDuckErrorKind
+    retryAtMs?:    number
 }
 
 /**

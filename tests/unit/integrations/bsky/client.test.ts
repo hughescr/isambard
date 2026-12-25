@@ -5,6 +5,7 @@ import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError } fro
 import { BlueskyClient, type BlueskyClientApi } from '@/integrations/bsky/client';
 import { createAtUri, createCid, type BskyStrongRef } from '@/integrations/bsky/types';
 import type { ServiceHealthRegistry } from '@/services';
+import { classifyFailure } from '@/services/approved-outbound-action/executor';
 
 // ---------------------------------------------------------------------------
 // Mock return types (loose enough for test data flexibility)
@@ -395,7 +396,7 @@ describe('BlueskyClient', () => {
             await expect(client.login()).rejects.toBeInstanceOf(BskyRateLimitError);
         });
 
-        describe('rate limit header parsing (extractRateLimitRetryAfterMs)', () => {
+        describe('rate limit header parsing (rateLimitTiming)', () => {
             beforeEach(() => {
                 jest.useFakeTimers();
             });
@@ -452,9 +453,9 @@ describe('BlueskyClient', () => {
                 mockLogin.mockRejectedValueOnce(errWithHeaders);
                 const client = new BlueskyClient(CLIENT_OPTIONS);
 
-                // Capped to 300s = 300_000ms
+                // Capped to 300s = 300_000ms; the reset time itself is reported as the server gave it.
                 await expect(client.login()).rejects.toMatchObject({
-                    context: expect.objectContaining({ retryAfterMs: 300_000 }),
+                    context: { retryAfterMs: 300_000, retryAtMs: 1_000_600_000 },
                 });
             });
 
@@ -470,6 +471,34 @@ describe('BlueskyClient', () => {
                 const failure = await client.login().catch((error: unknown) => error);
                 expect(failure).toBeInstanceOf(BskyRateLimitError);
                 expect(Object.hasOwn((failure as BskyRateLimitError).context ?? {}, 'retryAfterMs')).toBe(false);
+                expect(Object.hasOwn((failure as BskyRateLimitError).context ?? {}, 'retryAtMs')).toBe(false);
+            });
+
+            test.each([
+                ['no ratelimit-reset', { 'retry-after': '1200' }],
+                ['a ratelimit-reset that is no number', { 'ratelimit-reset': 'soon', 'retry-after': ['1200', '5'] }],
+                ['a ratelimit-reset that is no time', { 'ratelimit-reset': '9'.repeat(400), 'retry-after': '1200' }],
+            ])('uses Retry-After when there is %s', async (_label, headers) => {
+                jest.setSystemTime(new Date(1_000_000_000));
+                mockLogin.mockRejectedValueOnce(Object.assign(new Error('Rate limited'), { status: 429, error: 'RateLimitExceeded', headers }));
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await expect(client.login()).rejects.toMatchObject({
+                    context: { retryAfterMs: 300_000, retryAtMs: 1_001_200_000 },
+                });
+            });
+
+            test.each([
+                ['ratelimit-reset', { 'ratelimit-reset': '1000060', 'retry-after': '30' }],
+                ['Retry-After', { 'ratelimit-reset': '1000030', 'retry-after': '60' }],
+            ])('uses the later of the two headers when that is %s', async (_label, headers) => {
+                jest.setSystemTime(new Date(1_000_000_000));
+                mockLogin.mockRejectedValueOnce(Object.assign(new Error('Rate limited'), { status: 429, error: 'RateLimitExceeded', headers }));
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await expect(client.login()).rejects.toMatchObject({
+                    context: { retryAfterMs: 60_000, retryAtMs: 1_000_060_000 },
+                });
             });
 
             test('parses ratelimit-reset with radix 10, not auto-detected hex, for a hex-looking value', async () => {
@@ -2949,6 +2978,50 @@ describe('BlueskyClient', () => {
             const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
             await expect(client.getFeed()).rejects.toBeInstanceOf(BskyAuthError);
             expect(mockSendEvent).toHaveBeenCalledWith('bsky', expect.objectContaining({ type: 'CONNECTION_LOST', error: expect.any(String) }));
+        });
+
+        test('treats an ExpiredToken refusal (a 400) like a 401: the session is lost', async () => {
+            const mockSendEvent  = mock(() => undefined);
+            const healthRegistry = { sendEvent: mockSendEvent } as unknown as ServiceHealthRegistry;
+            mockGetTimeline.mockRejectedValueOnce(makeXRPCError(400, 'ExpiredToken', 'Token has expired'));
+            const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
+            await expect(client.getFeed()).rejects.toBeInstanceOf(BskyAuthError);
+            expect(mockSendEvent.mock.calls as unknown[][]).toEqual([['bsky', { type: 'CONNECTION_LOST', error: 'Token has expired' }]]);
+        });
+
+        test('a 500 labelled ExpiredToken is no lost session, and leaves the outcome of a send unknown', async () => {
+            const mockSendEvent  = mock(() => undefined);
+            const healthRegistry = { sendEvent: mockSendEvent } as unknown as ServiceHealthRegistry;
+            mockSendMessage.mockRejectedValueOnce(makeXRPCError(500, 'ExpiredToken', 'Server error'));
+            const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
+            await client.login();
+            const failure = await capturedError(async () => client.sendDirectMessage('convo-001', 'Hi'));
+            expect(failure).toMatchObject({ context: { error: 'ExpiredToken', status: 500 } });
+            expect(classifyFailure(failure)).toBe('ambiguous');
+            expect(mockSendEvent).not.toHaveBeenCalled();
+        });
+
+        test('a 429 labelled ExpiredToken is no lost session, and keeps the time that the server named', async () => {
+            const mockSendEvent  = mock(() => undefined);
+            const healthRegistry = { sendEvent: mockSendEvent } as unknown as ServiceHealthRegistry;
+            mockSendMessage.mockRejectedValueOnce(Object.assign(makeXRPCError(429, 'ExpiredToken', 'Slow down'), { headers: { 'ratelimit-reset': '1000060' } }));
+            const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
+            await client.login();
+            const failure = await capturedError(async () => client.sendDirectMessage('convo-001', 'Hi'));
+            expect(failure).toBeInstanceOf(BskyRateLimitError);
+            expect(failure).toMatchObject({ context: { retryAtMs: 1_000_060_000 } });
+            expect(mockSendEvent).not.toHaveBeenCalled();
+        });
+
+        test('any other 400 is not a lost session', async () => {
+            const mockSendEvent  = mock(() => undefined);
+            const healthRegistry = { sendEvent: mockSendEvent } as unknown as ServiceHealthRegistry;
+            mockGetTimeline.mockRejectedValueOnce(makeXRPCError(400, 'InvalidRequest', 'Bad cursor'));
+            const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
+            const failure = await client.getFeed().catch((error: unknown) => error);
+            expect(failure).toBeInstanceOf(BskyError);
+            expect(failure).not.toBeInstanceOf(BskyAuthError);
+            expect(mockSendEvent).not.toHaveBeenCalled();
         });
 
         test('does not send CONNECTION_LOST on rate limit error (429) after exhausting retries', async () => {

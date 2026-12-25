@@ -83,16 +83,18 @@ function makeJsonResponse(body: unknown, status = 200): Response {
         ok:         status >= 200 && status < 300,
         status,
         statusText: statusText(status),
+        headers:    new Headers(),
         json:       async () => body,
         text:       async () => JSON.stringify(body),
     } as unknown as Response;
 }
 
-function makeErrorResponseWithBody(body: string, status = 400): Response {
+function makeErrorResponseWithBody(body: string, status = 400, headers: Record<string, string> = {}): Response {
     return {
         ok:         false,
         status,
         statusText: statusText(status),
+        headers:    new Headers(headers),
         json:       async () => { throw new Error('Not JSON'); },
         text:       async () => body,
     } as unknown as Response;
@@ -1936,6 +1938,16 @@ describe('WildDuckClient', () => {
             expect(thrown).toBeInstanceOf(WildDuckError);
             expect((thrown as WildDuckError).message).toBe(`WildDuck API error: ${status} Error: nope`);
             expect((thrown as WildDuckError).context).toEqual({ status, kind: 'http' });
+        });
+
+        test('a submit answered 429 with a Retry-After throws a WildDuckError that says when to ask again', async () => {
+            const client = await makeInitializedClient();
+            jest.setSystemTime(new Date(1_000_000_000));
+            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('slow down', 429, { 'Retry-After': '3600' }));
+
+            const thrown = await client.submitMessage('Drafts', 99).catch((error: unknown) => error);
+
+            expect((thrown as WildDuckError).context).toEqual({ status: 429, kind: 'http', retryAtMs: 1_003_600_000 });
         });
 
         test.each([
@@ -4043,6 +4055,7 @@ describe('WildDuckClient', () => {
                 ok:         false,
                 status:     500,
                 statusText: 'Error',
+                headers:    new Headers(),
                 text:       () => 'Internal Error',
             } as unknown as Response);
 

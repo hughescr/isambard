@@ -9,18 +9,19 @@ import { TTL_DAYS, assertTransition, assertWritable, carriedFields } from './tra
 import {
     adminPingSchema,
     approvedOutboundActionSchema,
+    isClaimed,
+    isUnverified,
     type AdminPing,
     type ApprovalCardRef,
     type ApprovedOutboundAction,
     type ApprovedOutboundActionListing,
-    type ApprovedOutboundActionState,
     type ClaimedApprovedOutboundAction,
     type ClaimOutcome,
     type DeliveryResolution,
     type UnverifiedApprovedOutboundAction,
     type UnverifiedResolver
 } from './types';
-import { ErrorCode, StorageError } from '@/errors';
+import { InvariantViolationError } from '@/errors';
 import { expiresAt, immediateTransaction, type EpochSeconds } from '@/storage';
 
 type Binding = string | number | boolean | null;
@@ -69,15 +70,17 @@ const REWRITE_ROW = `UPDATE approved_actions SET
     outcome_notified = $outcome_notified, escalated = $escalated, created_at = $created_at, updated_at = $updated_at, expires_at = $expires_at
 WHERE id = $id`;
 
-const CLAIM_SQL = `${REWRITE_ROW} AND state = 'approved' AND updated_at = $revision`;
+/** Moves a row that is still in the state and at the revision in which it was listed. */
+const MOVE_LISTED_SQL = `${REWRITE_ROW} AND state = $listedState AND updated_at = $revision`;
 const SETTLE_CLAIM_SQL = `${REWRITE_ROW} AND state = 'sending' AND claim_id = $claimId`;
-const RESOLVE_UNVERIFIED_SQL = `${REWRITE_ROW} AND state = 'unverified' AND updated_at = $revision`;
-const RESET_FOR_RETRY_SQL = `${REWRITE_ROW} AND state = 'failed' AND updated_at = $revision AND failure_kind = 'transient'`;
 
 const ESCALATE_JOINING_SQL = `UPDATE approved_actions SET escalated = 1
 WHERE id = $id AND state = 'unverified' AND updated_at = $revision AND outcome_report_pending = 1 AND escalated IS NULL`;
 const ESCALATE_REOPENING_SQL = `UPDATE approved_actions SET outcome_report_pending = 1, outcome_notified = 1, escalated = 1
 WHERE id = $id AND state = 'unverified' AND updated_at = $revision AND outcome_report_pending IS NULL AND escalated IS NULL`;
+
+/** The rows that are still to be sent, settled or checked. */
+const OPEN = "(state IN ('approved', 'sending', 'unverified') OR (state = 'failed' AND failure_kind = 'transient'))";
 
 const OUTCOME_GUARD = 'WHERE id = $id AND state = $state AND updated_at = $revision AND outcome_report_pending = 1';
 const MARK_OUTCOME_REPORTED_SQL = `UPDATE approved_actions SET outcome_report_pending = NULL, outcome_notified = NULL ${OUTCOME_GUARD}`;
@@ -166,6 +169,14 @@ function rowExpiry(createdAt: string): EpochSeconds {
     return expiresAt(new Date(createdAt), { days: TTL_DAYS });
 }
 
+/**
+ * The `updatedAt` of the state that follows `prior`: now, but always later than the one before, so
+ * that two transitions in one millisecond, or a clock that goes back, never share a revision.
+ */
+function nextRevision(prior: ApprovedOutboundAction): string {
+    return new Date(Math.max(Date.now(), Date.parse(prior.updatedAt) + 1)).toISOString();
+}
+
 /** The bindings of a whole-row rewrite of `next`, its expiry recomputed from `createdAt`, plus the statement's own `guard` bindings. */
 function rewriteBindings(next: ApprovedOutboundAction, guard: Bindings): Bindings {
     return { ...columnsOf(next, rowExpiry(next.createdAt)), ...guard };
@@ -193,60 +204,51 @@ export class ApprovedOutboundActionBackend {
 
     /** Retrieve an action by id; undefined if not found. A stored row the schema rejects throws its ZodError. */
     async get(id: string): Promise<ApprovedOutboundAction | undefined> {
-        return this.readAction(id);
+        const row = this.db.query<ActionRow, Bindings>('SELECT * FROM approved_actions WHERE id = $id').get({ id });
+        return row === null ? undefined : approvedOutboundActionSchema.parse(candidateOf(row));
     }
 
     /**
-     * Move a transiently failed action back to `approved` when its service reconnects, so the
-     * executor retries it. One write transaction holds the lock from the first read: the prior row
-     * is read, the move is checked by `assertTransition`, and the whole row is rewritten under a
-     * guard on the `failed` state, the revision that was read and the stored failure still being
-     * transient. A reset that lost that guard (a row that is `unverified`, say, with a transient
-     * failure kind) throws a StorageError and changes nothing. If the action is not found, logs a
-     * warning after the transaction and returns.
-     */
-    async resetForRetry(id: string): Promise<void> {
-        const found = immediateTransaction(this.db, () => {
-            const prior = this.readAction(id);
-            if(prior === undefined) {
-                return false;
-            }
-
-            assertTransition(prior, 'approved');
-
-            const next: ApprovedOutboundAction = { ...carriedFields(prior), state: 'approved', updatedAt: new Date().toISOString() };
-            if(!this.run(RESET_FOR_RETRY_SQL, rewriteBindings(next, { revision: prior.updatedAt }))) {
-                throw new StorageError(
-                    `ApprovedOutboundActionBackend.resetForRetry: action ${id} changed since it was read; not reset`,
-                    ErrorCode.STORAGE_ERROR,
-                    { id }
-                );
-            }
-            return true;
-        });
-        if(!found) {
-            logger.warn({ id }, 'ApprovedOutboundActionBackend.resetForRetry: action not found');
-        }
-    }
-
-    /**
-     * Claim a listed `approved` row for sending, before any external call: `approved → sending`
-     * with a fresh random `claimId`, guarded on the state and `updatedAt` revision that was
-     * listed. Returns the claimed row, or undefined (writing nothing) when another process
-     * claimed the row first or it moved on. The first claim of a row also records
+     * Claim a listed `approved` or transiently `failed` row for sending, before any external call:
+     * `→ sending` with a fresh random `claimId`, guarded on the state and `updatedAt` revision
+     * that was listed. Returns the claimed row, or undefined (writing nothing) when another
+     * process claimed the row first or it moved on. The first claim of a row also records
      * `firstClaimedAt`, which later claims keep.
      */
     async claim(action: ApprovedOutboundAction): Promise<ClaimedApprovedOutboundAction | undefined> {
         assertTransition(action, 'sending');
-        const now = new Date().toISOString();
         const claimed: ClaimedApprovedOutboundAction = {
             ...carriedFields(action),
             state:          'sending',
             claimId:        crypto.randomUUID(),
-            firstClaimedAt: action.firstClaimedAt ?? now,
-            updatedAt:      now,
+            firstClaimedAt: action.firstClaimedAt ?? new Date().toISOString(),
+            updatedAt:      nextRevision(action),
         };
-        return this.rewrite(CLAIM_SQL, claimed, { revision: action.updatedAt }) ? claimed : undefined;
+        return this.moveListed(action, claimed) ? claimed : undefined;
+    }
+
+    /**
+     * Close a listed row that is past its send window: `approved`, `failed(transient)` or
+     * `unverified → failed(expired)`, with the outcome-report marker, guarded on the state and
+     * `updatedAt` revision that was listed. A row closed while `unverified` always keeps an
+     * `ambiguousSends`, by which its report tells an unknown outcome from a message not sent.
+     * Returns the written row, or undefined (writing nothing) when the row moved on. Throws for a
+     * `sending` row: only {@link settleClaim} may end a claim.
+     */
+    async expire(action: ApprovedOutboundAction): Promise<ApprovedOutboundAction | undefined> {
+        if(action.state === 'sending') {
+            throw new InvariantViolationError('ApprovedOutboundActionBackend.expire', 'a row that is being sent is closed only by its claim');
+        }
+        assertTransition(action, 'failed');
+        const next: ApprovedOutboundAction = {
+            ...carriedFields(action),
+            ...(isUnverified(action) ? { ambiguousSends: action.ambiguousSends ?? 1 } : {}),
+            outcomeReportPending: true,
+            state:                'failed',
+            failureKind:          'expired',
+            updatedAt:            nextRevision(action),
+        };
+        return this.moveListed(action, next) ? next : undefined;
     }
 
     /**
@@ -265,7 +267,7 @@ export class ApprovedOutboundActionBackend {
             ...ambiguous,
             outcomeReportPending: true,
             state,
-            updatedAt:            new Date().toISOString(),
+            updatedAt:            nextRevision(claimed),
         };
         return this.rewrite(SETTLE_CLAIM_SQL, next, { claimId: claimed.claimId }) ? next : undefined;
     }
@@ -280,8 +282,8 @@ export class ApprovedOutboundActionBackend {
         assertTransition(action, to);
         const resolution = resolvedBy === undefined ? {} : { resolvedBy };
         const marker = to === 'executed' ? { outcomeReportPending: true, ...resolution } : {};
-        const next: ApprovedOutboundAction = { ...carriedFields(action), ...marker, state: to, updatedAt: new Date().toISOString() };
-        return this.rewrite(RESOLVE_UNVERIFIED_SQL, next, { revision: action.updatedAt }) ? next : undefined;
+        const next: ApprovedOutboundAction = { ...carriedFields(action), ...marker, state: to, updatedAt: nextRevision(action) };
+        return this.moveListed(action, next) ? next : undefined;
     }
 
     /** List every action, in any state, and count the stored rows that could not be read. */
@@ -289,14 +291,24 @@ export class ApprovedOutboundActionBackend {
         return this.listWhere('listAll', '', {});
     }
 
-    /** List all actions that are in the given state. */
-    async listByState(state: ApprovedOutboundActionState): Promise<ApprovedOutboundAction[]> {
-        return this.listWhere('listByState', 'WHERE state = $state', { state }).actions;
+    /** List the executor's open work: `approved`, `sending`, `unverified` and transiently `failed` rows. */
+    async listOpen(): Promise<ApprovedOutboundAction[]> {
+        return this.listWhere('listOpen', `WHERE ${OPEN}`, {}).actions;
     }
 
-    /** List the executor's open work: `approved`, `sending` and `unverified` rows. */
-    async listOpen(): Promise<ApprovedOutboundAction[]> {
-        return this.listWhere('listOpen', "WHERE state IN ('approved', 'sending', 'unverified')", {}).actions;
+    /**
+     * The expiry job's hook: delete the rows past their 30 days, but keep one that is still open
+     * or whose outcome is still to be reported. After a long stop such a row is first closed by the
+     * executor and reported, and goes in a later pass. A row that nothing can finish, because it
+     * cannot be read or is `sending` without a claim, is deleted. Returns how many went.
+     */
+    deleteExpired(nowSeconds: EpochSeconds): number {
+        return immediateTransaction(this.db, () => {
+            const unfinished = this.listWhere('deleteExpired', `WHERE expires_at <= $nowSeconds AND (outcome_report_pending = 1 OR ${OPEN})`, { nowSeconds }).actions;
+            const kept = unfinished.filter(action => action.state !== 'sending' || isClaimed(action)).map(action => action.id);
+            return this.db.query<never, Bindings>('DELETE FROM approved_actions WHERE expires_at <= $nowSeconds AND id NOT IN (SELECT value FROM json_each($kept))')
+                .run({ nowSeconds, kept: JSON.stringify(kept) }).changes;
+        });
     }
 
     /**
@@ -371,20 +383,9 @@ export class ApprovedOutboundActionBackend {
         return this.guarded(MARK_OUTCOME_REPORTED_SQL, { id: action.id, state: action.state, revision: action.updatedAt });
     }
 
-    /** The stored row of `id`, parsed and validated; undefined when none. Synchronous, so a transaction can hold its lock across it. */
-    private readAction(id: string): ApprovedOutboundAction | undefined {
-        const row = this.db.query<ActionRow, Bindings>('SELECT * FROM approved_actions WHERE id = $id').get({ id });
-        return row === null ? undefined : approvedOutboundActionSchema.parse(candidateOf(row));
-    }
-
-    /** Run one guarded statement inside the transaction already open; true when it changed the row. */
-    private run(sql: string, bindings: Bindings): boolean {
-        return this.db.query<never, Bindings>(sql).run(bindings).changes === 1;
-    }
-
     /** Run one guarded statement in its own transaction; true when it changed the row. */
     private guarded(sql: string, bindings: Bindings): boolean {
-        return immediateTransaction(this.db, () => this.run(sql, bindings));
+        return immediateTransaction(this.db, () => this.db.query<never, Bindings>(sql).run(bindings).changes === 1);
     }
 
     /**
@@ -394,6 +395,11 @@ export class ApprovedOutboundActionBackend {
      */
     private rewrite(sql: string, next: ApprovedOutboundAction, guard: Bindings): boolean {
         return this.guarded(sql, rewriteBindings(next, guard));
+    }
+
+    /** {@link rewrite} the row as `next` if it is still in the state and at the revision of `listed`. */
+    private moveListed(listed: ApprovedOutboundAction, next: ApprovedOutboundAction): boolean {
+        return this.rewrite(MOVE_LISTED_SQL, next, { listedState: listed.state, revision: listed.updatedAt });
     }
 
     /** Read the rows matching `where` in id order, parsing each and skipping and counting the unreadable ones. */

@@ -4,7 +4,7 @@ import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gat
 import { APPROVAL_PENDING } from './interaction-handler';
 import { outcomeEmbed } from './outcome-delivery';
 import { APPROVED_ACTION_MARK_SENT_PREFIX } from '@/config';
-import { describeApprovedActionOutcome, isUnverified, type ApprovedOutboundAction, type ApprovedOutboundActionBackend } from '@/services';
+import { describeApprovedActionOutcome, isPastSendWindow, isUnverified, type ApprovedOutboundAction, type ApprovedOutboundActionBackend } from '@/services';
 import { parseCustomId } from '@/utils';
 
 export interface ApprovedActionEscalationHandlerDeps {
@@ -35,7 +35,8 @@ export interface ApprovedActionEscalationHandlerDeps {
  *   reporter, which tells Izzy it was marked sent by the admin, not confirmed at the destination.
  *   No sent activity is logged: nothing confirmed a send.
  * - "Resend" resets the row to `approved` and wakes the executor, whose normal claim → send →
- *   settle path is the only one that sends.
+ *   settle path is the only one that sends. It is refused privately once the action is past its
+ *   send window; the row is left for the executor to close.
  * A database failure is logged and reported privately; it never counts as a decision. The click
  * holds the card exclusively on the {@link ApprovalCardEditGate} — after any outcome edit already
  * holding it — while it reads, decides and redraws it (the decision, no buttons): an escalation
@@ -65,12 +66,17 @@ export class ApprovedActionEscalationHandler {
         const release = await this.cardEdits.acquire(interaction.message.id);
         try {
             let resolved: ApprovedOutboundAction | undefined;
+            let refusal = 'This action has already moved on — nothing was changed.';
             try {
-                const current = await this.deps.backend.get(actionId);
-                if(current !== undefined && isUnverified(current) && current.updatedAt === revision) {
-                    resolved = await (markSent
-                        ? this.deps.backend.resolveUnverified(current, 'executed', 'admin')
-                        : this.deps.backend.resolveUnverified(current, 'approved'));
+                const current = await this.currentEpisode(actionId, revision);
+                if(current !== undefined) {
+                    if(markSent) {
+                        resolved = await this.deps.backend.resolveUnverified(current, 'executed', 'admin');
+                    } else if(isPastSendWindow(current, Date.now())) {
+                        refusal = 'This was approved more than 3 days ago, so it is not sent again — nothing was changed.';
+                    } else {
+                        resolved = await this.deps.backend.resolveUnverified(current, 'approved');
+                    }
                 }
             } catch (err: unknown) {
                 logger.error({ err, actionId, msg: 'Approved action escalation button could not be recorded' });
@@ -78,7 +84,7 @@ export class ApprovedActionEscalationHandler {
                 return;
             }
             if(resolved === undefined) {
-                await this.replyPrivately(interaction, 'This action has already moved on — nothing was changed.');
+                await this.replyPrivately(interaction, refusal);
                 return;
             }
 
@@ -101,6 +107,12 @@ export class ApprovedActionEscalationHandler {
         } finally {
             release();
         }
+    }
+
+    /** The row, if it is still in the unknown episode that the button was drawn for. */
+    private async currentEpisode(actionId: string, revision: string) {
+        const current = await this.deps.backend.get(actionId);
+        return current !== undefined && isUnverified(current) && current.updatedAt === revision ? current : undefined;
     }
 
     private async replyPrivately(interaction: ButtonInteraction, content: string): Promise<void> {

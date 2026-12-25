@@ -52,7 +52,10 @@ describe('assertTransition', () => {
         ['sending -> unverified', SENDING, 'unverified'],
         ['unverified -> executed', UNVERIFIED, 'executed'],
         ['unverified -> approved', UNVERIFIED, 'approved'],
-        ['failed(transient) -> approved', FAILED_TRANSIENT, 'approved'],
+        ['failed(transient) -> sending (a retry)', FAILED_TRANSIENT, 'sending'],
+        ['approved -> failed (expired before its first try)', BASE_ACTION, 'failed'],
+        ['failed(transient) -> failed (expired)', FAILED_TRANSIENT, 'failed'],
+        ['unverified -> failed (expired)', UNVERIFIED, 'failed'],
     ];
     for(const [name, prior, to] of legal) {
         test(`allows ${name}`, () => {
@@ -67,19 +70,18 @@ describe('assertTransition', () => {
         ['executed -> sending', { ...BASE_ACTION, state: 'executed' }, 'sending', 'illegal transition executed -> sending'],
         ['approved -> approved', BASE_ACTION, 'approved', 'illegal transition approved -> approved'],
         ['approved -> executed (a send without a claim)', BASE_ACTION, 'executed', 'illegal transition approved -> executed'],
-        ['approved -> failed (a send without a claim)', BASE_ACTION, 'failed', 'illegal transition approved -> failed'],
         ['sending -> approved', SENDING, 'approved', 'illegal transition sending -> approved'],
         ['sending -> sending', SENDING, 'sending', 'illegal transition sending -> sending'],
-        ['failed(permanent) -> approved', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'approved', 'illegal transition failed(permanent) -> approved'],
+        ['failed(permanent) -> sending', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'sending', 'illegal transition failed(permanent) -> sending'],
+        ['failed(permanent) -> failed', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'failed', 'illegal transition failed(permanent) -> failed'],
+        ['failed(expired) -> sending', { ...FAILED_TRANSIENT, failureKind: 'expired' }, 'sending', 'illegal transition failed(expired) -> sending'],
         ['failed(transient) -> executed', FAILED_TRANSIENT, 'executed', 'illegal transition failed(transient) -> executed'],
-        ['failed(transient) -> failed', FAILED_TRANSIENT, 'failed', 'illegal transition failed(transient) -> failed'],
-        ['failed(transient) -> sending', FAILED_TRANSIENT, 'sending', 'illegal transition failed(transient) -> sending'],
+        ['failed(transient) -> approved (a retry claims the row directly)', FAILED_TRANSIENT, 'approved', 'illegal transition failed(transient) -> approved'],
         ['failed(permanent) -> unverified', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'unverified', 'illegal transition failed(permanent) -> unverified'],
-        ['failed(transient) -> unverified (a reconnect retries, it never checks first)', FAILED_TRANSIENT, 'unverified', 'illegal transition failed(transient) -> unverified'],
+        ['failed(transient) -> unverified (a retry never checks first)', FAILED_TRANSIENT, 'unverified', 'illegal transition failed(transient) -> unverified'],
         ['approved -> unverified (an unknown outcome without a claim)', BASE_ACTION, 'unverified', 'illegal transition approved -> unverified'],
         ['executed -> unverified', { ...BASE_ACTION, state: 'executed' }, 'unverified', 'illegal transition executed -> unverified'],
         ['unverified -> sending (a resend without a check)', UNVERIFIED, 'sending', 'illegal transition unverified -> sending'],
-        ['unverified -> failed', UNVERIFIED, 'failed', 'illegal transition unverified -> failed'],
         ['unverified -> unverified', UNVERIFIED, 'unverified', 'illegal transition unverified -> unverified'],
     ];
     for(const [name, prior, to, invariant] of illegal) {

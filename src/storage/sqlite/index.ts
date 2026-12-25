@@ -40,6 +40,7 @@ export {
     EXPIRY_INTERVAL_MS,
     createExpiryJob,
     type AfterExpiryPass,
+    type DeleteExpiredApprovedActions,
     type DeleteExpiredOutbox,
     type DeleteMemoryVectors,
     type ExpiringTable,

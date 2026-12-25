@@ -60,6 +60,7 @@ export {
     retryPolicySchema,
     setupRetryContext,
     calculateDelay,
+    retryAfterDeadline,
     defaultClassifier,
     createHttpStatusClassifier,
     classifyNetworkError,

@@ -18,13 +18,23 @@ export const approvedOutboundActionTypeSchema = z.enum([
 export type ApprovedOutboundActionType = z.infer<typeof approvedOutboundActionTypeSchema>;
 
 /**
- * Why an execution failed. `transient` failures (the request was refused or never made: auth,
- * rate limit, a missing client) are retried when the action's service comes back online;
- * `permanent` ones (unreadable params, content the platform rejects) never are. A failure that
- * leaves the send's outcome unknown is not a `failed` row at all: it is `unverified` (#108).
+ * Why an action was not sent. `transient` failures (the request was refused or never made: auth,
+ * rate limit, a missing client) are tried again; `permanent` ones (unreadable params, content the
+ * platform rejects) never are. `expired` closes an action that was still undecided
+ * {@link SEND_WINDOW_MS} after its approval. A send whose outcome is unknown does not make a
+ * `failed` row: it is `unverified` (#108) until it is decided or expires.
  */
-export const failureKindSchema = z.enum(['transient', 'permanent']);
+export const failureKindSchema = z.enum(['transient', 'permanent', 'expired']);
 export type FailureKind = z.infer<typeof failureKindSchema>;
+
+/** How a send itself can fail. */
+export type SendFailureKind = Exclude<FailureKind, 'expired'>;
+
+/**
+ * How long after its approval an action may still be sent (3 days). The approval's click creates
+ * the row, so the time runs from `createdAt`.
+ */
+export const SEND_WINDOW_MS = 3 * 24 * 60 * 60_000;
 
 /**
  * Where the Discord approval card for an action lives, so the card can be edited with the real
@@ -49,9 +59,11 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  *   put that also stores a fresh random `claimId`, so of two processes that listed the same row
  *   exactly one wins the claim and sends;
  * - once the send's outcome is known, the claim's holder settles it: `sending → executed`, or
- *   `sending → failed` with a `failureKind`, conditioned on its own `claimId` (never on a
- *   wall-clock revision, which two claims could share);
- * - when the action's service comes back online, `failed(transient) → approved` retries it.
+ *   `sending → failed` with a `failureKind`, conditioned on its own `claimId`;
+ * - a refused send is tried again by a new claim, `failed(transient) → sending`;
+ * - a row that is still `approved`, `failed(transient)` or `unverified` {@link SEND_WINDOW_MS}
+ *   after its approval is closed as `failed(expired)`, and never sent or checked again. A row
+ *   that is `sending` is never closed.
  *
  * A send whose outcome is unknown (#108) — an error that does not prove the request was refused,
  * the executor's send timeout, or a claim abandoned between claim and settle (the row is still
@@ -62,12 +74,12 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * checking remains authoritative. The executor otherwise checks the destination (Sent Mail, the
  * account's own Bluesky posts, the DM conversation) and resolves the row: found means
  * `unverified → executed`; definitely absent means `unverified → approved`, so it is sent again;
- * a check that cannot decide leaves it `unverified` to be checked again later, however long that
- * takes. `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so
+ * a check that cannot decide leaves it `unverified` to be checked again later, until it expires.
+ * `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so
  * the resends) as it grows; `firstClaimedAt` is when the row was first claimed, the earliest
  * moment any of its sends could have reached the destination. The claim records it, and every
- * later transition carries it, so every row in any state but `approved` has it; an `approved`
- * row lacks it until its first claim (and keeps it after a retry reset or a requeue).
+ * later transition carries it. Only a row that was never claimed lacks it: one that is
+ * `approved`, or that expired before its first try.
  *
  * `claimId` is present only on a `sending` row; every other transition drops it.
  *
@@ -82,7 +94,7 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  *
  * `outcomeReportPending` is the durable outbox for outcome reporting: the backend sets it on
  * every outcome write (`executed`, `failed`, or the interim `unverified`) in the same put as the
- * state, drops it on a retry reset, and the outcome reporter clears it only once the card and
+ * state, drops it on a retry, and the outcome reporter clears it only once the card and
  * Izzy's durable notice have both been handled.
  * `outcomeNotified` is set in the transaction that queues Izzy's notice, independently of the
  * card edit. It is cleared with the pending marker or on a new revision. The notice survives
@@ -126,7 +138,7 @@ export const approvedOutboundActionSchema = z.object({
 }).refine(row => row.state !== 'failed' || row.failureKind !== undefined, {
     error: 'a failed row records its failureKind',
     path:  ['failureKind'],
-}).refine(row => row.state === 'approved' || row.firstClaimedAt !== undefined, {
+}).refine(row => row.state === 'approved' || (row.state === 'failed' && row.failureKind === 'expired') || row.firstClaimedAt !== undefined, {
     error: 'a row past approved records its first claim',
     path:  ['firstClaimedAt'],
 });
@@ -162,6 +174,11 @@ export function isUnverified(action: ApprovedOutboundAction): action is Unverifi
  */
 export function deliveryWindowStart(action: ApprovedOutboundAction): Date {
     return new Date(action.firstClaimedAt ?? action.createdAt);
+}
+
+/** Whether `action` was approved so long ago ({@link SEND_WINDOW_MS}) that it may no longer be sent at `now`, in epoch milliseconds. */
+export function isPastSendWindow(action: ApprovedOutboundAction, now: number): boolean {
+    return now - Date.parse(action.createdAt) >= SEND_WINDOW_MS;
 }
 
 /**
@@ -230,7 +247,7 @@ export interface ApprovedOutboundActionWriter {
 /** What a failed execution records. */
 export interface ActionFailure {
     lastError:   string
-    failureKind: FailureKind
+    failureKind: SendFailureKind
 }
 
 /**

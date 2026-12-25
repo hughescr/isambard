@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { afterEach, describe, test, expect, beforeEach, jest, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
@@ -97,9 +97,50 @@ async function expectWaitsForPrivateReply(h: Harness, fake: FakeInteraction): Pr
 }
 
 describe('ApprovedActionEscalationHandler', () => {
+    /** 3 days after the row's approval: from this instant on, it is not sent again. */
+    const WINDOW_END = '2026-09-26T11:00:00.000Z';
+
     beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-09-26T10:59:59.999Z'));
         mockLogger.warn.mockClear();
         mockLogger.error.mockClear();
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    test('from 3 days after the approval, Resend is refused privately and changes nothing', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
+        const h = makeHarness();
+        const fake = click(RESEND);
+
+        await h.handler.handleButton(fake.interaction);
+
+        expect(fake.reply.mock.calls).toEqual([[{ content: 'This was approved more than 3 days ago, so it is not sent again — nothing was changed.', flags: MessageFlags.Ephemeral }]]);
+        expect(fake.update).not.toHaveBeenCalled();
+        expect(h.resolve).not.toHaveBeenCalled();
+        expect(h.wakeExecutor).not.toHaveBeenCalled();
+        expect(h.wakeReporter).not.toHaveBeenCalled();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
+    });
+
+    test('waits for the too-late private reply before finishing the click', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
+        const h = makeHarness();
+        await expectWaitsForPrivateReply(h, click(RESEND));
+        expect(h.resolve).not.toHaveBeenCalled();
+    });
+
+    test('from 3 days after the approval, Mark sent still records what the admin saw', async () => {
+        jest.setSystemTime(new Date(WINDOW_END));
+        const h = makeHarness();
+
+        await h.handler.handleButton(click(MARK_SENT).interaction);
+
+        expect(h.resolve.mock.calls).toEqual([[ESCALATED, 'executed', 'admin']]);
+        expect(h.wakeReporter).toHaveBeenCalledTimes(1);
     });
 
     test('refuses anyone but the admin privately, before reading or writing anything', async () => {

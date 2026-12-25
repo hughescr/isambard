@@ -8,15 +8,17 @@ import { DEFAULT_VERIFY_DELAY_MS, createDeliveryVerification } from './delivery-
 import { raceSendTimeout } from './send-timeout';
 import {
     approvedOutboundActionTypeSchema,
+    deliveryWindowStart,
     isClaimed,
+    isPastSendWindow,
     isUnverified,
     type ApprovedOutboundAction,
     type ApprovedOutboundActionType,
     type ClaimedApprovedOutboundAction,
     type ClaimOutcome,
     type DeliveryVerifier,
-    type FailureKind,
     type SendAttempt,
+    type SendFailureKind,
     type UnverifiedApprovedOutboundAction
 } from './types';
 import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckError } from '@/errors';
@@ -55,6 +57,9 @@ export const DEFAULT_SEND_TIMEOUT_MS = 120_000;
  */
 export const DEFAULT_CLAIM_LEASE_MS = 15 * 60_000;
 
+/** The shortest wait before a refused send is tried again while its service stays online (15 minutes). */
+export const MIN_RETRY_DELAY_MS = 15 * 60_000;
+
 /** The lastError recorded for a send that timed out: it may or may not have been delivered. */
 export function sendTimedOutError(timeoutMs: number): string {
     return `No response within ${timeoutMs / 1000}s, so it may or may not have been delivered.`;
@@ -71,7 +76,7 @@ export const LAST_ERROR_MAX_LENGTH = 500;
 export const STALE_CLAIM_ERROR = 'The send was interrupted before its outcome was recorded, so it may or may not have been delivered.';
 
 interface ApprovedOutboundActionExecutorDeps {
-    backend:           Pick<ApprovedOutboundActionBackend, 'listOpen' | 'claim' | 'settleClaim' | 'resolveUnverified' | 'listAll'>
+    backend:           Pick<ApprovedOutboundActionBackend, 'listOpen' | 'claim' | 'settleClaim' | 'resolveUnverified' | 'expire' | 'listAll'>
     registry:          ServiceHealthRegistry
     /** Each action type's send; `attempt` names the row and says whether it was ever claimed before this send. */
     executors:         Record<ApprovedOutboundActionType, (params: Record<string, unknown>, signal: AbortSignal, attempt: SendAttempt) => Promise<void>>
@@ -93,12 +98,13 @@ interface ApprovedOutboundActionExecutorDeps {
     claimLeaseMs?:     number
     /** First destination-check delay; defaults to {@link DEFAULT_VERIFY_DELAY_MS}. */
     verifyDelayMs?:    number
-    /** Clock for the claim lease and the check schedule, in epoch milliseconds; defaults to `Date.now`. */
+    /** Clock for the claim lease, the send window and the check and retry schedules, in epoch milliseconds; defaults to `Date.now`. */
     now?:              () => number
 }
 
 interface ExecuteOnceResult {
     executed:   number
+    /** Refused sends, and rows closed because their send window had passed. */
     failed:     number
     /** Sends whose outcome is unknown, now waiting for a destination check. */
     unverified: number
@@ -138,14 +144,23 @@ export function requiredServiceFor(type: ApprovedOutboundActionType): ServiceNam
 const LANE_SERVICES: readonly ServiceName[] = [...new Set(approvedOutboundActionTypeSchema.options.map(type => requiredServiceFor(type)))];
 
 /**
- * How a send failed: `permanent` or `transient` (see {@link FailureKind}) when the error proves
+ * How a send failed: `permanent` or `transient` (see {@link SendFailureKind}) when the error proves
  * the message was not delivered, or `ambiguous` when it may have been.
  */
-export type SendFailureClass = FailureKind | 'ambiguous';
+export type SendFailureClass = SendFailureKind | 'ambiguous';
 
 function numericStatus(err: BskyError | WildDuckError): number | undefined {
     const status = err.context?.status;
     return typeof status === 'number' ? status : undefined;
+}
+
+function classifyWildDuckFailure(err: WildDuckError): SendFailureClass {
+    const kind = err.context?.kind;
+    if(kind === 'auth' || kind === 'invalid_request') {
+        return 'transient';
+    }
+    const status = numericStatus(err);
+    return status !== undefined && status < 500 && status !== 404 ? 'transient' : 'ambiguous';
 }
 
 /**
@@ -156,15 +171,16 @@ function numericStatus(err: BskyError | WildDuckError): number | undefined {
  * other 4xx status, or the send's own pre-send check found the approved email draft no longer
  * matching what was approved (ApprovedDraftChangedError), so nothing was submitted.
  *
- * `transient` — the request was refused or never made, so it is retried when the service
- * reconnects: a missing client (InvariantViolationError), a Bluesky auth or rate-limit refusal,
- * a WildDuck 401, a WildDuck error with no HTTP status (raised before any request), or a WildDuck
- * 4xx other than 404.
+ * `transient` — the request was refused or never made, so it is tried again later: a missing
+ * client (InvariantViolationError), a Bluesky auth or rate-limit refusal, a WildDuck request
+ * refused for its login (kind `auth`: a 401, or a login that then failed in any way) or before it
+ * was made (`invalid_request`), or a WildDuck 4xx other than 404.
  *
  * `ambiguous` — everything else, since it does not prove the message was not delivered: a
  * network failure, abort or unreadable response (Bluesky status 1 or 2, a status-less
  * BskyError, a fetch TypeError, a TimeoutError), any 5xx, a WildDuck 404 (the draft may already
- * have moved to Sent Mail), and anything unrecognised. The executor checks the destination
+ * have moved to Sent Mail), any other WildDuck error with no HTTP status (a timeout, an answer
+ * the client cannot use), and anything unrecognised. The executor checks the destination
  * before deciding whether to resend.
  */
 export function classifyFailure(err: unknown): SendFailureClass {
@@ -178,12 +194,13 @@ export function classifyFailure(err: unknown): SendFailureClass {
         const status = numericStatus(err);
         return status !== undefined && status >= 400 && status <= 499 ? 'permanent' : 'ambiguous';
     }
-    if(err instanceof WildDuckError) {
-        // A WildDuckAuthError (a 401) carries no status either, so it is transient here.
-        const status = numericStatus(err);
-        return status === undefined || (status < 500 && status !== 404) ? 'transient' : 'ambiguous';
-    }
-    return 'ambiguous';
+    return err instanceof WildDuckError ? classifyWildDuckFailure(err) : 'ambiguous';
+}
+
+/** When a rate-limited server takes requests again, in epoch milliseconds, if its refusal said so. */
+function serverRetryAt(err: unknown): number | undefined {
+    const retryAtMs = err instanceof BskyRateLimitError || err instanceof WildDuckError ? err.context?.retryAtMs : undefined;
+    return typeof retryAtMs === 'number' ? retryAtMs : undefined;
 }
 
 function errorMessage(err: unknown): string {
@@ -193,10 +210,14 @@ function errorMessage(err: unknown): string {
 type LateSendOutcome = { lateOutcome: 'sent' } | { lateOutcome: 'failed', error: string };
 
 interface PendingSettle {
-    claimed:   ClaimedApprovedOutboundAction
-    outcome:   ClaimOutcome
+    claimed:    ClaimedApprovedOutboundAction
+    outcome:    ClaimOutcome
     /** Present only for this process's send that timed out, never for a stale-claim sweep. */
-    lateSend?: Promise<LateSendOutcome>
+    lateSend?:  Promise<LateSendOutcome>
+    /** For a refusal that named a time, when the server takes requests again (see {@link serverRetryAt}). */
+    retryAtMs?: number
+    /** Whether this send came before its turn, because the service had come back; absent for a stale-claim sweep. */
+    early?:     boolean
 }
 
 /**
@@ -207,13 +228,21 @@ interface PendingSettle {
  *
  * Each lane pass:
  * 1. retries any outcome write that failed on an earlier pass — the write, never the send;
- * 2. lists the open rows (one query) and settles its service's `sending`
- *    rows whose claim is older than the lease as `unverified`, outcome unknown;
+ * 2. lists the open rows (one query), settles its service's `sending` rows whose claim is older
+ *    than the lease as `unverified`, outcome unknown, and closes every other row that is past its
+ *    send window ({@link isPastSendWindow}), whether or not the service is available;
  * 3. while the service is available, checks its due `unverified` rows at their destination
  *    (see {@link createDeliveryVerification}): found is recorded as sent, definitely absent is
  *    reset to `approved` and sent again in this same pass, undecided waits for a later pass;
- * 4. for each of its service's `approved` rows: claims it (`approved → sending`, conditional
- *    put with a fresh `claimId`), sends it with a per-send timeout, and settles the claim.
+ * 4. for each of its service's `approved` rows and refused rows due for a retry: claims it
+ *    (`→ sending`, conditional put with a fresh `claimId`), sends it with a per-send timeout, and
+ *    settles the claim. A row whose send window passed meanwhile is closed instead.
+ *
+ * A refused row is due once it has waited as long again as it had been failing, at least
+ * {@link MIN_RETRY_DELAY_MS}, and until the time that the server named. When its service
+ * came online after the refusal, only the server's time counts, but only once between two such
+ * scheduled tries: a login can succeed again and again while every send is refused. The server's
+ * time and that one early try are remembered only in memory, so a restart may retry sooner.
  *
  * The claim is the cross-process guard: of two processes that list the same row, only the one
  * whose claim lands sends it. Single-flight lanes are defence in depth within a process.
@@ -288,7 +317,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
      * Send a claimed row, bounded by the send timeout, and say what its claim should record.
      * `firstSend`: the row had never been claimed before this claim.
      */
-    async function send(claimed: ClaimedApprovedOutboundAction, firstSend: boolean): Promise<Omit<PendingSettle, 'claimed'>> {
+    async function send(claimed: ClaimedApprovedOutboundAction, firstSend: boolean): Promise<Omit<PendingSettle, 'claimed' | 'early'>> {
         const controller = new AbortController();
         // Starting the send on a microtask turns an executor's synchronous throw into a rejection.
         const sending = Promise.resolve().then(async () => executors[claimed.type](claimed.params, controller.signal, { actionId: claimed.id, firstSend }));
@@ -306,7 +335,8 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             return {
                 outcome: failureClass === 'ambiguous'
                     ? { state: 'unverified', lastError }
-                    : { state: 'failed', lastError, failureKind: failureClass }
+                    : { state: 'failed', lastError, failureKind: failureClass },
+                retryAtMs: serverRetryAt(err),
             };
         }
         return { outcome: { state: 'unverified', lastError: sendTimedOutError(sendTimeoutMs) }, lateSend };
@@ -324,6 +354,8 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
     function createLaneRun(service: ServiceName): (signal: AbortSignal) => Promise<ExecuteOnceResult> {
         /** Outcomes whose write failed, keyed by action id, to retry before this lane's next pass. */
         const unsettled = new Map<string, PendingSettle>();
+        /** What this process knows of the last refusal of each open action, keyed by action id. */
+        const refusals = new Map<string, Pick<PendingSettle, 'retryAtMs' | 'early'>>();
         const verification = createDeliveryVerification({ backend, verifiers, logger, timeoutMs: sendTimeoutMs, delayMs: verifyDelayMs, now });
 
         async function record(pending: PendingSettle, result: ExecuteOnceResult): Promise<void> {
@@ -360,12 +392,69 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
                 }
             } else {
                 result.failed++;
+                refusals.set(claimed.id, { retryAtMs: pending.retryAtMs, early: pending.early });
                 logger.error(
                     { actionId: claimed.id, type: claimed.type, error: outcome.lastError, failureKind: outcome.failureKind },
                     'Approved outbound action execution failed'
                 );
             }
             onOutcomeRecorded();
+        }
+
+        /** Close a row that is past its send window. A failed write propagates and stops the pass. */
+        async function expire(action: ApprovedOutboundAction, result: ExecuteOnceResult): Promise<void> {
+            if(await backend.expire(action) === undefined) {
+                // It was decided elsewhere, and that outcome has its own report.
+                return;
+            }
+            result.failed++;
+            logger.warn(
+                { actionId: action.id, type: action.type, state: action.state, error: action.lastError },
+                'Approved outbound action given up: it was approved more than 3 days ago'
+            );
+            onOutcomeRecorded();
+        }
+
+        /**
+         * Settle the abandoned claims among `rows` as unknown and close the other rows that are past
+         * their send window. Returns the rows that are left to check or send.
+         */
+        async function closeOverdue(rows: ApprovedOutboundAction[], result: ExecuteOnceResult): Promise<ApprovedOutboundAction[]> {
+            const left: ApprovedOutboundAction[] = [];
+            for(const action of rows) {
+                if(action.state === 'sending') {
+                    if(isClaimed(action) && now() - Date.parse(action.updatedAt) >= claimLeaseMs) {
+                        // eslint-disable-next-line no-await-in-loop -- abandoned claims are settled one at a time; a failure stops the pass.
+                        await record({ claimed: action, outcome: { state: 'unverified', lastError: STALE_CLAIM_ERROR } }, result);
+                    }
+                } else if(isPastSendWindow(action, now())) {
+                    // eslint-disable-next-line no-await-in-loop -- rows are closed one at a time; a failure stops the pass.
+                    await expire(action, result);
+                } else {
+                    left.push(action);
+                }
+            }
+            return left;
+        }
+
+        /** Whether a row's turn to be sent has come: that of any `approved` one, and of a refused one once its wait is over (see {@link createApprovedOutboundActionExecutor}). */
+        function isDue(action: ApprovedOutboundAction): boolean {
+            if(action.state !== 'failed') {
+                return action.state === 'approved';
+            }
+            const refusedAt = Date.parse(action.updatedAt);
+            const failingFor = refusedAt - deliveryWindowStart(action).getTime();
+            return now() >= Math.max(refusedAt + Math.max(failingFor, MIN_RETRY_DELAY_MS), refusals.get(action.id)?.retryAtMs ?? 0);
+        }
+
+        /** Whether a refused row may be sent before its turn: its service came back after the refusal, the time that the server named has come, and the refused send was not itself an early one. */
+        function mayGoEarly(action: ApprovedOutboundAction): boolean {
+            const refusal = refusals.get(action.id);
+            if(action.state !== 'failed' || refusal?.early === true || now() < (refusal?.retryAtMs ?? 0)) {
+                return false;
+            }
+            const onlineSince = registry.getEntry(service).lastOnlineAt;
+            return onlineSince !== undefined && onlineSince.getTime() > Date.parse(action.updatedAt);
         }
 
         return async (signal) => {
@@ -378,14 +467,13 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             }
 
             const listing = await backend.listOpen();
-            const open = listing.filter(action => requiredServiceFor(action.type) === service);
-
-            for(const action of open) {
-                if(isClaimed(action) && now() - Date.parse(action.updatedAt) >= claimLeaseMs) {
-                    // eslint-disable-next-line no-await-in-loop -- abandoned claims are settled one at a time; a failure stops the pass.
-                    await record({ claimed: action, outcome: { state: 'unverified', lastError: STALE_CLAIM_ERROR } }, result);
+            const listedIds = new Set(listing.map(action => action.id));
+            for(const id of refusals.keys()) {
+                if(!listedIds.has(id)) {
+                    refusals.delete(id);
                 }
             }
+            const open = await closeOverdue(listing.filter(action => requiredServiceFor(action.type) === service), result);
 
             // Checks read the destination, so they wait for the service like sends do. A row
             // swept above is checked on a later pass, once its revision's delay has passed.
@@ -401,7 +489,14 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
                 if(signal.aborted) {
                     break;
                 }
-                if(action.state !== 'approved') {
+                const early = !isDue(action);
+                if(early && !mayGoEarly(action)) {
+                    continue;
+                }
+                if(isPastSendWindow(action, now())) {
+                    // The checks and sends before it in this pass took it past its window.
+                    // eslint-disable-next-line no-await-in-loop -- rows are closed one at a time; a failure stops the pass.
+                    await expire(action, result);
                     continue;
                 }
                 if(!registry.isAvailable(service)) {
@@ -417,7 +512,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
                 }
                 // The listed row has no firstClaimedAt only if no claim of it ever landed (the claim records it).
                 // eslint-disable-next-line no-await-in-loop -- later sends in this service wait for this one's durable outcome.
-                await record({ claimed, ...await send(claimed, action.firstClaimedAt === undefined) }, result);
+                await record({ claimed, early, ...await send(claimed, action.firstClaimedAt === undefined) }, result);
             }
 
             return result;

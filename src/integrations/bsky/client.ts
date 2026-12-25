@@ -5,10 +5,11 @@ import { createBskyClassifier } from '@/integrations/bsky/classifier';
 import { type BskyEmbeddedRecord, type BskyPostEmbed, type BskyFacet, type BskyFacetFeature } from '@/integrations/bsky/embeds';
 import { type BskyAuthor, type BskyPost, type BskyFeedItem, type BskyNotification, type BskyViewerState, type BskyConversationMember, type BskyDirectMessage, type BskyConversation, type BskyStrongRef, type BskyReplyInput, createAtUri, createCid } from '@/integrations/bsky/types';
 import type { ServiceHealthRegistry } from '@/services';
-import { retryAsync, type RetryDeps, type RetryPolicy } from '@/utils';
+import { retryAfterDeadline, retryAsync, type RetryDeps, type RetryPolicy } from '@/utils';
 
 // HTTP status codes for error classification (mirrors @atproto/xrpc ResponseType)
 const HTTP_STATUS = {
+    BAD_REQUEST:   400,
     AUTH_REQUIRED: 401,
     RATE_LIMITED:  429,
 } as const;
@@ -88,36 +89,39 @@ function isXRPCError(err: unknown): err is XRPCErrorLike {
     return typeof errRecord.status === 'number' && typeof errRecord.error === 'string';
 }
 
+/** A response header's value, the first one when it is repeated; the text `undefined`, no number and no date, when it is absent. */
+function firstHeader(headers: NonNullable<XRPCErrorLike['headers']>, name: string): string {
+    const value = headers[name];
+    return String(Array.isArray(value) ? value[0] : value);
+}
+
 /**
- * Extract a retry-after delay in milliseconds from XRPC error response headers.
+ * What a rate-limit refusal's headers say about when to ask again, for the error's context.
  *
- * Bluesky rate-limit responses include a `ratelimit-reset` header (Unix epoch seconds).
- * We convert that to a relative delay by subtracting the current time.
- * If the header is absent or unparseable, returns undefined (exponential backoff is used).
+ * Bluesky rate-limit responses include a `ratelimit-reset` header (Unix epoch seconds) and may
+ * include a `Retry-After`; the later of the readable ones counts. `retryAtMs` is that instant in
+ * epoch milliseconds, and `retryAfterMs` the delay until then for a caller that waits, at most 5
+ * minutes. If neither header is readable, returns undefined (exponential backoff is used).
  */
-function extractRateLimitRetryAfterMs(headers: XRPCErrorLike['headers']): number | undefined {
+function rateLimitTiming(headers: XRPCErrorLike['headers']): { retryAtMs: number, retryAfterMs: number } | undefined {
     // Stryker disable next-line llm: the SDK XRPC producer supplies Object.fromEntries(...) or undefined, so null cannot occur.
     if(headers === undefined) {
         return undefined;
     }
 
-    // Bluesky sends `ratelimit-reset` as a Unix epoch timestamp (seconds)
-    const resetRaw = headers['ratelimit-reset'];
-    const resetStr = Array.isArray(resetRaw) ? resetRaw[0] : resetRaw;
-    if(typeof resetStr !== 'string') {
+    const now = Date.now();
+    const named = [
+        Number.parseInt(firstHeader(headers, 'ratelimit-reset'), 10) * 1000,
+        retryAfterDeadline(firstHeader(headers, 'retry-after'), now),
+    ].filter((time): time is number => Number.isFinite(time));
+    if(named.length === 0) {
         return undefined;
     }
 
-    const resetEpochSec = Number.parseInt(resetStr, 10);
-    // Stryker disable next-line llm: parseInt yields an integer or NaN, making the finite and integer predicates equivalent here.
-    if(!Number.isFinite(resetEpochSec)) {
-        return undefined;
-    }
-
-    const nowSec    = Math.floor(Date.now() / 1000);
-    const delaySec  = resetEpochSec - nowSec;
-    // Clamp to [0, 300] seconds — never negative, never longer than 5 minutes
-    return Math.max(0, Math.min(delaySec, 300)) * 1000;
+    const retryAtMs = Math.max(...named);
+    // Measured from the start of the current second; clamped to [0, 300] seconds — never negative, never longer than 5 minutes
+    const delayMs = retryAtMs - (Math.floor(now / 1000) * 1000);
+    return { retryAtMs, retryAfterMs: Math.max(0, Math.min(delayMs, 300_000)) };
 }
 
 const DISCOVER_FEED_URI = 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot';
@@ -1014,18 +1018,18 @@ export class BlueskyClient {
 
     private mapError(err: unknown, message: string, notifyHealthRegistry = true): BskyError {
         if(isXRPCError(err)) {
-            if(err.status === HTTP_STATUS.AUTH_REQUIRED) {
+            // The agent renews an expired session itself; when that fails too, the 400 that named it comes back.
+            if(err.status === HTTP_STATUS.AUTH_REQUIRED || (err.status === HTTP_STATUS.BAD_REQUEST && err.error === 'ExpiredToken')) {
                 if(notifyHealthRegistry) {
                     this.healthRegistry?.sendEvent('bsky', { type: 'CONNECTION_LOST', error: err.message });
                 }
                 return new BskyAuthError(message, { originalMessage: err.message, error: err.error });
             }
             if(err.status === HTTP_STATUS.RATE_LIMITED) {
-                const retryAfterMs = extractRateLimitRetryAfterMs(err.headers);
                 return new BskyRateLimitError(message, {
                     originalMessage: err.message,
                     error:           err.error,
-                    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+                    ...rateLimitTiming(err.headers),
                 });
             }
             return new BskyError(message, undefined, { originalMessage: err.message, error: err.error, status: err.status });

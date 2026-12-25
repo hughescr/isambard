@@ -7,6 +7,7 @@ import {
     EXPIRING_TABLES,
     EXPIRY_INTERVAL_MS,
     createExpiryJob,
+    type DeleteExpiredApprovedActions,
     type DeleteExpiredOutbox,
     type DeleteMemoryVectors,
     type ExpiringTable,
@@ -102,7 +103,9 @@ describe('createExpiryJob', () => {
         job.runOnce();
         const ownTables = ['session_journal', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'memories'];
         expect(run.mock.calls as unknown[]).toEqual(ownTables.flatMap(table => [
-            ['BEGIN IMMEDIATE'], [`DELETE FROM ${table} WHERE expires_at <= ?`, [NOW_SECONDS]], ['COMMIT'],
+            ['BEGIN IMMEDIATE'],
+            [`DELETE FROM ${table} WHERE expires_at <= ?${table === 'approved_action_admin_pings' ? ' AND action_id NOT IN (SELECT id FROM approved_actions)' : ''}`, [NOW_SECONDS]],
+            ['COMMIT'],
         ]));
     });
 
@@ -207,6 +210,32 @@ describe('createExpiryJob', () => {
         const [[logged]] = logger.error.mock.calls as [[{ error: unknown, table: string }]];
         expect(logged.table).toBe('outbox');
         expect((logged.error as InvariantViolationError).message).toBe('Invariant violated in expiry job: deleteExpiredOutbox returned a promise; it must be synchronous');
+    });
+
+    test('uses deleteExpiredApprovedActions for the approved actions, and keeps the admin ping of each action it keeps', () => {
+        const keepFirst = mock((nowSeconds: EpochSeconds) => db.run("DELETE FROM approved_actions WHERE expires_at <= ? AND id <> 'a0'", [nowSeconds]).changes);
+        job = createExpiryJob({
+            db,
+            now:    () => NOW_MS,
+            hooks:  { deleteExpiredOutbox, deleteExpiredApprovedActions: keepFirst },
+            logger: makeLogger(),
+        });
+        expect(job.runOnce()).toEqual({ deleted: { ...DELETED_ELSEWHERE, approved_actions: 1, approved_action_admin_pings: 1, memories: 2 }, failed: [] });
+        expect(keepFirst.mock.calls).toEqual([[createEpochSeconds(NOW_SECONDS)]]);
+        expect(db.query('SELECT action_id FROM approved_action_admin_pings ORDER BY action_id').values()).toEqual([['a0'], ['a2']]);
+    });
+
+    test('a deleteExpiredApprovedActions that returns a promise is logged as failed', async () => {
+        const pending = Promise.resolve(2);
+        // @ts-expect-error -- the hook must return its count synchronously; an async one is a type error.
+        const asyncHook: DeleteExpiredApprovedActions = () => pending;
+        const logger = makeLogger();
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, deleteExpiredApprovedActions: asyncHook }, logger });
+        const { approved_actions: _failed, approved_action_admin_pings: _kept, ...others } = DELETED_ELSEWHERE;
+        expect(job.runOnce()).toEqual({ deleted: { ...others, approved_action_admin_pings: 0, memories: 2 }, failed: ['approved_actions'] });
+        await pending;
+        const [[logged]] = logger.error.mock.calls as [[{ error: unknown }]];
+        expect((logged.error as InvariantViolationError).message).toBe('Invariant violated in expiry job: deleteExpiredApprovedActions returned a promise; it must be synchronous');
     });
 
     test('a failing table is logged and the other tables are still pruned', () => {

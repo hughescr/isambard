@@ -279,7 +279,7 @@ describe('createStorageLayer', () => {
         expect(select).not.toHaveBeenCalled();
         expect(load).not.toHaveBeenCalled();
         expect(makeWorker).not.toHaveBeenCalled();
-        expect(makeExpiry.mock.calls[0]?.[0].hooks).toEqual({ deleteExpiredOutbox: expect.any(Function) });
+        expect(makeExpiry.mock.calls[0]?.[0].hooks).toEqual({ deleteExpiredApprovedActions: expect.any(Function), deleteExpiredOutbox: expect.any(Function) });
         expect(mockLogger.info.mock.calls).toEqual([[{ msg: 'Keyword index built' }], [{ msg: 'Revision keyword index built' }], ['Memory system initialized with SQLite: :memory:']]);
     });
 
@@ -290,7 +290,7 @@ describe('createStorageLayer', () => {
 
         expect(result.vectors).toBeUndefined();
         expect(makeWorker).not.toHaveBeenCalled();
-        expect(makeExpiry.mock.calls[0]?.[0].hooks).toEqual({ deleteExpiredOutbox: expect.any(Function), deleteMemoryVectors: expect.any(Function) });
+        expect(makeExpiry.mock.calls[0]?.[0].hooks).toEqual({ deleteExpiredApprovedActions: expect.any(Function), deleteExpiredOutbox: expect.any(Function), deleteMemoryVectors: expect.any(Function) });
         expect(vectorIds(db)).toEqual([]);
         await result.memoryBackend.create(mode === 'expiry' ? { ...memory, ttl: storage.createEpochSeconds(100) } : memory);
         db.run("INSERT INTO memory_vec(memory_id, namespace, embedding) VALUES (1, 'identity', vec_bit(?))", [vector]);
@@ -417,9 +417,10 @@ describe('createStorageLayer', () => {
             db,
             now:   expect.any(Function),
             hooks: {
-                deleteExpiredOutbox: expect.any(Function),
-                deleteMemoryVectors: expect.any(Function),
-                afterPass:           expect.any(Function),
+                deleteExpiredApprovedActions: expect.any(Function),
+                deleteExpiredOutbox:          expect.any(Function),
+                deleteMemoryVectors:          expect.any(Function),
+                afterPass:                    expect.any(Function),
             },
             logger: mockLogger,
         });
@@ -437,6 +438,18 @@ describe('createStorageLayer', () => {
         expect(result.expiryJob.runOnce()).toMatchObject({ deleted: { memories: 1, outbox: 1 }, failed: [] });
         expect(expireOutbox).toHaveBeenCalledWith(100);
         expect(wake).toHaveBeenCalledWith();
+    });
+
+    test('an expiry pass keeps an approved action that is not finished and deletes one that is', async () => {
+        const insert = db.query(`INSERT INTO approved_actions (id, state, type, params, approval_channel_id, approval_message_id, first_claimed_at, created_at, updated_at, expires_at)
+            VALUES ($id, $state, 'bsky_reply', '{}', '1283746501928374650', '1419283746501928374', $at, $at, $at, 100)`);
+        const at = '1970-01-01T00:00:00.000Z';
+        insert.run({ id: 'aaaaaaaa-1111-4222-8333-444444444444', state: 'approved', at });
+        insert.run({ id: 'bbbbbbbb-1111-4222-8333-444444444444', state: 'executed', at });
+        const result = await create();
+
+        expect(result.expiryJob.runOnce()).toMatchObject({ deleted: { approved_actions: 1 }, failed: [] });
+        expect(db.query('SELECT state FROM approved_actions').values()).toEqual([['approved']]);
     });
 
     test('an aborted expiry delete rolls back the vector and keeps its memory and bookkeeping', async () => {

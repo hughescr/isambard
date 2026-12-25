@@ -113,7 +113,7 @@ export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeR
                 result.pending++;
                 continue;
             }
-            // A false return means the row moved on (a retry reset or a newer outcome), whose
+            // A false return means the row moved on (a retry or a newer outcome), whose
             // own marker still stands, so there is nothing more to do for this one.
             // eslint-disable-next-line no-await-in-loop -- clear this report before delivering the next.
             await backend.markOutcomeReported(action);
