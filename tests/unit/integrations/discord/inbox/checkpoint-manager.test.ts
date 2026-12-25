@@ -588,8 +588,9 @@ describe('CheckpointManager', () => {
             const unanswered = { kind: 'unanswered' as const, after: { messageId: '100', at: now }, through: { messageId: '200', at: now } };
             store.seed(key, checkpoint({ lastSeenMessageId: '200', handled: { messageId: '100', at: now }, unrecovered: [unanswered] }));
 
-            await Promise.all([manager.recordReplayed(channelId, '200', now), manager.updateLastSeen(channelId, guildId, later, '300')]);
+            const [, receipt] = await Promise.all([manager.recordReplayed(channelId, '200', now), manager.updateLastSeen(channelId, guildId, later, '300')]);
 
+            expect(receipt.handled).toEqual({ messageId: '200', at: now });
             const stored = store.stored(key);
             expect(stored).toMatchObject({ lastSeenMessageId: '300', handled: { messageId: '200', at: now } });
             expect(stored).not.toHaveProperty('unrecovered');
