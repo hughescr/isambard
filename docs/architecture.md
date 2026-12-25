@@ -108,7 +108,7 @@ Three kinds of state live elsewhere. The approval and rejection of an email draf
 
 `session_journal` records what each session was asked and what was delivered (`src/agent/session/journal.ts`). It is for recovery, not for history: `src/agent/session/recovery.ts` reads it at the next start.
 
-Delivery is at least once. The reply is sent first and recorded after, so a crash between the two can send that reply again at the next start. The other order would lose replies. The summary that a compaction makes is not in the journal; only the SDK's transcript has it.
+Delivery is at least once. The reply is sent first and recorded after, so a crash between the two can send that reply again at the next start. The other order would lose replies. Only the conversation's undelivered replies are sent at the next start. A message in the perch channel whose answer was neither sent nor queued stays unhandled instead, and the next start gives it to the conversation. The summary that a compaction makes is not in the journal; only the SDK's transcript has it.
 
 ## Start and Stop
 

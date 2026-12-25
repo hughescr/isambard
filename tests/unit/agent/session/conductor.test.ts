@@ -35,6 +35,14 @@ async function flush(): Promise<void> {
     }
 }
 
+/** As {@link flush}, but long enough for a shutdown, which leaves a late delivery 50 steps to start. */
+async function flushShutdown(): Promise<void> {
+    for(let round = 0; round < 7; round += 1) {
+        // eslint-disable-next-line no-await-in-loop -- as in flush
+        await flush();
+    }
+}
+
 function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (error: unknown) => void } {
     return Promise.withResolvers<T>();
 }
@@ -3504,7 +3512,7 @@ describe('createConductor', () => {
             const opening = track(h.conductor.open());
             await flush();
             h.instances[0].emit(frames.init('sess-1'));
-            await flush();
+            await flushShutdown();
 
             expect(opening.outcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
             expect(h.instances[0].closeCalls).toBe(1);
@@ -3859,6 +3867,7 @@ describe('createConductor', () => {
                 });
             } });
             await loseSession(h, crash);
+            await flushShutdown();
 
             expect(shutDown).toBe(true);
             expect(h.conductor.status().lifecycle).toBe('closed');
@@ -4695,13 +4704,16 @@ describe('createConductor', () => {
             await flush();
             h.instances[0].emit(frames.resultSuccess());
 
-            // Drain the reader, turn waiter, delivery join and winning shutdown race through
-            // the terminal append. Awaiting an unnecessary interrupt adds one more microtask.
-            for(let step = 0; step < 7; step += 1) {
+            // Drain the reader, turn waiter, the 50 steps in which a delivery can still start, and
+            // the winning shutdown race through the terminal append. Awaiting an unnecessary
+            // interrupt adds one more microtask.
+            let steps = 0;
+            while(h.journal.byKind('shutdown').length === 0 && steps < 100) {
                 // eslint-disable-next-line no-await-in-loop -- each turn is the behavior asserted
                 await Promise.resolve();
+                steps += 1;
             }
-            expect(h.journal.byKind('shutdown')).toHaveLength(1);
+            expect(steps).toBe(57);
 
             h.clock.advance(1);
             await shutdownPromise;
@@ -4717,6 +4729,30 @@ describe('createConductor', () => {
             await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow('shutting down');
 
             await shutdownPromise;
+        });
+
+        it('accepts deliveries that start some promise steps after a turn that ended during the shutdown, and after one another (#281)', async () => {
+            const h = build();
+            await openWith(h);
+            const deliverLate = async (envelopeId: string): Promise<unknown> => {
+                await flush();
+                await flush();
+                await flush();
+                return h.conductor.deliver(envelopeId, async () => ({ kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: ['one'] }));
+            };
+            const answer = async (): Promise<unknown> => {
+                const { envelopeId } = await h.conductor.submit(discordEnvelope(), { priority: 'normal' });
+                return [await deliverLate(envelopeId), await deliverLate('next')];
+            };
+            const answered = answer();
+            await flush();
+            const stopping = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await stopping;
+
+            await expect(answered).resolves.toEqual([{ outcome: 'committed', disposition: 'sent' }, { outcome: 'committed', disposition: 'sent' }]);
+            expect(h.journal.entries().slice(-5).map(entry => entry.type)).toEqual(['turn_completed', 'response_delivered', 'response_delivered', 'session_ended', 'shutdown']);
         });
 
         it('joins deliveries that register while draining, then refuses new sends after the terminal cut', async () => {
