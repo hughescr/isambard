@@ -87,3 +87,24 @@ export function clearDeadlineWhenBodySettles(response: Response, deadline: Deadl
     });
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
+
+/**
+ * Return `{ value }` if work resolves before the deadline, or undefined on timeout.
+ * Work may start lazily, after the timer is armed. Its own errors propagate if it settles first.
+ * On timeout, resolve before cancelling so an abort error cannot win the race instead.
+ */
+export async function raceDeadline<T>(work: Promise<T> | (() => Promise<T>), timeoutMs: number, onTimeout?: () => void): Promise<{ value: T } | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+            resolve(undefined);
+            onTimeout?.();
+        }, timeoutMs);
+    });
+    try {
+        const pending = typeof work === 'function' ? work() : work;
+        return await Promise.race([pending.then(value => ({ value })), deadline]);
+    } finally {
+        clearTimeout(timer);
+    }
+}

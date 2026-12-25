@@ -1,8 +1,8 @@
 import { logger } from '@hughescr/logger';
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder, InteractionContextType, ApplicationIntegrationType, type ChatInputCommandInteraction  } from 'discord.js';
 import { GREEN } from './colors';
-import { mapBounded } from './map-bounded';
 import { type ContactBackend, type PersonId, type PersonAllowlist, createPersonId  } from '@/storage';
+import { mapBounded } from '@/utils';
 
 const PLATFORM_EMOJI: Record<string, string> = { discord: '🤖', bsky: '🦋', email: '📩' };
 const EXCLUDED_PLATFORMS = new Set(['name', 'nickname']);

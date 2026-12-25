@@ -1,5 +1,7 @@
 export { assertNever } from './assert-never';
-export { clearDeadlineWhenBodySettles, createDeadline, discardBody, type Deadline } from './deadline';
+export { clearDeadlineWhenBodySettles, createDeadline, discardBody, raceDeadline, type Deadline } from './deadline';
+export { mapBounded } from './map-bounded';
+export { tryParseJson } from './try-parse-json';
 export type { QuotaFetch, QuotaFetchResponse } from './http-fetch';
 export { asRecord, stringValue, booleanValue, finiteNumber, dateValue, scopeLabel } from './quota-wire';
 
@@ -63,7 +65,6 @@ export {
     calculateDelay,
     retryAfterDeadline,
     defaultClassifier,
-    createHttpStatusClassifier,
     classifyNetworkError,
     classifyHttpStatus,
     type ErrorClassification,

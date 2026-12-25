@@ -20,6 +20,7 @@ import {
     type SubdirectorySummary
 } from './types';
 import { ValidationError } from '@/errors';
+import { tryParseJson } from '@/utils';
 
 /** One tag-search hit: the memory's path, layer, updatedAt, tags and content preview, read by a join. */
 export interface TagSearchItem {
@@ -51,11 +52,6 @@ const rowId = z.int().positive();
 const timestampPosition = z.tuple([z.string(), rowId]);
 const pathPosition = z.tuple([z.string()]);
 
-function parseJson(text: string): unknown {
-    // Stryker disable next-line BlockStatement: an unreadable cursor and a cursor the schema rejects are the same restart; an emptied catch falls through to the same undefined.
-    try { return JSON.parse(text); } catch{ return undefined; } // eslint-disable-line @stylistic/max-statements-per-line -- one line so the Stryker next-line directive covers the catch block
-}
-
 function decodeCursor<T extends readonly CursorPart[]>(cursor: string | undefined, scope: readonly CursorPart[], position: z.ZodType<T>): T | undefined {
     if(cursor === undefined) {
         return undefined;
@@ -67,7 +63,7 @@ function decodeCursor<T extends readonly CursorPart[]>(cursor: string | undefine
     if(Buffer.from(text).toString('base64url') !== cursor) {
         return undefined;
     }
-    const parts = cursorParts.safeParse(parseJson(text)).data;
+    const parts = cursorParts.safeParse(tryParseJson(text)).data;
     if(parts === undefined || scope.some((part, index) => parts[index] !== part)) {
         return undefined;
     }

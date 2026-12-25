@@ -1,6 +1,5 @@
 import type { ServiceLogger } from '../types';
 import type { ApprovedOutboundActionBackend } from './backend';
-import { raceDeadline } from './send-timeout';
 import {
     deliveryWindowStart,
     type ApprovedOutboundAction,
@@ -9,6 +8,7 @@ import {
     type DeliveryVerifier,
     type UnverifiedApprovedOutboundAction
 } from './types';
+import { raceDeadline } from '@/utils';
 
 /**
  * How long after a send's outcome became unknown its row is first checked at the destination (5

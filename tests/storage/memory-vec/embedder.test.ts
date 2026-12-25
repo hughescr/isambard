@@ -90,12 +90,6 @@ describe('loadEmbedder / Embedder.load', () => {
         await embedder.close();
     });
 
-    it('passes custom contextSize to createEmbeddingContext', async () => {
-        const embedder = await loadEmbedder({ contextSize: 256 });
-        expect(mockLlamaModel.createEmbeddingContext).toHaveBeenCalledWith({ contextSize: 256 });
-        await embedder.close();
-    });
-
     it('checks the llama.cpp release getLlama actually loaded', async () => {
         const embedder = await loadEmbedder();
         expect(versionCheck.assertLlamaCppCompatible).toHaveBeenCalledTimes(1);
@@ -191,13 +185,6 @@ describe('loadEmbedder options forwarding', () => {
         jest.restoreAllMocks();
     });
 
-    it('passes custom gpuLayers=0 (not "max") to loadModel', async () => {
-        const embedder = await loadEmbedder({ gpuLayers: 0 });
-        const callArg = mockLlamaInstance.loadModel.mock.calls[0][0] as Record<string, unknown>;
-        expect(callArg.gpuLayers).toBe(0);
-        await embedder.close();
-    });
-
     it('passes modelPath (not empty object) to loadModel', async () => {
         const embedder = await loadEmbedder();
         const callArg = mockLlamaInstance.loadModel.mock.calls[0][0] as Record<string, unknown>;
@@ -224,18 +211,12 @@ describe('Embedder.encode', () => {
         jest.restoreAllMocks();
     });
 
-    it('returns EmbedResult with correct shape for single text', async () => {
-        const result = await embedder.encode(['hello world']);
-        expect(result.dtype).toBe('uint8');
-        expect(result.vectorBytes).toBe(128);
-        expect(result.vectorBits).toBe(1024);
-        expect(result.shape).toEqual([1, 128]);
-        expect(result.data).toHaveLength(128);
+    it('returns only the packed bytes for a single text', async () => {
+        expect(await embedder.encode(['hello world'])).toStrictEqual({ data: new Uint8Array(128).fill(0xAA) });
     });
 
-    it('returns EmbedResult with correct shape for 3 texts', async () => {
+    it('returns three packed vectors for three texts', async () => {
         const result = await embedder.encode(['a', 'b', 'c']);
-        expect(result.shape).toEqual([3, 128]);
         expect(result.data).toHaveLength(384);
     });
 
@@ -255,7 +236,7 @@ describe('Embedder.encode', () => {
         texts[2] = 'last';
 
         const result = await embedder.encode(texts);
-        expect(result.shape).toEqual([3, 128]);
+        expect(result.data).toHaveLength(384);
         expect(mockLlamaContext.getEmbeddingFor).toHaveBeenCalledTimes(2);
         expect(mockLlamaContext.getEmbeddingFor).toHaveBeenNthCalledWith(1, 'first');
         expect(mockLlamaContext.getEmbeddingFor).toHaveBeenNthCalledWith(2, 'last');

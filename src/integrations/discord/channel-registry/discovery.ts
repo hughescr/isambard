@@ -1,9 +1,9 @@
 import { logger } from '@hughescr/logger';
 import type { Client, Guild, GuildChannel } from 'discord.js';
-import { mapBounded } from '../map-bounded';
 import { createChannelId, createGuildId } from '../types';
 import type { ChannelRegistryManager } from './manager';
 import type { ChannelMetadata } from './types';
+import { mapBounded } from '@/utils';
 
 // Note: We only discover channels, not threads. Threads inherit mute state from their parent channel.
 
