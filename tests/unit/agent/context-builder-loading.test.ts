@@ -14,12 +14,6 @@ describe('createContextBuilder loading methods', () => {
     let backend: MemoryToolBackend;
 
     beforeEach(() => {
-        // Reset logger mocks
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
-        mockLogger.warn.mockClear();
-
         db = createTestDatabase();
         backend = new MemoryToolBackend(db);
     });

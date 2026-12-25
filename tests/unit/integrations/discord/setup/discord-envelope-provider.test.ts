@@ -81,7 +81,7 @@ describe('channelListProvider', () => {
 
     it('says so when the list cannot be read, and logs why', async () => {
         const err = new Error('disk I/O error');
-        mockLogger.error.mockClear();
+
         const registry = makeRegistry({ getUnmutedChannels: mock(() => Promise.reject(err)) });
 
         await expect(channelListProvider(registry, makeClient())()).resolves.toEqual(['(the list of channels cannot be read at the moment)']);

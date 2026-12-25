@@ -1,14 +1,8 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { mockLogger } from '../../../setup';
 import { registerAllCommands } from '@/integrations/discord/register-commands';
 
 describe('registerAllCommands', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     afterEach(() => {
         mock.restore();
     });

@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import type { AllowlistSagaBackend } from '@/services/allowlist-saga/backend';
@@ -15,13 +16,6 @@ import type { ContactBackend } from '@/storage/contacts/backend';
 import type { Contact, PersonId } from '@/storage/contacts/types';
 import { contactFingerprint } from '@/storage/contacts/utils';
 import type { PersonAllowlist } from '@/storage/person-allowlist';
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 const SAGA_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const ALICE_ID  = 'alice-smith' as PersonId;
@@ -93,7 +87,6 @@ describe('AllowlistSagaExecutor', () => {
     });
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
         contactBackend = {
             resolveIdentifier: jest.fn(async (): Promise<Contact[]> => []),
             resolveContacts:   jest.fn((): Contact[] => []),
@@ -761,7 +754,7 @@ describe('AllowlistSagaExecutor', () => {
             });
             try {
                 await gate.started;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed).toBe(false);
             } finally {
                 gate.resolve();

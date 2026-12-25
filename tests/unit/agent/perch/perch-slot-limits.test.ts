@@ -4,6 +4,7 @@
  * conductor's queue or running is the conductor's own state, so a fake conductor cannot show it.
  */
 import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
 import { fakeQueryFn, type FakeQuery } from '../../../helpers/fake-query';
@@ -20,14 +21,6 @@ const MINUTE_MS = 60_000;
 /** The production defaults: a slot ends after 45 minutes, and is stopped 2 minutes later. */
 const SLOT_MINUTES = 45;
 const LIMIT_MINUTES = 47;
-
-/** Flushes enough microtask ticks for the conductor's promise chains to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 20; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 describe('perch slot limits on a real conductor', () => {
     let clock: FakeClock;
@@ -50,16 +43,16 @@ describe('perch slot limits on a real conductor', () => {
     /** Ends the running turn. */
     async function endTurn(frame: Parameters<FakeQuery['emit']>[0] = frames.resultSuccess()): Promise<void> {
         session.emit(frame);
-        await flush();
+        flushMicrotasks();
     }
 
     /** Lets `ms` pass while the running turn keeps working: a turn that is silent for 30 minutes is ended. */
     async function work(ms: number): Promise<void> {
         clock.advance(ms / 2);
         session.emit(frames.assistantText('still working'));
-        await flush();
+        flushMicrotasks();
         clock.advance(ms / 2);
-        await flush();
+        flushMicrotasks();
     }
 
     beforeEach(async () => {
@@ -91,11 +84,11 @@ describe('perch slot limits on a real conductor', () => {
             logger,
         });
         const opening = conductor.open();
-        await flush();
+        flushMicrotasks();
         session = instances[0];
         session.emit(frames.init('perch-sess-1'));
         await opening;
-        await flush();
+        flushMicrotasks();
     });
 
     afterEach(() => {
@@ -105,9 +98,9 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a slot still waiting at its limit is withdrawn, and the turn in front of it is left alone', async () => {
         void submitOther('a long turn');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
-        await flush();
+        flushMicrotasks();
         expect(conductor.status().queueLength).toBe(1);
 
         await work(LIMIT_MINUTES * MINUTE_MS);
@@ -119,14 +112,14 @@ describe('perch slot limits on a real conductor', () => {
         clock.advance(MINUTE_MS);
         await endTurn();
         clock.advance(120 * MINUTE_MS);
-        await flush();
+        flushMicrotasks();
         expect(slotPrompts()).toBe(0);
         expect(conductor.status().turn).toBeNull();
     });
 
     test('a slot that had to wait is still stopped at its limit, and gets no extra turn before that', async () => {
         void submitOther('a turn of ten minutes');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
         clock.advance(10 * MINUTE_MS);
         await endTurn();
@@ -134,12 +127,12 @@ describe('perch slot limits on a real conductor', () => {
 
         await work((LIMIT_MINUTES - 10) * MINUTE_MS - 2);
         clock.advance(1);
-        await flush();
+        flushMicrotasks();
         expect(session.interruptCalls).toBe(0);
         expect(conductor.status().queueLength).toBe(0);
 
         clock.advance(1);
-        await flush();
+        flushMicrotasks();
         expect(session.interruptCalls).toBe(1);
 
         session.resolveInterrupt();
@@ -149,7 +142,7 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a slot whose window has closed does not start in the grace period', async () => {
         void submitOther('a turn of 45 minutes');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
         await work(SLOT_MINUTES * MINUTE_MS);
         await endTurn();
@@ -160,7 +153,7 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a slot still starts in the last instant of its window', async () => {
         void submitOther('a turn just short of 45 minutes');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
         await work(SLOT_MINUTES * MINUTE_MS - 2);
         clock.advance(1);
@@ -172,10 +165,10 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a waiting slot does not start when perch was paused in the meantime, and the turn behind it still runs', async () => {
         void submitOther('the turn that reaches the ceiling');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
         void submitOther('a message behind the slot');
-        await flush();
+        flushMicrotasks();
         paused = true;
         await endTurn();
 
@@ -187,13 +180,13 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a waiting slot does not start after stop(), the turn behind it still runs, and stop() resolves', async () => {
         void submitOther('the turn in front of the slot');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('mid-morning');
         void submitOther('a message behind the slot');
-        await flush();
+        flushMicrotasks();
         const onStopped = jest.fn();
         void driver.stop().then(onStopped);
-        await flush();
+        flushMicrotasks();
         expect(onStopped).not.toHaveBeenCalled();
         await endTurn();
 
@@ -206,7 +199,7 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a postponed slot does not start when perch was paused in the meantime', async () => {
         driver.runSlot('mid-morning');
-        await flush();
+        flushMicrotasks();
         expect(driver.runSlot('mid-morning')).toBe('deferred');
         paused = true;
         await endTurn();
@@ -217,7 +210,7 @@ describe('perch slot limits on a real conductor', () => {
 
     test('a pause does not stop a slot that is already running', async () => {
         driver.runSlot('mid-morning');
-        await flush();
+        flushMicrotasks();
         paused = true;
         await work(SLOT_MINUTES * MINUTE_MS);
 

@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
 import type { ButtonInteraction, Channel } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { PendingNotices } from '@/app/pending-notices';
@@ -61,13 +62,6 @@ const UNDETERMINED_VERIFIERS = {
     bsky_dm:    { check: async () => ({ verdict: 'undetermined' as const, reason: 'n/a' }), contentKey: () => undefined },
     email_send: { check: async () => ({ verdict: 'undetermined' as const, reason: 'n/a' }), contentKey: () => undefined },
 };
-
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 50; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the executor's promise chain.
-        await Promise.resolve();
-    }
-}
 
 /** Resend through the executor's own claim and settle, ending unknown again: a new unknown episode. Returns its revision. */
 async function reclaimEndingUnknown(backend: ApprovedOutboundActionBackend): Promise<string> {
@@ -204,7 +198,7 @@ describe('approved outbound action executor and outcome reporter, driven against
             claimLeaseMs:  1001,
         });
         const pass = executor.executeOnce();
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
         await pass;
 
@@ -214,7 +208,7 @@ describe('approved outbound action executor and outcome reporter, driven against
         expect(resolved).toMatchObject({ state: 'executed', outcomeReportPending: true });
 
         send.resolve(undefined);
-        await flush();
+        flushMicrotasks();
 
         expect(await backend.get(ACTION_ID)).toEqual(resolved);
         expect(activityLogger.log).not.toHaveBeenCalled();
@@ -245,7 +239,7 @@ describe('approved outbound action executor and outcome reporter, driven against
             claimLeaseMs:  1001,
         });
         const pass = executor.executeOnce();
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
         await pass;
         expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'unverified' });
@@ -262,7 +256,7 @@ describe('approved outbound action executor and outcome reporter, driven against
 
         // The first send now reports success: its own revision is gone, so nothing is recorded.
         send.resolve(undefined);
-        await flush();
+        flushMicrotasks();
 
         expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'unverified', updatedAt: secondEpisode, ambiguousSends: 2 });
         expect(activityLogger.log).not.toHaveBeenCalled();
@@ -349,7 +343,7 @@ describe('approved outbound action executor and outcome reporter, driven against
             now:               () => Date.now(),
         });
         const passA = executorA.executeOnce();
-        await flush();
+        flushMicrotasks();
         expect(storedRow().state).toBe('sending');
 
         // Another process finds the claim older than the lease, so it settles it as unknown.
@@ -499,7 +493,7 @@ describe('approved outbound action executor and outcome reporter, driven against
                 rowsAtStop = rows();
                 return undefined;
             });
-            await flush();
+            flushMicrotasks();
             expect(rowsAtStop).toBeUndefined();
 
             sent.resolve(undefined);
@@ -539,7 +533,7 @@ describe('approved outbound action executor and outcome reporter, driven against
                 rowsAtStop = rows();
                 return undefined;
             });
-            await flush();
+            flushMicrotasks();
             expect(rowsAtStop).toBeUndefined();
 
             delivered.resolve(true);
@@ -583,7 +577,7 @@ describe('approved outbound action executor and outcome reporter, driven against
                 claimLeaseMs:      1001,
             });
             const pass = executor.executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
             const timedOut = await backend.get(ACTION_ID) as UnverifiedApprovedOutboundAction;
@@ -598,7 +592,7 @@ describe('approved outbound action executor and outcome reporter, driven against
 
             await executor.stop();
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
 
             expect(resolve).not.toHaveBeenCalled();
             expect(activity.log).not.toHaveBeenCalled();
@@ -624,7 +618,7 @@ describe('approved outbound action executor and outcome reporter, driven against
                 stopped = true;
                 return undefined;
             });
-            await flush();
+            flushMicrotasks();
             expect(stopped).toBe(false);
 
             written.resolve(undefined);
@@ -641,7 +635,7 @@ describe('approved outbound action executor and outcome reporter, driven against
             await executor.stop();
             executor.start();
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
             await executor.stop();
 
             expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'executed' });
@@ -709,7 +703,7 @@ describe('approved outbound action executor and outcome reporter, driven against
                 stopped = true;
                 return undefined;
             });
-            await flush();
+            flushMicrotasks();
             expect(stopped).toBe(false);
 
             answer.resolve({ verdict: 'delivered' });
@@ -896,7 +890,7 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
             claimLeaseMs:      1001,
         });
         const pass = executor.executeOnce();
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
         await pass;
         const episode = (await backend.get(ACTION_ID))!.updatedAt;
@@ -908,7 +902,7 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         expect(discord.send).toHaveBeenCalledTimes(1);
 
         send.resolve(undefined);
-        await flush();
+        flushMicrotasks();
 
         expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'executed', outcomeReportPending: true });
         expect(await backend.getAdminPing(ACTION_ID)).toStrictEqual({});

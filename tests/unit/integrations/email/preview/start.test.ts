@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import type { EmailPreviewConfig } from '@/config';
 import { EmailPreviewError } from '@/errors';
@@ -125,27 +126,14 @@ async function statusVia(h: Harness, path: string, login?: string): Promise<numb
     return response.status;
 }
 
-/** Drains a bounded number of microtask turns, so a still-pending promise reads as pending. */
-async function flush(count = 20): Promise<void> {
-    for(let i = 0; i < count; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, not a real async loop
-        await Promise.resolve();
-    }
-}
-
 describe('startDraftPreview', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(NOW));
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     describe('off', () => {
@@ -284,7 +272,7 @@ describe('startDraftPreview', () => {
                 return undefined;
             });
 
-            await flush();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             stopGate.resolve();
@@ -463,8 +451,8 @@ describe('startDraftPreview', () => {
                     return ready;
                 });
 
-                // The failed serve's mount check runs first, taking more microtask turns than the default drain.
-                await flush(200);
+                // The failed serve's mount check runs first.
+                flushMicrotasks();
                 expect(settled).toBe(false);
                 expect(mockLogger.warn).not.toHaveBeenCalled();
 

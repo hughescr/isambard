@@ -5,6 +5,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { FakeClock } from '../helpers/fake-clock';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import * as frames from '../helpers/sdk-frames';
@@ -26,13 +27,6 @@ const AUTHOR = createUserId('user-U');
 const HOOK = { session_id: SESSION, transcript_path: '/t', cwd: '/' };
 const SIGNAL = { signal: new AbortController().signal };
 const ROLES: SessionRole[] = ['conversation', 'perch'];
-
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 60; turn += 1) {
-        // eslint-disable-next-line no-await-in-loop -- drains one promise step at a time
-        await Promise.resolve();
-    }
-}
 
 /** The text of the first message that a session reads. */
 function handshakeOf(query: FakeQuery): string {
@@ -87,7 +81,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         } as unknown as CreateConversationConductorParams; // boundary cast: the context builder and tool servers are partial fakes
         const session = role === 'perch' ? await createPerchConductor(params) : await createConversationConductor(params);
         const opening = session.conductor.open();
-        await flush();
+        flushMicrotasks();
         const [query] = instances;
         query.emit(frames.init(SESSION));
         const { lostTasks } = await opening;
@@ -103,19 +97,19 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
             /** The CLI finishes the turn in progress with `text`. */
             finish:              async (text: string) => {
                 query.emit(frames.resultSuccess({ result: text }));
-                await flush();
+                flushMicrotasks();
             },
             /** The CLI runs an Agent tool that goes to the background during the turn in progress. */
             launch: async () => {
                 await hooks!.PostToolUse![0].hooks[0]({ ...HOOK, hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_input: { description: 'Index the photos' }, tool_response: { agentId: 'agent-X', status: 'async_launched' }, tool_use_id: 'tool-T' }, undefined, SIGNAL);
                 query.emit(frames.taskStarted({ task_id: 'agent-X', description: 'Index the photos', is_backgrounded: true }));
-                await flush();
+                flushMicrotasks();
             },
             /** The CLI starts a turn by itself because that task has ended. */
             wake: async () => {
                 await hooks!.UserPromptSubmit![0].hooks[0]({ ...HOOK, hook_event_name: 'UserPromptSubmit', prompt: '<task-notification><task-id>agent-X</task-id><tool-use-id>tool-T</tool-use-id>photos done</task-notification>' }, undefined, SIGNAL);
                 query.emit(frames.assistantText('photos done'));
-                await flush();
+                flushMicrotasks();
             },
             /** The CLI compacts the session; resolves with the text that rebuilds its context. */
             compact: async () => {
@@ -139,7 +133,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
             authorId:  AUTHOR,
             origin:    { role: 'human', platform: 'discord' },
         }, { priority: 'urgent' });
-        await flush();
+        flushMicrotasks();
         await session.launch();
         await session.finish('On it');
         expect(await turn).toMatchObject({ status: 'completed', response: 'On it' });
@@ -173,7 +167,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
             authorId:  AUTHOR,
             origin:    { role: 'human', platform: 'discord' },
         }, { priority: 'urgent' });
-        await flush();
+        flushMicrotasks();
         await session.finish('Not sent yet');
         expect(await turn).toMatchObject({ status: 'completed', response: 'Not sent yet' });
 

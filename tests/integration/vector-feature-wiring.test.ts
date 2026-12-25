@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { callSdkTool, listSdkTools } from '../helpers/sdk-mcp-client';
 import { mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import * as memoryMcp from '@/agent/memory-mcp-server';
@@ -169,7 +170,7 @@ describe('Vector feature wiring', () => {
         await layer.vectors!.worker.runPass();
 
         const result = await callSdkTool(server, 'search_content', { query: 'sqlite', limit: 3 });
-        await Promise.resolve();
+        flushMicrotasks();
 
         const text = (result.content[0] as { text: string }).text;
         const byName = (a: string, b: string): number => a.localeCompare(b);

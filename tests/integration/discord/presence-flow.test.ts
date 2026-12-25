@@ -9,6 +9,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { ActivityType, type Client  } from 'discord.js';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import * as frames from '../../helpers/sdk-frames';
 import { mockGenerateText, mockGenerateTextWithSystemPrompt, originalGenerateText, originalGenerateTextWithSystemPrompt } from '../../setup';
 import { createLedgerStore, initialLedger, reduceLedger, type LedgerStore } from '@/agent';
@@ -146,14 +147,6 @@ describe('Discord Presence Flow (Integration)', () => {
         /** One entry per model call, in call order: writes that call's answer. */
         let answers: ((text: string) => void)[];
 
-        /** Lets a model answer travel through the generator and the manager to Discord. */
-        async function settle(): Promise<void> {
-            for(let i = 0; i < 30; i++) {
-                // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch)
-                await Promise.resolve();
-            }
-        }
-
         function openTurn(): void {
             ledger.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord' }, at: new Date() });
         }
@@ -181,7 +174,7 @@ describe('Discord Presence Flow (Integration)', () => {
                     previousStatus = text;
                 },
             });
-            await settle();
+            flushMicrotasks();
         });
 
         afterEach(() => {
@@ -198,22 +191,22 @@ describe('Discord Presence Flow (Integration)', () => {
                 closeTurn();
             }
             answers[0]('Written before the turn');
-            await settle();
+            flushMicrotasks();
             if(!closeFirst) {
                 closeTurn();
             }
 
             jest.advanceTimersByTime(IDLE_SETTLE_MS - 1);
-            await settle();
+            flushMicrotasks();
             expect(setActivity).not.toHaveBeenCalled();
             expect(previousStatus).toBeUndefined();
             expect(answers).toHaveLength(1);
 
             jest.advanceTimersByTime(1);
-            await settle();
+            flushMicrotasks();
             expect(answers).toHaveLength(2);
             answers[1]('Written after the turn');
-            await settle();
+            flushMicrotasks();
 
             expect(setActivity.mock.calls).toEqual([[{ name: '💤 • Written after the turn', type: ActivityType.Custom }]]);
             expect(previousStatus).toBe('Written after the turn');
@@ -223,16 +216,16 @@ describe('Discord Presence Flow (Integration)', () => {
             openTurn();
             closeTurn();
             jest.advanceTimersByTime(IDLE_SETTLE_MS);
-            await settle();
+            flushMicrotasks();
             answers[1]('Current line');
-            await settle();
+            flushMicrotasks();
             answers[0]('Late line');
-            await settle();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(300_000);
-            await settle();
+            flushMicrotasks();
             answers[2]('');
-            await settle();
+            flushMicrotasks();
 
             const current = [{ name: '💤 • Current line', type: ActivityType.Custom }];
             expect(setActivity.mock.calls).toEqual([current, current]);

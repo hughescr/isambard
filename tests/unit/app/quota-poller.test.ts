@@ -1,5 +1,6 @@
 import { describe, expect, it, jest, type Mock } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { FakeClock } from '../../helpers/fake-clock';
 import { DEFAULT_QUOTA_REQUEST_TIMEOUT_MS, DEFAULT_QUOTA_RESULT_DEBOUNCE_MS, type CreateQuotaPollerParams, createQuotaPoller } from '@/app/quota-poller';
 import { DEFAULT_VENDOR_REPORT_URL, parseVendorSnapshot } from '@/integrations/utraque';
@@ -825,7 +826,7 @@ describe('provider polling', () => {
         poller.start();
         releaseOld(ok(providerReport()));
         await attempt;
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(poller.getSnapshot?.()).toBeUndefined();
@@ -861,7 +862,7 @@ describe('provider polling', () => {
         poller.start();
         releaseOld({ ok: false, status: 500, json: async () => ({}) });
         await attempt;
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(false);
         releaseCurrent(ok(providerReport()));
@@ -1004,7 +1005,7 @@ describe('provider polling', () => {
         poller.stop();
         release(ok(providerReport()));
         await attempt;
-        await Promise.resolve();
+        flushMicrotasks();
         expect(fetch).toHaveBeenCalledTimes(1);
     });
 });

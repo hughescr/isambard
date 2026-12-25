@@ -1,5 +1,6 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction, type InteractionUpdateOptions } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { EmailFolder } from '@/config';
 import { EmailError, WildDuckError } from '@/errors';
@@ -14,13 +15,6 @@ const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
@@ -88,11 +82,6 @@ function makeAllowlistInteractionHandler(): AllowlistInteractionHandler {
 // ---------------------------------------------------------------------------
 
 describe('EmailReviewHandler.handleButton()', () => {
-    beforeEach(() => {
-        mockLogger.error.mockClear();
-        mockLogger.info.mockClear();
-    });
-
     // -------------------------------------------------------------------------
     // email-trash button
     // -------------------------------------------------------------------------
@@ -498,7 +487,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
             try {
                 await replyStarted.promise;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed).toBeFalse();
             } finally {
                 replyGate.resolve({});
@@ -549,7 +538,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
             try {
                 await moveStarted.promise;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed).toBeFalse();
                 expect(editReply).not.toHaveBeenCalled();
             } finally {
@@ -581,7 +570,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
             try {
                 await editStarted.promise;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed).toBeFalse();
             } finally {
                 editGate.resolve({});
@@ -724,7 +713,7 @@ describe('EmailReviewHandler.handleButton()', () => {
             });
 
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(edits(editReply)).toEqual([notice('Review')]);
                 expect(completed).toBe(false);
             } finally {
@@ -801,7 +790,7 @@ describe('EmailReviewHandler.handleButton()', () => {
                 finished = true;
                 return undefined;
             });
-            await drainMicrotasks();
+            flushMicrotasks();
             const repliesSent = followUp.mock.calls.length;
             const finishedEarly = finished;
             gate.resolve({});

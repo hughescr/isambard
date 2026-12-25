@@ -1,4 +1,5 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { EmailFolder } from '@/config';
 import { EmailProcessingError } from '@/errors';
@@ -17,14 +18,6 @@ async function rejection(processing: Promise<unknown>): Promise<EmailProcessingE
     const error = await processing.catch((err: unknown) => err);
     expect(error).toBeInstanceOf(EmailProcessingError);
     return error as EmailProcessingError;
-}
-
-/** Lets promise callbacks that are already due run. */
-async function flush(remaining = 20): Promise<void> {
-    await Promise.resolve();
-    if(remaining > 1) {
-        await flush(remaining - 1);
-    }
 }
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
@@ -100,12 +93,6 @@ function makeImap(): { conn: WildDuckClient, moveMessage: ReturnType<typeof mock
 // ---------------------------------------------------------------------------
 
 describe('EmailProcessor', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-    });
-
     describe('allowlist bypass path', () => {
         test('sender on allowlist + SPF pass → CleanInbox, no classifier', async () => {
             const email      = makeEmail();
@@ -307,7 +294,6 @@ describe('EmailProcessor', () => {
         });
 
         test('a failing onAuthFailed is logged, and the review callback of the moved email still runs', async () => {
-            mockLogger.error.mockClear();
             const err = new Error('no notice');
             const onReview = mock(async (_email: EmailMetadata) => undefined);
             const moveMessage = mock(async () => 42);
@@ -329,7 +315,7 @@ describe('EmailProcessor', () => {
                 { onAuthFailed: async () => notice.promise }
             ).processEmail(makeEmail({ verificationResults: { spf: false, dkim: false } })).catch(() => events.push('thrown'));
 
-            await flush();
+            flushMicrotasks();
             events.push('notice finished');
             notice.resolve(undefined);
             await settled;

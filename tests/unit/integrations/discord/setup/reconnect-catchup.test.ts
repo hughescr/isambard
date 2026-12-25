@@ -5,16 +5,9 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { Client } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { setupReconnectCatchUp } from '@/integrations/discord/setup/reconnect-catchup';
-
-/** Runs the pending promise steps. */
-async function settle(): Promise<void> {
-    for(let turn = 0; turn < 20; turn += 1) {
-        // eslint-disable-next-line no-await-in-loop -- drains one promise step at a time
-        await Promise.resolve();
-    }
-}
 
 describe('setupReconnectCatchUp', () => {
     let discord: EventEmitter;
@@ -51,7 +44,7 @@ describe('setupReconnectCatchUp', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
-        mockLogger.warn.mockClear();
+
         // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
         discord = new EventEmitter();
         // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
@@ -86,12 +79,12 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit(loss);
         expect(steps).toEqual(['lost']);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost']);
 
         replaceSession();
         expect(steps).toEqual(['lost', 'replaced']);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'submit']);
         expect(mockLogger.warn).not.toHaveBeenCalled();
     });
@@ -101,7 +94,7 @@ describe('setupReconnectCatchUp', () => {
         discord.emit('shardReconnecting');
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
 
         expect(steps).toEqual(['lost', 'lost', 'replaced', 'channels', 'search', 'submit']);
     });
@@ -109,11 +102,11 @@ describe('setupReconnectCatchUp', () => {
     test('tells the inbox of a new session at once, and searches when that session is ready', async () => {
         setup();
         gateway.emit('READY', {}, 0);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['replaced']);
 
         discord.emit('shardReady', 0);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['replaced', 'channels', 'search', 'submit']);
     });
 
@@ -126,12 +119,12 @@ describe('setupReconnectCatchUp', () => {
         discord.emit('shardReady', 0);
         const start = ['replaced', 'available 1 2', 'available 3'];
         expect(steps).toEqual(start);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual([...start, 'channels', 'search', 'submit']);
 
         sendServer('4');
         expect(steps.at(-1)).toBe('available 4');
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual([...start, 'channels', 'search', 'submit', 'available 4', 'channels', 'search', 'submit']);
     });
 
@@ -141,12 +134,12 @@ describe('setupReconnectCatchUp', () => {
         gateway.emit('READY', {}, 0);
         discord.emit('shardReconnecting');
         discord.emit('shardResume');
-        await settle();
+        flushMicrotasks();
         const once = ['lost', 'replaced', 'lost', 'resumed', 'channels', 'search', 'submit'];
         expect(steps).toEqual(once);
 
         discord.emit('shardReady', 0);
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(once);
     });
 
@@ -154,12 +147,12 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit('shardReconnecting');
         discord.emit('shardResume');
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'resumed']);
 
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'resumed', 'lost', 'replaced', 'channels', 'search', 'submit']);
     });
 
@@ -168,7 +161,7 @@ describe('setupReconnectCatchUp', () => {
         discord.emit('shardReconnecting');
         replaceSession();
         replaceSession();
-        await settle();
+        flushMicrotasks();
 
         expect(steps).toEqual(['lost', 'replaced', 'replaced', 'channels', 'search', 'submit', 'channels', 'search', 'submit']);
     });
@@ -178,7 +171,7 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
 
         expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'record']);
     });
@@ -188,11 +181,11 @@ describe('setupReconnectCatchUp', () => {
         setup(recovery.promise);
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'replaced']);
 
         recovery.resolve();
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'submit']);
     });
 
@@ -205,11 +198,11 @@ describe('setupReconnectCatchUp', () => {
             replaceSession();
         }
         const events = ['lost', 'replaced', 'lost', 'replaced'];
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual([...events, 'channels', 'search']);
 
         told.resolve();
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual([...events, 'channels', 'search', 'channels', 'search', 'submit']);
     });
 
@@ -220,11 +213,11 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit('shardReconnecting');
         discord.emit('shardResume');
-        await settle();
+        flushMicrotasks();
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Cannot record that the connection to Discord resumed: a later search can list answered messages again' }]]);
 
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(steps.at(-1)).toBe('submit');
     });
 
@@ -233,7 +226,7 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
     });
 
@@ -247,14 +240,14 @@ describe('setupReconnectCatchUp', () => {
         setup();
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Catch-up after a new connection to Discord failed' }]]);
         expect(steps).not.toContain('submit');
         expect(steps).not.toContain('record');
 
         discord.emit('shardReconnecting');
         replaceSession();
-        await settle();
+        flushMicrotasks();
         expect(steps.at(-1)).toBe(hasUnreported ? 'submit' : 'record');
     });
 });

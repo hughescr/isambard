@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { createTimerGuard, formatLeakedTimers, type AbortSignalHost, type LeakedTimerKind, type LiveOwner, type PromiseTimersHost, type SleepHost, type TimerGuardHost } from '../../helpers/leaked-timer-guard';
 
 interface FakeHandle { _destroyed: boolean, callback: unknown }
@@ -340,7 +341,7 @@ describe('createTimerGuard', () => {
 
             expect(leaks.map(leak => `${leak.kind}:${String(leak.delayMs)}`)).toEqual(['Bun.sleep:30']);
             expect(handles[0]?._destroyed).toBe(true);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(continued).toBe(false);
         });
 

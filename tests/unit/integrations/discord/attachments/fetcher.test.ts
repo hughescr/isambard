@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { stalledResponse } from '../../../../helpers/stalled-response';
 import { mockFsPromises, resetMockFs } from '../../../../setup';
 import { saveNonImageAttachment } from '@/integrations/discord/attachments/fetcher';
@@ -77,8 +78,7 @@ describe('Attachment Fetcher', () => {
 
             const pending = saveNonImageAttachment(metadata, '/tmp/scratch', 'msg123');
             // let the mkdir resolve so fetch has been called and its signal is observable
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const fetchOptions = mockFetch.mock.calls[0]?.[1];
             expect(fetchOptions?.signal?.aborted).toBe(false);

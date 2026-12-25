@@ -138,13 +138,9 @@ describe('MemoryToolBackend', () => {
         wakeEmbeddingWorker = mock(() => undefined);
         deleteMemoryVector = mock((_db: Database, _id: number) => undefined);
         backend = build();
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
         db.close();
     });
 

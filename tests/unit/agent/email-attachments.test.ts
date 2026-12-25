@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, buildAttachments, planLocalAttachments, readLocalAttachments, type ContainedFileReader, type LocalAttachmentPlan } from '../../../src/agent/email-attachments';
 import { InvariantViolationError, PathSecurityError, type PathSecurityReason } from '../../../src/errors';
+import { flushMicrotasks } from '../../helpers/event-loop';
 
 const ROOT = '/work/izzy';
 
@@ -21,13 +22,6 @@ function fakeReader(files: Partial<Record<string, string>>): ReturnType<typeof m
 
 function plan(given: string, relative: string, filename: string): LocalAttachmentPlan {
     return { given, relative, filename };
-}
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
 }
 
 describe('attachment limits', () => {
@@ -186,9 +180,9 @@ describe('readLocalAttachments', () => {
             return { bytes, size: bytes.length };
         });
         const pending = readLocalAttachments({ root: ROOT, read }, [plan('a', 'a', 'a'), plan('b', 'b', 'b'), plan('c', 'c', 'c')], { remaining: 10 });
-        await drainMicrotasks();
+        flushMicrotasks();
         gates[0].resolve();
-        await drainMicrotasks();
+        flushMicrotasks();
         gates[1].resolve();
         await pending;
         expect(caps).toEqual([10, 10, 6]);
@@ -210,7 +204,7 @@ describe('readLocalAttachments', () => {
         });
         const pending = readLocalAttachments({ root: ROOT, read }, [plan('a0.txt', 'a0.txt', 'a0.txt'), plan('a1.txt', 'a1.txt', 'a1.txt'), plan('a2.txt', 'a2.txt', 'a2.txt')], { remaining: 100 });
         try {
-            await drainMicrotasks();
+            flushMicrotasks();
             // Exactly 2 (not 1, not 3): proves the concurrency limit is 2, not merely "at most 2".
             expect(maxActive).toBe(2);
             gate.resolve();

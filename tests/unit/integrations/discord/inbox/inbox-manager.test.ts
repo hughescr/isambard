@@ -98,9 +98,6 @@ describe('InboxManager', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(nowIso));
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {

@@ -37,7 +37,6 @@ describe('SessionJournalBackend', () => {
     beforeEach(() => {
         db = createTestDatabase();
         backend = new SessionJournalBackend(db, () => NOW);
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

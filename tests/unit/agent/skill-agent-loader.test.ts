@@ -4,9 +4,10 @@
  * The skill-agent loader syncs agents and skills from a source directory
  * to the scratch/.claude/ directory structure for Claude Agent SDK.
  */
-import { describe, test, expect, beforeEach, afterEach, spyOn, jest } from 'bun:test';
+import { describe, test, expect, afterEach, spyOn, jest } from 'bun:test';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
 import { syncAgentsAndSkills } from '@/agent/skill-agent-loader';
 
@@ -17,23 +18,9 @@ function waitForEventLoopCheckpoint(): Promise<void> {
     });
 }
 
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
-
 describe('syncAgentsAndSkills', () => {
     const tempSourceRoot = '/test-source';
     const tempTargetRoot = '/test-target';
-
-    beforeEach(async () => {
-        // Clear mock logger
-        mockLogger.debug.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-    });
 
     afterEach(async () => {
         // Clean up mock filesystem
@@ -338,7 +325,7 @@ describe('syncAgentsAndSkills', () => {
             .catch((error: unknown) => error)
             .finally(() => { settled = true; });
         await failedRead.promise;
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         releaseHeld.resolve();

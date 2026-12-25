@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
 import type { Client, TextChannel, Message, Collection, User } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockWithDiscordRetry } from '../../../../setup';
 import { readerText } from '@/errors';
 import {
@@ -875,21 +876,18 @@ describe('createMessageFetcher', () => {
 
             const resultPromise = fetcher.fetchByIds('123456789012345678', messageIds);
 
-            // Flush enough microtask turns for the initial batch of workers to issue
+            // Let the initial batch of workers issue
             // every synchronously-dispatchable fetch call. Each fetch's promise stays
             // deliberately unresolved, so no further worker can start beyond this
             // point — the count is stable once reached, not a race.
-            for(let i = 0; i < 20; i++) {
-                // eslint-disable-next-line no-await-in-loop -- sequential microtask flush, not a real await-in-loop
-                await Promise.resolve();
-            }
+            flushMicrotasks();
 
             expect(callCount).toBe(5);
 
             while(resolvers.length > 0) {
                 resolvers.shift()!();
-                // eslint-disable-next-line no-await-in-loop -- sequential microtask flush drains one worker at a time
-                await Promise.resolve();
+
+                flushMicrotasks();
             }
 
             const result = await resultPromise;

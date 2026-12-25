@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, type Mock } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { safeAsyncHandler, type SafeAsyncLogger } from '@/utils/safe-async-handler';
 
 /**
@@ -29,7 +30,7 @@ describe('safeAsyncHandler', () => {
         wrapped();
 
         // Give the async handler a chance to run
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(handlerMock).toHaveBeenCalledTimes(1);
     });
@@ -45,7 +46,7 @@ describe('safeAsyncHandler', () => {
         wrapped();
 
         // Give the async rejection a chance to be caught
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(errorMock).toHaveBeenCalledTimes(1);
         const [_message, meta] = errorMock.mock.calls[0];
@@ -61,7 +62,7 @@ describe('safeAsyncHandler', () => {
         const wrapped = safeAsyncHandler(handler, logger);
         wrapped();
 
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(errorMock).toHaveBeenCalledTimes(1);
         const [_message, meta] = errorMock.mock.calls[0];
@@ -79,7 +80,7 @@ describe('safeAsyncHandler', () => {
         // Should not throw synchronously
         expect(() => wrapped()).not.toThrow();
 
-        await Promise.resolve();
+        flushMicrotasks();
 
         // The rejection is absorbed into the logger rather than escaping
         expect(errorMock).toHaveBeenCalledTimes(1);
@@ -92,7 +93,7 @@ describe('safeAsyncHandler', () => {
         const wrapped = safeAsyncHandler(handlerMock, logger);
         wrapped('hello', 42);
 
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(handlerMock).toHaveBeenCalledWith('hello', 42);
     });
@@ -104,7 +105,7 @@ describe('safeAsyncHandler', () => {
         const wrapped = safeAsyncHandler(handlerMock, logger);
         wrapped('SIGTERM');
 
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(handlerMock).toHaveBeenCalledWith('SIGTERM');
     });
@@ -120,7 +121,7 @@ describe('safeAsyncHandler', () => {
             const wrapped = safeAsyncHandler(handler, logger, 'SIGINT handler');
             wrapped();
 
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(errorMock).toHaveBeenCalledTimes(1);
             const [message, meta] = errorMock.mock.calls[0];
@@ -138,7 +139,7 @@ describe('safeAsyncHandler', () => {
             const wrapped = safeAsyncHandler(handler, logger);
             wrapped();
 
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(errorMock).toHaveBeenCalledTimes(1);
             const [message, meta] = errorMock.mock.calls[0];

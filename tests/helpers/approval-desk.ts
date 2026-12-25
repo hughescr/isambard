@@ -80,7 +80,7 @@ export interface Card {
     choose:   (customId: string, recipients: string[]) => Promise<void>
 }
 
-/** Let everything that does not wait for an answer from outside run on. */
+/** Takes this many promise steps, as an answer from outside does. Which of two answers comes first depends on the number, so it stays counted. */
 export async function settle(turns = 10): Promise<void> {
     for(let turn = 0; turn < turns; turn++) {
         // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
@@ -92,7 +92,7 @@ function entries(level: 'info' | 'warn' | 'error'): unknown[] {
     return mockLogger[level].mock.calls.map(([entry]) => entry);
 }
 
-/** Everything that was logged since the desk was opened. */
+/** Everything that the test logged. */
 export function logged(): Record<'info' | 'warn' | 'error', unknown[]> {
     return { info: entries('info'), warn: entries('warn'), error: entries('error') };
 }
@@ -115,9 +115,6 @@ class ObservedGate extends ApprovalCardEditGate {
 
 /** Open a desk on `db`, which it empties: the tests of a file share one, since making it takes longer than a test. */
 export function openDesk(db: Database) {
-    mockLogger.info.mockClear();
-    mockLogger.warn.mockClear();
-    mockLogger.error.mockClear();
     db.run('DROP TRIGGER IF EXISTS refuse');
     db.run('DELETE FROM approved_actions');
     db.run('DELETE FROM bsky_approval_requests');

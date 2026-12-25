@@ -5,8 +5,9 @@
 import type { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { ComponentType, MessageFlags } from 'discord.js';
-import { CARD_ID, DELIVERY_CODE, logged, openDesk, settle, type Act, type Card, type Desk } from '../../../../helpers/approval-desk';
+import { CARD_ID, DELIVERY_CODE, logged, openDesk, type Act, type Card, type Desk } from '../../../../helpers/approval-desk';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 
 const CLICK_FAILED = 'An error occurred processing your request. Please try again.';
@@ -78,7 +79,7 @@ describe.each(ROUTES)('%s', (_name, start) => {
         const release = inspectCardEditGate(desk.gate).hold(CARD_ID);
 
         const acting = act();
-        await settle(30);
+        flushMicrotasks();
         expect(desk.reads).toEqual([]);
         card.shown.components = structuredClone(desk.postEmail({ id: 55 }).shown.components);
         const painted = structuredClone(card.shown);

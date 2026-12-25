@@ -17,7 +17,7 @@ describe('Media Fetcher', () => {
     beforeEach(() => {
         setHeicConvertImpl(async () => Buffer.from('converted-png-data'));
         mockFetch.mockClear();
-        mockLogger.error.mockClear();
+
         // Replace global fetch with our mock for testing
         globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
     });

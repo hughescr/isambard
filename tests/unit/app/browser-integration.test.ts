@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from 'bun:test';
+import { describe, expect, jest, test } from 'bun:test';
 import { mockLogger } from '../../setup';
 import type { BrowserAdapter, createWebViewAdapter } from '@/agent';
 import { validateUrl } from '@/agent/browser';
@@ -8,10 +8,6 @@ const ADAPTER = { name: 'adapter' } as unknown as BrowserAdapter;
 const WARNING = 'Bun.WebView is only supported on macOS — browser tools will be unavailable';
 
 describe('createBrowserIntegration', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-    });
-
     test('on macOS, builds the adapter with fixed navigation and action timeouts', () => {
         const createAdapter = jest.fn((_config: Parameters<typeof createWebViewAdapter>[0]) => ADAPTER);
         const result = createBrowserIntegration('darwin', createAdapter);

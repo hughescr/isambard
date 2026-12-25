@@ -6,6 +6,7 @@
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn, jest } from 'bun:test';
 import type { ButtonInteraction } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { getToolHandler } from '../../../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
@@ -20,13 +21,6 @@ import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbac
 import { EmailProcessor, EmailClassifier, type EmailMetadata, type ClassifierVerdict, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 /** Minimal valid NotifyFn mock — always reports delivery succeeded. */
 function makeNotify() {
@@ -127,7 +121,6 @@ describe('setupEmail', () => {
     let options: EmailSetupOptions;
 
     beforeEach(async () => {
-        mockLogger.info.mockClear();
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
             discordCapability:     {} as EmailSetupOptions['discordCapability'],
@@ -209,7 +202,7 @@ describe('setupEmail', () => {
         const releaseDraft = inspectCardEditGate(approvalCardEditGate).hold('email-draft:5');
 
         const clicking = result.outboundApprovalHandler.handleButton(interaction);
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-5')).toBeDefined();
         expect(getMessage).not.toHaveBeenCalled();
 
@@ -227,7 +220,7 @@ describe('setupEmail', () => {
         const releaseDraft = inspectCardEditGate(approvalCardEditGate).hold('email-draft:8');
 
         const deleting = getToolHandler(result.createEmailMcpServerInstance(), 'deleteDraft')({ message: 'Drafts:8' });
-        await drainMicrotasks(50);
+        flushMicrotasks();
         expect(getMessage).not.toHaveBeenCalled();
 
         releaseDraft();
@@ -372,7 +365,7 @@ describe('setupEmail', () => {
 
         try {
             await started.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(Bun.peek.status(setupOperation)).toBe('pending');
         } finally {
             gate.resolve();
@@ -501,7 +494,6 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
     });
 
     it('logs the restricted-mailbox delivery failure with its specific context', async () => {
-        mockLogger.error.mockClear();
         options.discordCapability = {
             sendToChannel: mock(async () => {
                 throw new Error('outbox unavailable');
@@ -540,7 +532,7 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
 
         try {
             await started.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(Bun.peek.status(operation)).toBe('pending');
         } finally {
             gate.resolve();
@@ -560,11 +552,6 @@ describe('prepareInboundCard', () => {
     function storedToken(metaData: unknown): string {
         return (metaData as { inboundPreview: { token: string } }).inboundPreview.token;
     }
-
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
-    });
 
     it('reads the message as Izzy does, summarises its findings and stores a token the URL carries', async () => {
         const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage({ bodyText: 'a​b' }));
@@ -977,7 +964,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
         try {
             await started.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(deferredNotify).not.toHaveBeenCalled();
         } finally {
             gate.resolve();
@@ -993,7 +980,6 @@ describe('buildEmailProcessorCallbacks', () => {
         ['onUnsafe',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onUnsafe?.(makeEmail(), makeVerdict()), 'Failed to send unsafe alert to admin channel'],
         ['onAuthFailed', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onAuthFailed?.(makeEmail(), EmailFolder.Junk), 'Failed to send auth-failure notification to admin channel'],
     ])('%s logs its specific admin delivery failure', async (_name, invoke, expectedMessage) => {
-        mockLogger.error.mockClear();
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
             discordCapability: { sendToChannel: mock(() => failure('offline')) },
@@ -1007,7 +993,6 @@ describe('buildEmailProcessorCallbacks', () => {
     });
 
     it.each(['sent', 'queued', 'unavailable'] as const)('logs an admin notice only when it is neither sent nor queued: %s', async (status) => {
-        mockLogger.error.mockClear();
         const result = { sent: { status: 'sent' }, queued: { status: 'queued', outboxId: 'o', mayBePosted: false }, unavailable: { status: 'unavailable' } } as const;
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
@@ -1050,7 +1035,6 @@ describe('buildEmailProcessorCallbacks — inbound cards', () => {
     }
 
     beforeEach(() => {
-        mockLogger.warn.mockClear();
         sendToChannel = mock((_channelId: string, _content: unknown, _options?: unknown) => Promise.resolve({ status: 'sent' as const }));
     });
 
@@ -1171,8 +1155,8 @@ describe('setupEmail — listener', () => {
         try {
             for(const checks of [1, 2, 3]) {
                 jest.advanceTimersByTime(300_000);
-                // eslint-disable-next-line no-await-in-loop -- each check must finish before the next timer fires
-                await drainMicrotasks();
+
+                flushMicrotasks();
                 expect(listMessages).toHaveBeenCalledTimes(checks);
             }
             expect(sendEvent.mock.calls).toEqual([['email', { type: 'CONNECTION_LOST', error: 'server down' }]]);

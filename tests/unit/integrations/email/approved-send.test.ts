@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { ZodError } from 'zod';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { ApprovedDraftChangedError, EmailProcessingError, WildDuckAuthError, WildDuckError } from '@/errors';
 import { APPROVED_SEND_CHECK_TIMEOUT_MS, submitApprovedDraft } from '@/integrations/email/approved-send';
@@ -30,13 +31,6 @@ const CONTRADICTED: [string, WildDuckMessage, string][] = [
     ['has an undefined supersededBy', { ...DRAFT, metaData: { ...DRAFT.metaData, supersededBy: undefined } }, 'an amend replaced it'],
 ];
 
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
-
 describe('submitApprovedDraft', () => {
     let draft: WildDuckMessage | null;
     let events: string[];
@@ -46,7 +40,6 @@ describe('submitApprovedDraft', () => {
     };
 
     beforeEach(() => {
-        mockLogger.warn.mockClear();
         draft = DRAFT;
         events = [];
         client = {
@@ -62,7 +55,6 @@ describe('submitApprovedDraft', () => {
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
     });
 
     const send = async (params: Record<string, unknown> = PARAMS, attempt = FIRST, signal = new AbortController().signal): Promise<void> => submitApprovedDraft(client, params, attempt, signal);
@@ -280,9 +272,9 @@ describe('submitApprovedDraft', () => {
             });
             const outcome = sending.catch((error: unknown) => error);
 
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(APPROVED_SEND_CHECK_TIMEOUT_MS - 1);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(false);
             jest.advanceTimersByTime(1);
             const error = await outcome;

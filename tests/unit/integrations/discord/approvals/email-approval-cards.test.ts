@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import type { APIButtonComponentWithCustomId, Message } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
@@ -45,13 +46,6 @@ function linkUrlsOf(card: EmailApprovalCard): string[] {
     return card.components.flatMap(row => row.toJSON().components.flatMap(c => ('url' in c ? [c.url] : [])));
 }
 
-async function drainMicrotasks(): Promise<void> {
-    for(let i = 0; i < 20; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
-
 function makeHarness(stored: WildDuckMessage | null, recent: ApprovalCardMessage[] = [], overrides: Partial<EmailApprovalCardPresenterDeps> = {}) {
     const gate = new ApprovalCardEditGate();
     const deps = {
@@ -73,10 +67,6 @@ function makeHarness(stored: WildDuckMessage | null, recent: ApprovalCardMessage
 }
 
 describe('EmailApprovalCardPresenter', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-    });
-
     describe('present', () => {
         test('renders the stored draft on a new card and looks for no old one', async () => {
             const h = makeHarness(draft(NEW_UID));
@@ -178,7 +168,7 @@ describe('EmailApprovalCardPresenter', () => {
             const releaseClick = inspectCardEditGate(h.gate).hold('card-1');
 
             const presenting = h.presenter.present(NEW_UID, OLD_UID);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(h.postCard).toHaveBeenCalledTimes(1);
             expect(old.fetch).not.toHaveBeenCalled();
 
@@ -312,7 +302,7 @@ describe('EmailApprovalCardPresenter', () => {
         const releaseClick = inspectCardEditGate(approvalCardEditGate).hold('card-1');
 
         const presenting = h.presenter.present(NEW_UID, OLD_UID);
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(h.recentMessages).toHaveBeenCalledTimes(1);
         expect(old.fetch).not.toHaveBeenCalled();
 

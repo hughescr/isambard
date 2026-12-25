@@ -41,11 +41,6 @@ describe('createContextBuilder calendar context injection', () => {
     }
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
-        mockLogger.warn.mockClear();
-
         db = createTestDatabase();
         backend = new MemoryToolBackend(db);
 

@@ -26,13 +26,11 @@ describe('classifyWithHaiku', () => {
 
     beforeEach(() => {
         mockGenerateText.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         mockGenerateText.mockReset();
         mockGenerateText.mockImplementation(originalGenerateText);
-        mockLogger.warn.mockReset();
     });
 
     it('should call text generator with classification prompt', async () => {

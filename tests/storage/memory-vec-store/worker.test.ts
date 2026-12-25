@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { VectorIndexError } from '@/errors';
 import { ggufFilename } from '@/storage/memory-vec/paths';
@@ -199,10 +200,7 @@ describe('database-backed embedding worker', () => {
             return texts[0] === '/state/a\na' ? firstHalf.promise : Promise.reject(new Error('bad text'));
         });
         const pass = worker.runPass();
-        for(let turn = 0; turn < 20; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- let every microtask that could start the second half run
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(embedder.encode.mock.calls).toEqual([[['/state/a\na', '/state/bad\nbad']], [['/state/a\na']]]);
         firstHalf.resolve(vectors(['/state/a\na']));
         await pass;
@@ -414,7 +412,7 @@ describe('database-backed embedding worker', () => {
             return Promise.resolve(vectors(texts));
         });
         const first = worker.runPass();
-        await Promise.resolve();
+        flushMicrotasks();
         await first;
         expect(joined).toBeDefined();
         await joined;

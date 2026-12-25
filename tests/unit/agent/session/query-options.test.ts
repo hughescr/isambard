@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import type { HookEvent, HookCallbackMatcher, Options } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from '../../../../src/agent/session/input-queue';
 import {
@@ -244,16 +244,6 @@ describe('buildAllowedTools', () => {
 });
 
 describe('buildSessionQueryOptions', () => {
-    beforeEach(() => {
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-    });
-
-    afterEach(() => {
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     // A resumed session must see the live tool definitions and system prompt: with the SDK's prompt
     // snapshot on (its default) it replays the recorded ones until the next compaction. It must stay off.
     test('passes the system prompt as a custom prompt with the SDK prompt snapshot off', () => {

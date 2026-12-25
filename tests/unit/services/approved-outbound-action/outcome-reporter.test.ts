@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import type { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
 import { ESCALATE_AFTER_MS, createApprovedActionOutcomeReporter, mayHaveBeenEscalated } from '@/services/approved-outbound-action/outcome-reporter';
 import type { ApprovedOutboundAction } from '@/services/approved-outbound-action/types';
@@ -19,13 +20,6 @@ function pendingRow(id: string, overrides: Partial<ApprovedOutboundAction> = {})
         updatedAt:            '2026-09-24T12:00:00.000Z',
         ...overrides,
     };
-}
-
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 10; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the pass's promise chain.
-        await Promise.resolve();
-    }
 }
 
 type Backend = Pick<ApprovedOutboundActionBackend, 'listOutcomeReportWork' | 'escalate' | 'markOutcomeReported'>;
@@ -259,7 +253,7 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         reporter.start();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
 
         expect(deliver.mock.calls).toEqual([[recorded]]);
         expect(markOutcomeReported.mock.calls).toEqual([[recorded]]);
@@ -279,16 +273,16 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         reporter.start();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         expect(deliver).toHaveBeenCalledTimes(1);
         expect(markOutcomeReported).not.toHaveBeenCalled();
 
         // Nothing was delivered, so the next poll backs off to twice the base interval.
         jest.advanceTimersByTime(1500);
-        await flush();
+        flushMicrotasks();
         expect(deliver).toHaveBeenCalledTimes(1);
         jest.advanceTimersByTime(500);
-        await flush();
+        flushMicrotasks();
         expect(deliver).toHaveBeenCalledTimes(2);
         expect(markOutcomeReported.mock.calls).toEqual([[row]]);
         void reporter.stop();
@@ -317,19 +311,19 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         reporter.wake();
         jest.advanceTimersByTime(0);
-        await flush();
+        flushMicrotasks();
         expect(deliver).toHaveBeenCalledTimes(1);
 
         current = [executed];
         reporter.wake();
         jest.advanceTimersByTime(0);
-        await flush();
+        flushMicrotasks();
         expect(deliver).toHaveBeenCalledTimes(1);
 
         slowEdit.resolve(undefined);
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(0);
-        await flush();
+        flushMicrotasks();
 
         expect(card).toEqual(['failed', 'executed']);
         expect(markOutcomeReported.mock.calls).toEqual([[failed], [executed]]);
@@ -342,9 +336,9 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         reporter.start();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
 
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(2);
         void reporter.stop();
@@ -356,7 +350,7 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         reporter.wake();
         jest.advanceTimersByTime(0);
-        await flush();
+        flushMicrotasks();
 
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(1);
         void reporter.stop();
@@ -367,10 +361,10 @@ describe('createApprovedActionOutcomeReporter', () => {
         reporter.start();
 
         jest.advanceTimersByTime(29_000);
-        await flush();
+        flushMicrotasks();
         expect(listOutcomeReportWork).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(1);
         void reporter.stop();
     });
@@ -380,7 +374,7 @@ describe('createApprovedActionOutcomeReporter', () => {
         reporter.start();
 
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
 
         expect(logger.debug).toHaveBeenCalledWith({ intervalMs: 2000 }, 'Approved outbound action outcome report poll interval extended');
         void reporter.stop();

@@ -3,6 +3,7 @@
  */
 import { describe, test, expect, beforeEach, mock, type Mock } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import type { Conductor, ConductorLifecycle, ConductorStatus, Envelope, SubmitOptions, TurnResult } from '@/agent/session';
 import {
@@ -240,8 +241,7 @@ describe('createNotificationBridge', () => {
         expect(() => {
             bridge.notify(baseParams({ wake: true, key: 'reject-key' }));
         }).not.toThrow();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(logger.warn).toHaveBeenCalledWith(
             expect.objectContaining({ err: expect.any(Error), source: 'test-source', namespacedKey: '["test-source","reject-key"]' }),
@@ -412,7 +412,7 @@ describe('createNotificationBridge', () => {
             conductor.submit.mockResolvedValueOnce(completed(''));
             expect(bridge.notify(baseParams({ wake: true }), consumed)).toBe(true);
             expect(consumed).not.toHaveBeenCalled();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(consumed).toHaveBeenCalledTimes(1);
         });
 
@@ -429,8 +429,7 @@ describe('createNotificationBridge', () => {
             conductor.submit.mockImplementationOnce(() => Promise.resolve(completed('the reply')));
 
             bridge.notify(baseParams({ wake: true, key: 'reply-key' }));
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(delivery).toHaveBeenCalledTimes(1);
             const [, result] = delivery.mock.calls[0];
@@ -444,8 +443,7 @@ describe('createNotificationBridge', () => {
 
             const consumed = mock(() => undefined);
             bridge.notify(baseParams({ wake: true, key: 'not-completed-key' }), consumed);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(consumed).not.toHaveBeenCalled();
             expect(delivery).not.toHaveBeenCalled();
@@ -467,9 +465,7 @@ describe('createNotificationBridge', () => {
 
             const delivered = bridge.notify(baseParams({ wake: true, key: 'delivery-fails-key' }));
             expect(delivered).toBe(true);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(logger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ err: expect.any(Error), source: 'test-source', namespacedKey: '["test-source","delivery-fails-key"]' }),
@@ -481,8 +477,7 @@ describe('createNotificationBridge', () => {
             conductor.submit.mockImplementationOnce(() => Promise.resolve(completed('a reply')));
 
             expect(bridge.notify(baseParams({ wake: true, key: 'no-delivery-key' }))).toBe(true);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(conductor.submit).toHaveBeenCalledTimes(1);
             expect(logger.warn).not.toHaveBeenCalled();

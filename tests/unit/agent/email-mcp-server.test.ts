@@ -17,6 +17,7 @@ import type { ServiceHealthEntry } from '../../../src/services/types';
 import type { PersonAllowlist } from '../../../src/storage';
 import * as utils from '../../../src/utils';
 import { inspectCardEditGate } from '../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
 import { callSdkTool, callTool, getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
@@ -73,23 +74,11 @@ function attachmentFiles(files: Partial<Record<string, string>> | ((relPath: str
     });
 }
 
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
-
 describe('createEmailMCPServer', () => {
     let mockSendAdminNotification: ReturnType<typeof mock<(msg: unknown) => Promise<void>>>;
     let mockWildDuck: WildDuckClient;
 
     beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
-
         mockFsPromises.access.mockClear();
         mockFsPromises.mkdir.mockClear();
         mockFsPromises.writeFile.mockClear();
@@ -1259,10 +1248,9 @@ describe('createEmailMCPServer', () => {
             const pending = handler({ message: 'CleanInbox:66' });
 
             try {
-                await Promise.race([
-                    thirdStarted.promise,
-                    drainMicrotasks(200).then(() => { throw new Error('third attachment did not start before the first completed'); }),
-                ]);
+                // The third attachment starts before the first completes.
+                flushMicrotasks();
+                expect(Bun.peek.status(thirdStarted.promise)).toBe('fulfilled');
                 expect(maxActive).toBe(2);
             } finally {
                 firstGate.resolve();
@@ -3213,10 +3201,7 @@ describe('createEmailMCPServer', () => {
                 settled = true;
                 return result;
             });
-            for(let i = 0; i < 20; i++) {
-                // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-                await Promise.resolve();
-            }
+            flushMicrotasks();
 
             expect(markDeleted).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);
@@ -3356,7 +3341,7 @@ describe('createEmailMCPServer', () => {
                 const server = createEmailMCPServer({ wildDuckClient: mockWildDuckDelete, draftLocks });
 
                 const deleting = getToolHandler(server, 'deleteDraft')({ message: 'Drafts:42' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(draftLocks.acquire.mock.calls).toEqual([['email-draft:42']]);
                 expect(mockGetMessageDelete).not.toHaveBeenCalled();
                 metaData = { ...META, approval: { actionId: 'act', at: 'now' } };
@@ -4602,7 +4587,7 @@ describe('createEmailMCPServer', () => {
                     });
 
                     const amending = amend();
-                    await drainMicrotasks(50);
+                    flushMicrotasks();
                     expect(maxActive).toBe(2);
                     gate.resolve(undefined);
                     await amending;
@@ -4785,9 +4770,9 @@ describe('createEmailMCPServer', () => {
                         const amending = amend().finally(() => {
                             settled = true;
                         });
-                        await drainMicrotasks(50);
+                        flushMicrotasks();
                         jest.advanceTimersByTime(59_999);
-                        await drainMicrotasks(50);
+                        flushMicrotasks();
                         expect(settled).toBe(false);
                         jest.advanceTimersByTime(1);
                         const result = await amending;
@@ -5048,9 +5033,9 @@ describe('createEmailMCPServer', () => {
                         const amending = amend().finally(() => {
                             settled = true;
                         });
-                        await drainMicrotasks(50);
+                        flushMicrotasks();
                         jest.advanceTimersByTime(9999);
-                        await drainMicrotasks(50);
+                        flushMicrotasks();
                         expect(settled).toBe(false);
                         jest.advanceTimersByTime(1);
                         const result = await amending;
@@ -5745,7 +5730,7 @@ describe('createEmailMCPServer', () => {
                 const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, draftLocks, approvalCards: cardPort(present) });
 
                 const amending = getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(draftLocks.acquire.mock.calls).toEqual([['email-draft:42']]);
                 expect(mockGetMessageAmend).not.toHaveBeenCalled();
                 stored = { id: 42, draft: true, subject: 'Fresh Subject', text: 'Fresh body', to: [{ address: 'fresh@example.com' }], references: [], metaData: {} };
@@ -5865,10 +5850,10 @@ describe('createEmailMCPServer', () => {
                 uploadHold = upload.promise;
 
                 const amending = getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42', body: 'New body' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(events).toEqual(['read 42', 'upload']);
                 const approving = approvals.approveSend(42, 'direct', CARD_REF);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(events).toEqual(['read 42', 'upload']);
                 upload.resolve(undefined);
                 const [amended, approved] = await Promise.all([amending, approving]);
@@ -5885,9 +5870,9 @@ describe('createEmailMCPServer', () => {
                 uploadHold = upload.promise;
 
                 const amending = getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 const approving = approvals.approveSend(42, 'direct', CARD_REF);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 upload.resolve(undefined);
                 const [amended, approved] = await Promise.all([amending, approving]);
 
@@ -5904,9 +5889,9 @@ describe('createEmailMCPServer', () => {
                 uploadHold = upload.promise;
 
                 const amending = getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 const approving = approvals.approveSend(42, 'direct', CARD_REF);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 upload.resolve(undefined);
                 const [amended, approved] = await Promise.all([amending, approving]);
 
@@ -5922,10 +5907,10 @@ describe('createEmailMCPServer', () => {
                 markerHold = marker.promise;
 
                 const approving = approvals.approveSend(42, 'direct', CARD_REF);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(events).toEqual(['read 42', 'metadata 42']);
                 const amending = getToolHandler(serverWithGate(), 'amendAndResubmitDraft')({ message: 'Drafts:42', body: 'New body' });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(events).toEqual(['read 42', 'metadata 42']);
                 marker.resolve(undefined);
                 const [approved, amended] = await Promise.all([approving, amending]);
@@ -6225,9 +6210,9 @@ describe('createEmailMCPServer', () => {
                 const deleting = getToolHandler(server, 'deleteDraft')({ message: 'Drafts:42' }).finally(() => {
                     settled = true;
                 });
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 jest.advanceTimersByTime(44_999);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(settled).toBe(false);
                 jest.advanceTimersByTime(1);
                 const result = await deleting;
@@ -6313,9 +6298,9 @@ describe('createEmailMCPServer', () => {
                 const amending = amend().finally(() => {
                     settled = true;
                 });
-                await drainMicrotasks(100);
+                flushMicrotasks();
                 jest.advanceTimersByTime(119_999);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(settled).toBe(false);
                 jest.advanceTimersByTime(1);
                 const result = await amending;
@@ -6334,7 +6319,7 @@ describe('createEmailMCPServer', () => {
                 const server = createEmailMCPServer({ wildDuckClient: client as unknown as WildDuckClient, draftLocks, approvalCards: cardPort(present, { markSuperseded }) });
 
                 const amending = getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42', body: 'new body' });
-                await drainMicrotasks(100);
+                flushMicrotasks();
                 jest.advanceTimersByTime(120_000);
                 const result = await amending;
 
@@ -6514,9 +6499,9 @@ describe('createEmailMCPServer', () => {
             jest.useFakeTimers();
             client.getMessage.mockImplementation(async (_folder: string, _uid: number, signal?: AbortSignal) => untilAborted(signal));
             const sending = send();
-            await drainMicrotasks(50);
+            flushMicrotasks();
             jest.advanceTimersByTime(9999);
-            await drainMicrotasks(50);
+            flushMicrotasks();
             expect(client.submitMessage).not.toHaveBeenCalled();
             jest.advanceTimersByTime(1);
 
@@ -6532,9 +6517,9 @@ describe('createEmailMCPServer', () => {
             const sending = send().finally(() => {
                 settled = true;
             });
-            await drainMicrotasks(50);
+            flushMicrotasks();
             jest.advanceTimersByTime(19_999);
-            await drainMicrotasks(50);
+            flushMicrotasks();
             expect(settled).toBe(false);
             jest.advanceTimersByTime(1);
 
@@ -6591,7 +6576,7 @@ describe('createEmailMCPServer', () => {
             });
             const pending = getToolHandler(createEmailMCPServer({ wildDuckClient: mockWildDuck }), 'getEmailContent')({ message: 'CleanInbox:7' });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(maxActive).toBeLessThanOrEqual(2);
                 gate.resolve();
                 const result = await pending;
@@ -6651,10 +6636,10 @@ describe('createEmailMCPServer', () => {
             });
             const second = handler({ to: 'b@example.com', subject: 'B', body: 'B', senderProfile: 'formal' });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(client.uploadMessage).not.toHaveBeenCalled();
                 addressGate.resolve([{ address: 'me@example.com', tags: ['formal'] }]);
-                await drainMicrotasks(50);
+                flushMicrotasks();
                 expect(client.uploadMessage).toHaveBeenCalledTimes(2);
                 expect(settled).toBe(false);
                 submitGate.resolve();
@@ -6674,7 +6659,7 @@ describe('createEmailMCPServer', () => {
                 settled = true;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(settled).toBe(false);
                 seenGate.resolve();
                 await pending;

@@ -171,7 +171,6 @@ async function play({ at, runs = [], debounceMs, typing = {} }: Scenario): Promi
 beforeEach(() => {
     jest.useFakeTimers();
     jest.setSystemTime(0);
-    mockLogger.debug.mockClear();
 });
 
 afterEach(() => {
@@ -401,7 +400,6 @@ describe('MessageCoordinator', () => {
         });
 
         it('runs one message after the other without a callback', async () => {
-            mockLogger.error.mockClear();
             const processor = mock(async (_contexts: DiscordMessageContext[]): Promise<ProcessResult> => ({ response: 'Answer', wasInterrupted: false }));
             coordinator = new MessageCoordinator({ processor });
             send(arrival('a1'));

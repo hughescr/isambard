@@ -1,6 +1,7 @@
 /** Tests for coordinator-setup.ts — the response-send path. */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Message } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createFakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockGenerateText, mockLogger } from '../../../../setup';
 import type { SendOutcome } from '@/agent';
@@ -15,13 +16,6 @@ import { createChannelId, createGuildId, createUserId, type DiscordMessageContex
 // ---------------------------------------------------------------------------
 // Minimal mocks
 // ---------------------------------------------------------------------------
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 function makeMockResponseRouter() {
     return {} as unknown as Parameters<typeof setupCoordinatorIntegration>[0]['responseRouter'];
@@ -244,9 +238,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         await config.onResponse?.({
             response: 'It\'s sunny.', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(addRecentMessage).toHaveBeenCalledWith('It\'s sunny.', 'izzy');
         expect(activityLogger.log).toHaveBeenCalledWith(expect.objectContaining({ type: 'discord-exchange', summary: 'Craig asked about the weather; Izzy answered.' }));
@@ -263,9 +255,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         await config.onResponse?.({
             response: 'reply', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(activityLogger.log).toHaveBeenCalledWith({ type: 'discord-exchange', summary: 'Discord exchange in channel' });
         expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ channelId: '123', msg: 'Activity log failed for Discord exchange' }));
@@ -286,7 +276,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         await config.onResponse?.({
             response, wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(mockGenerateText).toHaveBeenCalledWith(`Summarize this Discord exchange in one sentence (max 30 words):\nUser: ${'u'.repeat(500)}\nIzzy: ${'r'.repeat(500)}`);
     });
@@ -381,7 +371,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const writes = new Map([['123', first], ['456', second]]);
         const params = makeConductorParams({ inboxManager: { recordHandled: mock((channelId: string) => writes.get(channelId)!.promise) } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        mockLogger.warn.mockClear();
+
         const config = captureConfig(params);
         const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
         const batch = [
@@ -398,7 +388,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         })();
         const failure = new Error('first write failed');
         first.reject(failure);
-        await drainMicrotasks(20);
+        flushMicrotasks();
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId: '123', msg: 'Failed to record handled watermark' }]]);
         expect(hasEnded).toBe(false);
 
@@ -482,7 +472,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' }));
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
-        mockLogger.error.mockClear();
 
         await config.onResponse?.({
             response: '@@NO_RESPONSE@@', wasInterrupted: false, envelopeId: 'env-no-response',

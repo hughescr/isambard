@@ -9,7 +9,6 @@ describe('createSessionLifecycleHooks', () => {
     });
 
     test('StopFailure logs the failure and allows the session to continue', async () => {
-        mockLogger.error.mockClear();
         const fn = createSessionLifecycleHooks().StopFailure?.[0]?.hooks[0];
         if(!fn) {
             throw new Error('Missing StopFailure hook');

@@ -1,11 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
-
-async function flush(): Promise<void> {
-    await Promise.resolve();
-    await Promise.resolve();
-}
 
 describe('ApprovalCardEditGate', () => {
     test('pendingEdit is undefined for a card nobody holds', () => {
@@ -19,11 +15,11 @@ describe('ApprovalCardEditGate', () => {
         const release = inspectCardEditGate(gate).hold('card-msg');
 
         const pending = inspectCardEditGate(gate).pendingEdit('card-msg');
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
 
         release();
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
     });
 
@@ -42,11 +38,11 @@ describe('ApprovalCardEditGate', () => {
 
         releaseSecond();
         const pending = inspectCardEditGate(gate).pendingEdit('card-msg');
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
 
         releaseFirst();
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
     });
 
@@ -57,11 +53,11 @@ describe('ApprovalCardEditGate', () => {
 
         releaseFirst();
         const pending = inspectCardEditGate(gate).pendingEdit('card-msg');
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
 
         releaseSecond();
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
     });
 
@@ -72,11 +68,11 @@ describe('ApprovalCardEditGate', () => {
         const pending = inspectCardEditGate(gate).pendingEdit('card-msg');
 
         releaseFirst();
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
 
         releaseSecond();
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
     });
 
@@ -107,7 +103,7 @@ describe('ApprovalCardEditGate', () => {
 
         const release = await gate.acquire('card-msg');
         const pending = inspectCardEditGate(gate).pendingEdit('card-msg');
-        await flush();
+        flushMicrotasks();
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
 
         release();
@@ -121,7 +117,7 @@ describe('ApprovalCardEditGate', () => {
 
         const acquiring = gate.acquire('card-msg');
         releaseFirst();
-        await flush();
+        flushMicrotasks();
         expect(Bun.peek.status(acquiring)).toBe('pending');
 
         releaseSecond();
@@ -146,8 +142,7 @@ describe('ApprovalCardEditGate', () => {
 
         releaseHold();
         const releaseFirst = await first;
-        await flush();
-        await flush();
+        flushMicrotasks();
         expect(order).toEqual(['first']);
         expect(Bun.peek.status(second)).toBe('pending');
 

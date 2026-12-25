@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest, spyOn } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { printedCalls } from '../../../helpers/printed-log';
 import { mockLogger } from '../../../setup';
 import { CaldavAuthError, CaldavTimeoutError, readerText, withReaderText } from '@/errors';
@@ -38,14 +39,6 @@ const BASE_DATE = new Date('2025-06-15T12:00:00.000Z');
 const REASON_TIMEOUT = 'the calendar server timed out';
 const REASON_AUTH = 'the calendar server could not be reached or rejected the credentials';
 const REASON_OTHER = 'the calendar server could not be read';
-
-/** Flush the microtask queue N times to let async chains progress without advancing fake timers. */
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 function makeServer(overrides: Partial<CalendarServerEntry> = {}): CalendarServerEntry {
     return {
@@ -93,10 +86,6 @@ describe('CalDAVClient.discoverCalendars', () => {
         mockCreateDAVClient.mockReset();
         mockFetchCalendars.mockReset();
         mockFetchCalendarObjects.mockReset();
-
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
@@ -234,7 +223,7 @@ describe('CalDAVClient.discoverCalendars', () => {
         jest.useFakeTimers();
         const client = createClient({ timeoutMs: 50 });
         const pending = client.discoverCalendars('https://caldav.example.com', 'user', 'pass');
-        await drainMicrotasks();
+        flushMicrotasks();
         jest.advanceTimersByTime(50);
         await expect(pending)
             .rejects.toMatchObject({ context: { operation: 'fetchCalendars' } });
@@ -250,10 +239,6 @@ describe('CalDAVClient.getEvents', () => {
         mockCreateDAVClient.mockReset();
         mockFetchCalendars.mockReset();
         mockFetchCalendarObjects.mockReset();
-
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
@@ -291,10 +276,9 @@ describe('CalDAVClient.getEvents', () => {
         const pending = client.getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
 
         try {
-            await Promise.race([
-                thirdStarted.promise,
-                drainMicrotasks(200).then(() => { throw new Error('third calendar did not start before the first completed'); }),
-            ]);
+            // The third calendar starts before the first completes.
+            flushMicrotasks();
+            expect(Bun.peek.status(thirdStarted.promise)).toBe('fulfilled');
             expect(maxActive).toBe(2);
         } finally {
             firstGate.resolve();
@@ -341,17 +325,17 @@ describe('CalDAVClient.getEvents', () => {
         const pending = client.getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
 
         try {
-            const result = await Promise.race([
-                pending,
-                drainMicrotasks(200).then(() => { throw new Error('server result waited for another in-flight calendar'); }),
-            ]);
+            // The result does not wait for the other calendar in flight.
+            flushMicrotasks();
+            expect(Bun.peek.status(pending)).toBe('fulfilled');
+            const result = await pending;
             expect(result).toEqual({ events: [], failed: [], unavailable: [0, 1, 2].map(index => ({ server: 'Test Server', calendar: `Calendar ${index}`, reason: REASON_OTHER })) });
             expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(2);
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         } finally {
             secondGate.resolve([]);
         }
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(2);
     });
 
@@ -457,8 +441,6 @@ describe('CalDAVClient.getEvents', () => {
             ['that makes the parser throw', ['UID:bad', 'DTSTART:20250615T140000Z', 'DTSTART:20250615T140000Z'], 'Error: duplicate DTSTART encountered, line=DTSTART:20250615T140000Z'],
             ['with two events that have no UID', ['DTSTART:20250615T140000Z', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:', 'DTSTART:20250616T140000Z'], 'CaldavError: calendar object holds more than one event without a UID'],
         ])('an object %s fails alone, named by its calendar', async (_name, lines, reason) => {
-            mockLogger.warn.mockClear();
-
             const result = await read(at('one', readable('one')), at('bad', ics(...lines)), at('two', readable('two')));
 
             expect(result.events.map(event => event.uid)).toEqual(['one', 'two']);
@@ -510,8 +492,6 @@ describe('CalDAVClient.getEvents', () => {
                 ['a folded name', 'RR\r\n ULE:FREQ=DAILY;BYDAY=ZZ'],
                 ['a name folded with LF and a tab', 'RR\n\tULE:FREQ=DAILY;BYDAY=ZZ'],
             ])('an event whose rule node-ical ignored fails, not only its other occurrences: %s', async (_name, rule) => {
-                mockLogger.warn.mockClear();
-
                 const result = await read(at('bad', ics('UID:bad', start, rule)), at('two', readable('two')));
 
                 expect(result.events.map(event => event.uid)).toEqual(['two']);
@@ -871,7 +851,7 @@ describe('CalDAVClient.getEvents', () => {
         jest.useFakeTimers();
         const client = createClient({ timeoutMs: 50 });
         const pending = client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
-        await drainMicrotasks();
+        flushMicrotasks();
         const signal = mockFetchCalendars.mock.calls[0]?.[0]?.fetchOptions?.signal;
         expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
@@ -1049,10 +1029,6 @@ describe('CalDAVClient cache', () => {
         mockCreateDAVClient.mockReset();
         mockFetchCalendars.mockReset();
         mockFetchCalendarObjects.mockReset();
-
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
@@ -1298,10 +1274,6 @@ describe('CalDAVClient.getContextEvents', () => {
         mockCreateDAVClient.mockReset();
         mockFetchCalendars.mockReset();
         mockFetchCalendarObjects.mockReset();
-
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     test.each([
@@ -1341,9 +1313,6 @@ describe('CalDAVClient timeout', () => {
         mockFetchCalendars.mockReset();
         mockFetchCalendarObjects.mockReset();
 
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
         jest.useFakeTimers();
     });
 
@@ -1360,11 +1329,11 @@ describe('CalDAVClient timeout', () => {
         });
 
         jest.advanceTimersByTime(14_999);
-        await drainMicrotasks();
+        flushMicrotasks();
         try {
             expect(settled).toBe(false);
             jest.advanceTimersByTime(1);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(true);
         } finally {
             jest.advanceTimersByTime(1);
@@ -1381,7 +1350,7 @@ describe('CalDAVClient timeout', () => {
         });
 
         jest.advanceTimersByTime(0);
-        await drainMicrotasks();
+        flushMicrotasks();
         try {
             expect(settled).toBe(true);
         } finally {
@@ -1447,7 +1416,7 @@ describe('CalDAVClient timeout', () => {
         const promise = client.discoverCalendars('https://caldav.example.com', 'user', 'pass');
         // Drain microtasks to let createDAVClient resolve and its withTimeout chain complete,
         // so that discoverCalendars reaches the fetchCalendars withTimeout and registers its timer
-        await drainMicrotasks(10);
+        flushMicrotasks();
         const signal = mockFetchCalendars.mock.calls[0]?.[0]?.fetchOptions?.signal;
         expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);
@@ -1470,7 +1439,7 @@ describe('CalDAVClient timeout', () => {
         const resultPromise = client.getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
         // Drain microtasks to let createDAVClient and fetchCalendars resolve through their withTimeout chains
         // before fetchCalendarObjects withTimeout registers its timer
-        await drainMicrotasks(20);
+        flushMicrotasks();
         const signal = mockFetchCalendarObjects.mock.calls[0]?.[0]?.fetchOptions?.signal;
         expect(signal?.aborted).toBe(false);
         jest.advanceTimersByTime(50);

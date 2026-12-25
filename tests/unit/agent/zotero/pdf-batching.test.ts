@@ -9,6 +9,7 @@ import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
 import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
 import documentTemplate from '../../../fixtures/zotero/template-webpage.json';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeZoteroServer, clientFor, fakeKey } from '../../../helpers/zotero-fake';
 import { mockFsPromises, mockLogger, resetMockFsPrefix } from '../../../setup';
 
@@ -16,15 +17,7 @@ const PREFIX = path.join(tmpdir(), 'isambard-zotero-');
 const PARENT = 'PRNT9999';
 const papers = Array.from({ length: 5 }, (_, index) => ({ doi: `10.1234/paper-${index}`, url: `https://papers.test/paper-${index}.pdf` }));
 
-async function pumpUntil(ready: () => boolean): Promise<void> {
-    for(let i = 0; i < 50 && !ready(); i++) {
-        // eslint-disable-next-line no-await-in-loop -- each microtask can advance the pipeline
-        await Promise.resolve();
-    }
-}
-
 beforeEach(() => {
-    mockLogger.warn.mockClear();
     mockFsPromises.rm.mockClear();
     mockFsPromises.mkdtemp.mockClear();
     mockFsPromises.writeFile.mockClear();
@@ -32,7 +25,7 @@ beforeEach(() => {
 
 afterEach(() => {
     jest.restoreAllMocks();
-    mockLogger.warn.mockClear();
+
     resetMockFsPrefix(PREFIX);
 });
 
@@ -113,17 +106,17 @@ describe('bounded PDF retention (#179)', () => {
             ? attachPdfs({ ...fileDeps, fetchPdf: gatedFetch }, sources)
             : addPapers({ ...addDeps, fetchPage: gatedFetch, fetchPdf: gatedFetch }, flow === 'direct addPapers PDFs' ? papers.map(({ url }) => ({ url })) : papers.map(({ doi }) => ({ doi })), { attachPdf: true });
         try {
-            await pumpUntil(() => downloadsStarted >= 3);
+            flushMicrotasks();
             expect(downloadsStarted).toBe(3);
             downloadGate.resolve();
-            await pumpUntil(() => writesStarted === 3 || downloadsStarted > 3);
+            flushMicrotasks();
 
             expect(held).toBe(3);
             expect(writesStarted).toBe(3);
             expect(downloadsStarted).toBe(3);
             expect(upload).not.toHaveBeenCalled();
             writeGate.resolve();
-            await pumpUntil(() => upload.mock.calls.length >= 2);
+            flushMicrotasks();
 
             expect(held).toBe(2);
             expect(peak).toBe(3);
@@ -264,7 +257,7 @@ describe('bounded PDF retention (#179)', () => {
         }).catch((error: unknown) => error);
 
         try {
-            await pumpUntil(() => mockFsPromises.rm.mock.calls.length > 0);
+            flushMicrotasks();
             expect(mockFsPromises.rm).toHaveBeenCalledExactlyOnceWith(mockFsPromises.writeFile.mock.calls[0][0], { recursive: false, force: true });
             expect(reported).toBe(false);
         } finally {
@@ -286,7 +279,7 @@ describe('bounded PDF retention (#179)', () => {
         });
 
         try {
-            await pumpUntil(() => mockFsPromises.rm.mock.calls.length > 0);
+            flushMicrotasks();
             expect(mockFsPromises.rm).toHaveBeenCalledExactlyOnceWith(path.dirname(mockFsPromises.writeFile.mock.calls[0][0]), { recursive: true, force: true });
             expect(reported).toBe(false);
         } finally {

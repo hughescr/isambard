@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { inspectCardEditGate } from '../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
 import { withReaderText } from '@/errors';
@@ -41,13 +42,6 @@ function draftWith(metaData?: Record<string, unknown>, extra: Partial<WildDuckMe
         metaData:  metaData ?? { approvalCard: LINK, keep: 'me' },
         ...extra,
     };
-}
-
-async function drainMicrotasks(ticks = 20): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
 }
 
 interface Harness {
@@ -138,8 +132,6 @@ describe('EmailOutboundApprovals', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(NOW));
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     afterEach(() => {
@@ -334,9 +326,9 @@ describe('EmailOutboundApprovals', () => {
             });
 
             const approving = h.ops.approveSend(UID, 'direct', CARD);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(FINGERPRINT_READ_TIMEOUT_MS - 1);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(Bun.peek.status(approving)).toBe('pending');
             expect(signal?.aborted).toBe(false);
 
@@ -365,7 +357,7 @@ describe('EmailOutboundApprovals', () => {
             });
 
             expect(await h.ops.approveSend(UID, via, CARD)).toEqual({ status: 'recorded' });
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: `Activity log failed for email send (${via} path)` });
         });
@@ -430,7 +422,7 @@ describe('EmailOutboundApprovals', () => {
             h.getMessage.mockImplementation(async () => Promise.withResolvers<WildDuckMessage | null>().promise);
 
             const rejecting = h.ops.rejectSend(UID, 'nope');
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(FINGERPRINT_READ_TIMEOUT_MS);
 
             expect(await rejecting).toEqual({ status: 'refused', reason: 'unreadable', detail: 'Couldn\'t read the draft from WildDuck (no answer within 10s)' });
@@ -475,7 +467,7 @@ describe('EmailOutboundApprovals', () => {
             });
 
             await h.ops.rejectSend(UID, 'nope');
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Activity log failed for email rejection' });
         });
@@ -570,7 +562,7 @@ describe('EmailOutboundApprovals', () => {
             h.getMessage.mockImplementation(async () => Promise.withResolvers<WildDuckMessage | null>().promise);
 
             const checking = h.ops.isDraftObsolete(UID);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(FINGERPRINT_READ_TIMEOUT_MS);
 
             expect(await checking).toBe(false);
@@ -624,7 +616,7 @@ describe('EmailOutboundApprovals', () => {
             h.getMessage.mockImplementation(async () => Promise.withResolvers<WildDuckMessage | null>().promise);
 
             const marking = h.ops.markSupersededLocked(UID, 55);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(FINGERPRINT_READ_TIMEOUT_MS);
 
             expect(await marking).toBe(false);

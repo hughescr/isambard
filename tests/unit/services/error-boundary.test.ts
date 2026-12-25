@@ -12,8 +12,6 @@ describe('registerErrorBoundaries', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         spies = [];
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
 
         // Spy on process.on to capture handlers without touching real process
         processOnSpy = spyOn(process, 'on');

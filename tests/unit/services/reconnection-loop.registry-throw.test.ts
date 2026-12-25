@@ -4,6 +4,7 @@
  * next scheduled or triggered attempt runs normally.
  */
 import { describe, test, expect, mock, jest, beforeEach, afterEach } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { mockLogger } from '../../setup';
 import { createReconnectionLoop } from '@/services/reconnection-loop';
 import { listRunningReconnectionLoops } from '@/services/running-reconnection-loops';
@@ -34,16 +35,10 @@ function eventTypes(sink: ReturnType<typeof makeThrowingSink>): string[] {
     return sink.mock.calls.map(call => call[1].type);
 }
 
-async function flush(): Promise<void> {
-    await Promise.resolve();
-    await Promise.resolve();
-}
-
 describe('createReconnectionLoop when the registry throws', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(0);
-        mockLogger.error.mockClear();
     });
 
     afterEach(() => {
@@ -89,7 +84,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
             expect(loop.isRunning()).toBe(true);
@@ -98,7 +93,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             jest.advanceTimersByTime(99);
             expect(connectFn).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(eventTypes(sendEvent)).toEqual(['RECONNECT_ATTEMPT', 'CONNECT_FAIL', 'RECONNECT_ATTEMPT', 'CONNECT_SUCCESS']);
@@ -129,10 +124,10 @@ describe('createReconnectionLoop when the registry throws', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await flush();
+            flushMicrotasks();
             // The failed attempt released its slot, so restart() (which no-ops while an attempt is in flight) engages.
             loop.restart();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(loop.isRunning()).toBe(false);
@@ -163,7 +158,7 @@ describe('createReconnectionLoop when the registry throws', () => {
 
             loop.start();
             expect(runningServices()).toEqual([SERVICE]);
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
             expect(eventTypes(sendEvent)).toEqual(['RECONNECT_ATTEMPT', 'CONNECT_SUCCESS']);
@@ -183,9 +178,9 @@ describe('createReconnectionLoop when the registry throws', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await flush();
+            flushMicrotasks();
             loop.restart();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(await loop.triggerNow()).toBe(true);
@@ -203,7 +198,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             expect(() => {
                 loop.start();
             }).not.toThrow();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
             expect(mockLogger.error).toHaveBeenCalledWith(
@@ -228,7 +223,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             const connectFn = mock(async () => undefined);
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
             loop.start();
-            await flush();
+            flushMicrotasks();
             sendEvent.mockImplementation((_service, event) => {
                 if(event.type === 'RECONNECT_ATTEMPT') {
                     throw new Error('registry refused RECONNECT_ATTEMPT');
@@ -238,7 +233,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             expect(() => {
                 loop.restart();
             }).not.toThrow();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(mockLogger.error).toHaveBeenCalledTimes(1);
@@ -255,7 +250,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             });
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
             loop.start();
-            await flush();
+            flushMicrotasks();
             sendEvent.mockImplementation((_service, event) => {
                 if(event.type === 'RECONNECT_ATTEMPT') {
                     throw new Error('registry refused RECONNECT_ATTEMPT');
@@ -265,7 +260,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             expect(() => {
                 jest.advanceTimersByTime(100);
             }).not.toThrow();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(mockLogger.error).toHaveBeenCalledTimes(1);
@@ -292,7 +287,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             expect(() => {
                 loop.start();
             }).not.toThrow();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
             expect(eventTypes(sendEvent)).toEqual(['RECONNECT_ATTEMPT', 'CONNECT_SUCCESS']);
@@ -314,7 +309,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             });
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
             loop.start();
-            await flush();
+            flushMicrotasks();
             const registryError = new Error('registry refused RECONNECT_ATTEMPT');
             sendEvent.mockImplementation((_service, event) => {
                 if(event.type === 'RECONNECT_ATTEMPT') {
@@ -326,7 +321,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             expect(() => {
                 jest.advanceTimersByTime(100);
             }).not.toThrow();
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(loop.isRunning()).toBe(false);
@@ -345,7 +340,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             breakLogger();
 
             loop.start();
-            await flush();
+            flushMicrotasks();
 
             expect(loop.isRunning()).toBe(false);
             expect(runningServices()).toEqual([]);
@@ -356,7 +351,7 @@ describe('createReconnectionLoop when the registry throws', () => {
             );
 
             loop.restart();
-            await flush();
+            flushMicrotasks();
             expect(connectFn).toHaveBeenCalledTimes(2);
         });
 
@@ -393,13 +388,13 @@ describe('createReconnectionLoop when the registry throws', () => {
             breakLogger();
 
             loop.start();
-            await flush();
+            flushMicrotasks();
 
             expect(loop.isRunning()).toBe(true);
             expect(jest.getTimerCount()).toBe(1);
 
             jest.advanceTimersByTime(100);
-            await flush();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             expect(loop.isRunning()).toBe(false);

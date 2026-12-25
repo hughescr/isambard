@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach, jest } from 'bun:test';
+import { describe, it, expect, afterEach, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { MediaProcessingError, readerText } from '@/errors';
 import { extractMetadata, parseFfprobeOutput } from '@/utils/media/video/metadata';
@@ -95,14 +96,8 @@ const WITH_SUBTITLES_OUTPUT = JSON.stringify({
     format: { duration: '300.0' },
 });
 describe('extractMetadata', () => {
-    beforeEach(() => {
-        // The logger is shared: other test files leave their calls in it.
-        mockLogger.warn.mockClear();
-    });
-
     afterEach(() => {
         jest.restoreAllMocks();
-        mockLogger.warn.mockClear();
     });
 
     it('uses every required ffprobe output flag and retains unknown codec fallback', async () => {
@@ -275,7 +270,7 @@ describe('extractMetadata', () => {
     it('logs warn before throwing on malformed JSON output', async () => {
         const runner = makeRunner('not json');
         await expect(extractMetadata('/test/video.mp4', runner)).rejects.toThrow('Failed to parse ffprobe output');
-        await Promise.resolve();
+        flushMicrotasks();
         expect(mockLogger.warn.mock.calls).toStrictEqual([[{ err: expect.any(SyntaxError), msg: 'Failed to parse ffprobe output' }]]);
     });
 
@@ -288,7 +283,7 @@ describe('extractMetadata', () => {
     it('logs warn before throwing on invalid schema', async () => {
         const runner = makeRunner(JSON.stringify({ streams: 'not-an-array', format: { duration: '10.0' } }));
         await expect(extractMetadata('/test/video.mp4', runner)).rejects.toThrow('Invalid ffprobe output schema');
-        await Promise.resolve();
+        flushMicrotasks();
         expect(mockLogger.warn).toHaveBeenCalledWith(
             expect.objectContaining({ msg: 'Invalid ffprobe output schema', issues: expect.arrayContaining([expect.anything()]) })
         );
@@ -336,7 +331,6 @@ describe('extractMetadata', () => {
 describe('parseFfprobeOutput', () => {
     afterEach(() => {
         jest.restoreAllMocks();
-        mockLogger.warn.mockClear();
     });
 
     it('parses valid JSON with streams and format', () => {

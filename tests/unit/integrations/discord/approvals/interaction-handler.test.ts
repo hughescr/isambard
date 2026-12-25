@@ -1,6 +1,7 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import { EmbedBuilder, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import {
@@ -130,10 +131,6 @@ function makeModalInteraction(customId: string): {
 }
 
 describe('DiscordOutboundApprovalInteractionHandler', () => {
-    beforeEach(() => {
-        mockLogger.error.mockClear();
-    });
-
     // -----------------------------------------------------------------------
     // Embed colour constants (GREEN / RED / AMBER / PENDING) are a pure
     // display-only constant table: they don't drive any branching logic, so one
@@ -210,8 +207,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             const record = mock(async () => true);
 
             const recording = makeHandler(cardEdits).exposedRecordApprovalThenShowPending(interaction, record);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(record).not.toHaveBeenCalled();
 
             releaseOther();
@@ -254,8 +250,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
                 return undefined;
             });
             await started.promise;
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             const finishedEarly = finished;
             gate.resolve({});
             await operation;
@@ -296,10 +291,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
         deferUpdate.mockImplementation(async () => acknowledged.promise);
 
         const operation = handler.handleModalSubmit(interaction);
-        for(let turn = 0; turn < 10; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         const startedEarly = handler.performRejectionImpl.mock.calls.length;
         acknowledged.resolve({});
         await operation;

@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { raceSendTimeout } from '@/services/approved-outbound-action/send-timeout';
 import { raceDeadline } from '@/utils/deadline';
 
@@ -120,8 +121,7 @@ describe('raceSendTimeout', () => {
         expect(await outcome).toBe('timed-out');
 
         send.reject(new Error('late failure'));
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(jest.getTimerCount()).toBe(0);
     });

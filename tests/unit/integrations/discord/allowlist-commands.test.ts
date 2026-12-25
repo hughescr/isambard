@@ -1,23 +1,12 @@
-import { type Mock, describe, test, expect, beforeEach, mock  } from 'bun:test';
+import { type Mock, describe, test, expect, mock } from 'bun:test';
 import { MessageFlags, type EmbedBuilder, type ChatInputCommandInteraction } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { AllowlistCommandHandler, buildAllowlistCommand } from '@/integrations/discord/allowlist-commands';
 import { GREEN } from '@/integrations/discord/colors';
 import { type Contact, type ContactBackend, type PersonId, type PersonAllowlist, createPersonId  } from '@/storage';
 
 const ADMIN_USER_ID = '423276934781468692';
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
-
-beforeEach(() => {
-    mockLogger.error.mockClear();
-    mockLogger.debug.mockClear();
-});
 
 // ---------------------------------------------------------------------------
 // Mock factories
@@ -195,7 +184,7 @@ describe('AllowlistCommandHandler - permission check', () => {
         });
         try {
             await replyGate.started;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(completed).toBe(false);
         } finally {
             replyGate.resolve();
@@ -286,7 +275,7 @@ describe('AllowlistCommandHandler - list', () => {
         const completion = handler.handle(asChatInput);
         try {
             await firstStarted.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(started).toBe(5);
         } finally {
             release.resolve();
@@ -679,7 +668,7 @@ describe('AllowlistCommandHandler - completion boundaries', () => {
             });
             try {
                 await replyGate.started;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed, entry.name).toBe(false);
             } finally {
                 replyGate.resolve();

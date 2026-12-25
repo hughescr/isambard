@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import type { Client, Message } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import type { QueryEnvelope, SendOutcome, SubmitOptions, TurnResult } from '@/agent';
 import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
@@ -68,14 +69,6 @@ const fails = (err: Error) => (): never => {
 };
 const callsOf = (fake: { mock: { calls: unknown[][] } }): unknown[][] => fake.mock.calls;
 const logged = (log: { mock: { calls: unknown[][] } }): unknown[] => log.mock.calls.flat();
-
-/** Lets everything run that does not wait for a promise or a timer of the test. */
-async function settle(): Promise<void> {
-    for(let i = 0; i < 20; i++) {
-        // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
-        await Promise.resolve();
-    }
-}
 
 interface Setup {
     /** The channels that are muted. */
@@ -192,9 +185,7 @@ describe('message handler', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(NOW);
-        for(const log of [mockLogger.debug, mockLogger.info, mockLogger.warn, mockLogger.error]) {
-            log.mockClear();
-        }
+
         mockWithDiscordRetry.mockReset();
         mockWithDiscordRetry.mockImplementation(async operation => operation());
     });
@@ -611,7 +602,7 @@ describe('message handler', () => {
             s.say();
             s.say({ id: '2', content: 'Hi <@99>' });
             s.say({ id: '3', ...inDirect });
-            await settle();
+            flushMicrotasks();
             expect(s.dispatchedIds()).toEqual(['3']);
             expect(s.inbox.recordActivity.mock.calls.map(call => call[2])).toEqual(['1', '3']);
 
@@ -632,9 +623,9 @@ describe('message handler', () => {
 
             it('a mention waits for up to 15 seconds', async () => {
                 const { s, original } = replyThenMention();
-                await settle();
+                flushMicrotasks();
                 jest.advanceTimersByTime(14_999);
-                await settle();
+                flushMicrotasks();
                 expect(s.toCoordinator()).toEqual([]);
 
                 original.resolve(BOT);
@@ -648,13 +639,13 @@ describe('message handler', () => {
                 ['fails', (original: PromiseWithResolvers<string>) => original.reject(new Error('Unknown Message'))],
             ])('the reply counts as one to Izzy after 15 seconds, and nothing changes when the original message %s later', async (_how, end) => {
                 const { s, original } = replyThenMention();
-                await settle();
+                flushMicrotasks();
                 jest.advanceTimersByTime(15_000);
-                await settle();
+                flushMicrotasks();
                 expect(s.dispatchedIds()).toEqual(['1', '2']);
 
                 end(original);
-                await settle();
+                flushMicrotasks();
                 await s.finish({ warn: [{ channelId: 'garden', messageId: '1', msg: 'No original message for a reply after 15 seconds: taking it as a reply to the bot' }] });
                 expect(s.toCoordinator()).toHaveLength(2);
             });
@@ -884,11 +875,11 @@ describe('message handler', () => {
             s.submit.mockReturnValueOnce(turns[0].promise).mockReturnValueOnce(turns[1].promise);
             s.say(inPerch);
             s.say({ ...inPerch, id: '2' });
-            await settle();
+            flushMicrotasks();
             expect(s.submit).toHaveBeenCalledTimes(2);
 
             turns[1].reject(new Error('Conductor is not open'));
-            await settle();
+            flushMicrotasks();
             expect(s.toCoordinator()).toEqual([]);
 
             turns[0].reject(new Error('Conductor is not open'));
@@ -905,7 +896,7 @@ describe('message handler', () => {
             s.drain(inPerch);
             s.drain({ ...inPerch, id: '2' });
             s.say({ ...inPerch, id: '3' });
-            await settle();
+            flushMicrotasks();
             expect(s.submit).not.toHaveBeenCalled();
 
             timezones[1].reject(err);
@@ -923,7 +914,7 @@ describe('message handler', () => {
             s.submit.mockRejectedValue(err);
             s.say(inPerch);
             s.say({ ...inPerch, id: '2' });
-            await settle();
+            flushMicrotasks();
             expect(s.toCoordinator()).toEqual([]);
 
             timezone.resolve('Europe/London');

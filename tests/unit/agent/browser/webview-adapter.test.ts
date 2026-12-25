@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { type WebViewAdapterConfig, createWebViewAdapter } from '../../../../src/agent/browser/webview-adapter';
 import { BrowserNavigateTimeoutError } from '../../../../src/errors/browser';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,6 @@ function makeFactory() {
 let realPlatform: string;
 
 beforeEach(() => {
-    mockLogger.warn.mockClear();
     realPlatform = process.platform;
     Object.defineProperty(process, 'platform', { value: 'darwin', writable: true });
 });
@@ -383,10 +383,7 @@ describe('createWebViewAdapter — evaluate mutex', () => {
 
         const first = adapter.evaluate('first');
         const second = adapter.evaluate('second');
-        for(let turn = 0; turn < 20; turn += 1) {
-            // eslint-disable-next-line no-await-in-loop -- gives a second script every chance to start too early
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(steps).toEqual(['first starts']);
 
         page.reject(new Error('page gone'));
@@ -730,7 +727,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
             fakeView.navigate = mock(async (): Promise<void> => new Promise(() => {}));
 
             const navigateP = adapter.navigate('https://example.com');
-            await Promise.resolve();
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(1);
             expect(fakeView.reload).not.toHaveBeenCalled();
 
@@ -750,10 +747,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
 
             const navigateP = adapter.navigate('https://example.com').catch((error: unknown) => error);
             for(let i = 0; i < 3; i++) {
-                for(let tick = 0; tick < 5; tick++) {
-                    // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining so each attempt arms its timer before time advances
-                    await Promise.resolve();
-                }
+                flushMicrotasks();
                 jest.advanceTimersByTime(timeoutConfig.navigationTimeoutMs);
             }
 
@@ -782,7 +776,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         fakeView.navigate = mock(async (): Promise<void> => new Promise(() => {}));
 
         const navigateP = adapter.navigate('https://example.com');
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(delayCalls[0]?.signal?.aborted).toBe(false);
 
@@ -800,10 +794,7 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
 
         const navigateP = adapter.navigate('https://example.com').catch((error: unknown) => error);
         for(let i = 0; i < 3; i++) {
-            for(let tick = 0; tick < 5; tick++) {
-                // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining so attempt i registers its delay
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             delayCalls[i]?.resolve();
         }
         expect(await navigateP).toBeInstanceOf(BrowserNavigateTimeoutError);
@@ -888,17 +879,9 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         fakeView.navigate = mock(async (): Promise<void> => new Promise(() => {}));
         fakeView.reload = mock(async (): Promise<void> => new Promise(() => {}));
 
-        // Helper: drain enough microtask queues for Promise chains to settle
-        const drainMicrotasks = async () => {
-            for(let i = 0; i < 5; i++) {
-                // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining
-                await Promise.resolve();
-            }
-        };
-
         // Start navigate — it will hang waiting for first delay call
         const navigateP = adapter.navigate('https://example.com');
-        await drainMicrotasks();
+        flushMicrotasks();
 
         // Verify first delay call is for navigationTimeoutMs
         expect(delayCalls).toHaveLength(1);
@@ -906,14 +889,14 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
 
         // Resolve first delay → attempt 1 times out, attempt 2 starts (reload + delay)
         delayCalls[0]?.resolve();
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(delayCalls).toHaveLength(2);
         expect(delayCalls[1]?.ms).toBe(timeoutConfig.navigationTimeoutMs);
 
         // Resolve second delay → attempt 2 times out, attempt 3 starts (reload + delay)
         delayCalls[1]?.resolve();
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(delayCalls).toHaveLength(3);
         expect(delayCalls[2]?.ms).toBe(timeoutConfig.navigationTimeoutMs);

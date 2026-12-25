@@ -32,7 +32,6 @@ describe('SessionResumeBackend', () => {
     beforeEach(() => {
         db = createTestDatabase();
         backend = new SessionResumeBackend(db, () => NOW);
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

@@ -52,8 +52,6 @@ describe('openCalendarRegistry', () => {
         const run = db.run.bind(db);
         spyOn(db, 'run').mockImplementation(((sql: string) => (sql === 'VACUUM' ? vacuum() : run(sql))) as typeof db.run);
         vacuum.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

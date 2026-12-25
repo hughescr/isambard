@@ -4,16 +4,9 @@
  * @module tests/unit/agent/session/shutdown
  */
 import { describe, it, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { createShutdown, type ShutdownSession } from '@/agent/session/shutdown';
-
-/** Flushes enough microtask ticks for `run()`'s internal promise chain (past `await stopIngress()`) to reach its `clock.setTimer` calls. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 5; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 /** A deferred promise, for scripting a fake session's `shutdown()` resolution from the test body. */
 function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (reason: unknown) => void } {
@@ -81,7 +74,7 @@ describe('createShutdown', () => {
         });
 
         const runPromise = shutdown.run();
-        await flush();
+        flushMicrotasks();
 
         // Both sessions' shutdown() are called before either has resolved — proves concurrency,
         // not a sequential await of one before starting the other.
@@ -116,7 +109,7 @@ describe('createShutdown', () => {
         });
 
         const run = shutdown.run().then(() => callLog.push('done'));
-        await flush();
+        flushMicrotasks();
         expect(callLog).toEqual(['session:shutdown', 'producers:join']);
 
         producers.resolve();
@@ -138,9 +131,9 @@ describe('createShutdown', () => {
         });
 
         const runPromise = shutdown.run();
-        await flush();
+        flushMicrotasks();
         rejected.reject(new Error('conversation shutdown failed'));
-        await flush();
+        flushMicrotasks();
 
         expect(joinProducers).not.toHaveBeenCalled();
         pending.resolve();
@@ -179,7 +172,7 @@ describe('createShutdown', () => {
         });
 
         const runPromise = shutdown.run();
-        await flush();
+        flushMicrotasks();
         clock.advance(5000);
         const result = await runPromise;
 
@@ -200,7 +193,7 @@ describe('createShutdown', () => {
         });
 
         const runPromise = shutdown.run();
-        await flush();
+        flushMicrotasks();
         clock.advance(5000);
         await runPromise;
 

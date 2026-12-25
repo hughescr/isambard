@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, jest, beforeEach, afterEach, type Mock } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { withReaderText } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { createReconnectionLoop } from '@/services/reconnection-loop';
@@ -63,7 +64,7 @@ describe('createReconnectionLoop', () => {
         expect(await loop.triggerNow()).toBe(false);
         expect(sendEvent).toHaveBeenCalledWith(SERVICE, expect.objectContaining({ type: 'CONNECT_FAIL', error: 'offline' }));
         loop.start();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(sendEvent).toHaveBeenCalledWith(SERVICE, { type: 'CONNECT_SUCCESS' });
         loop.stop();
     });
@@ -77,7 +78,7 @@ describe('createReconnectionLoop', () => {
         });
 
         loop.start();
-        await Promise.resolve();
+        flushMicrotasks();
         for(let attempt = 2; attempt <= 7; attempt++) {
             // eslint-disable-next-line no-await-in-loop -- attempts must advance sequentially to measure backoff
             expect(await loop.triggerNow()).toBe(false);
@@ -97,8 +98,7 @@ describe('createReconnectionLoop', () => {
         loop.start();
         loop.stop();
         deferred.reject(new Error('offline'));
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -176,8 +176,7 @@ describe('createReconnectionLoop', () => {
 
             loop.start();
             // Let the first attempt's rejection settle
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
 
@@ -199,8 +198,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const sendEventMock = registry.sendEvent as Mock<typeof registry.sendEvent>;
             const callsBefore = sendEventMock.mock.calls.length;
@@ -230,8 +228,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // Advance by 99ms — should NOT trigger retry
             jest.advanceTimersByTime(99);
@@ -254,8 +251,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(connectFn).toHaveBeenCalledTimes(1);
 
             // Trigger second attempt at 100ms
@@ -263,8 +259,7 @@ describe('createReconnectionLoop', () => {
             expect(connectFn).toHaveBeenCalledTimes(2);
 
             // Settle second failure so its timer is registered
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // Advance by 199ms — should NOT trigger third retry yet
             jest.advanceTimersByTime(199);
@@ -295,8 +290,7 @@ describe('createReconnectionLoop', () => {
             });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const sendEventMock = registry.sendEvent as Mock<typeof registry.sendEvent>;
 
@@ -306,8 +300,7 @@ describe('createReconnectionLoop', () => {
 
             // Trigger second attempt
             jest.advanceTimersByTime(delay1);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const fail2Call = sendEventMock.mock.calls.filter(c => c[1].type === 'CONNECT_FAIL')[1];
             const fail2Payload = fail2Call[1] as { nextRetryAt?: Date };
@@ -334,8 +327,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // At this point there is a pending 100ms retry timer
             expect(jest.getTimerCount()).toBe(1);
 
@@ -465,8 +457,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(connectFn).toHaveBeenCalledTimes(1);
             // Pending timer should be registered at this point
             expect(jest.getTimerCount()).toBe(1);
@@ -494,8 +485,7 @@ describe('createReconnectionLoop', () => {
             loop.stop();
 
             rejectConnect(new Error('late fail'));
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(500);
             expect(connectFn).toHaveBeenCalledTimes(1);
@@ -534,20 +524,19 @@ describe('createReconnectionLoop', () => {
 
             // First run: fail twice to advance internal attemptCount to 2
             loop.start();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(1); // first failure
 
             jest.advanceTimersByTime(100); // fires first retry (delay=100ms)
             expect(callCount).toBe(2); // second failure (synchronous in bun)
 
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // Second failure sets timer for 400ms; stop before it fires
             loop.stop();
 
             // Fresh start — attemptCount should be reset to 0
             loop.start();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(3); // third call from fresh start
 
             // With reset counter, delay(1)=100ms, NOT 400ms
@@ -581,22 +570,20 @@ describe('createReconnectionLoop', () => {
 
             // Fail twice to build up attemptCount to 2
             loop.start();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(1); // first failure
 
             jest.advanceTimersByTime(100); // fires retry at delay(1)=100ms
             expect(callCount).toBe(2); // second failure
 
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // Second failure has set a pending timer for delay(2)=400ms
             // Simulate SSE-after-open scenario: cancel that timer and restart without resetting counter
             loop.restart();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(3); // third call fired immediately by restart()
 
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // Third failure: attemptCount=3 → delay(3)=1600ms (NOT 100ms if counter were reset)
             // Advance 399ms — should NOT fire (would fire at 100ms if counter were reset)
             jest.advanceTimersByTime(399);
@@ -620,8 +607,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // A pending timer is now registered for the retry
             expect(jest.getTimerCount()).toBe(1);
 
@@ -632,8 +618,7 @@ describe('createReconnectionLoop', () => {
             // restart() invokes connectFn immediately
             expect(callCount).toBe(2);
 
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             loop.stop();
         });
@@ -645,8 +630,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const sendEventMock = registry.sendEvent as Mock<typeof registry.sendEvent>;
             sendEventMock.mockClear();
@@ -668,8 +652,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             loop.stop();
 
             const callsBefore = callCount;
@@ -707,8 +690,7 @@ describe('createReconnectionLoop', () => {
             expect(sendEventMock.mock.calls).toHaveLength(eventsBefore);
 
             resolveConnect();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
         });
 
         test('restart() before start() is a no-op — loop is not running', () => {
@@ -745,8 +727,7 @@ describe('createReconnectionLoop', () => {
             });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // delay(1) = base=100, multiplier=2, no jitter = 100ms
             const expectedRetryAt = new Date(nowMs + 100);
@@ -781,8 +762,7 @@ describe('createReconnectionLoop', () => {
             expect(connectFn).toHaveBeenCalledTimes(1);
 
             resolveConnect();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
         });
 
         test('second start() fires connectFn immediately', async () => {
@@ -792,19 +772,16 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(2);
             (registry.sendEvent as Mock<typeof registry.sendEvent>).mockClear();
 
             jest.advanceTimersByTime(200);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             const retryAttempts = (registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls
                 .filter(call => call[1].type === 'RECONNECT_ATTEMPT');
@@ -819,8 +796,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             loop.stop();
 
             (registry.sendEvent as Mock<typeof registry.sendEvent>).mockClear();
@@ -864,8 +840,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
             expect(jest.getTimerCount()).toBe(1);
@@ -932,8 +907,7 @@ describe('createReconnectionLoop', () => {
             loopRef.loop = loop;
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(connectFn).toHaveBeenCalledTimes(1);
         });
@@ -957,8 +931,7 @@ describe('createReconnectionLoop', () => {
             loop.stop(); // stop before connectFn rejects
 
             rejectFn(new Error('fail'));
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // No timer should have been set because running=false when catch block ran
             expect(jest.getTimerCount()).toBe(0);
@@ -976,8 +949,7 @@ describe('createReconnectionLoop', () => {
             loopRef.loop = loop;
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // running=false when catch ran, so outer if(running) guard prevented timer
             expect(jest.getTimerCount()).toBe(0);
@@ -1016,8 +988,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn: mock(async () => undefined), policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(runningServices()).toEqual([]);
         });
@@ -1032,8 +1003,7 @@ describe('createReconnectionLoop', () => {
             });
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(runningServices()).toEqual([]);
 
             loop.restart();
@@ -1049,8 +1019,7 @@ describe('createReconnectionLoop', () => {
             const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn: failing, policy: DETERMINISTIC_POLICY });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(runningServices()).toEqual([SERVICE]);
 
             loop.stop();
@@ -1074,8 +1043,7 @@ describe('createReconnectionLoop', () => {
             loop.stop();
 
             deferred.reject(new Error('late'));
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(runningServices()).toEqual([]);
             expect(jest.getTimerCount()).toBe(0);
@@ -1101,7 +1069,7 @@ describe('createReconnectionLoop', () => {
             });
 
             loop.start();
-            await Promise.resolve();
+            flushMicrotasks();
             for(let attempt = 2; attempt <= 10; attempt++) {
                 // eslint-disable-next-line no-await-in-loop -- attempts must advance sequentially to measure backoff
                 expect(await loop.triggerNow()).toBe(false);
@@ -1127,8 +1095,7 @@ describe('createReconnectionLoop', () => {
             });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // Math.random() === 1 is the top of the jitter band: 1000 * (1 + 0.1 * 1) = 1100 ms.
             // Without a jitter fraction the wait would be the bare 1000 ms base delay.
