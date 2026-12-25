@@ -10,6 +10,10 @@ import {
     APPROVAL_RED,
     DiscordOutboundApprovalInteractionHandler
 } from '@/integrations/discord/approvals/interaction-handler';
+import { appendDeliveryCode } from '@/utils';
+
+/** The invisible code that proves to a replay that the card was posted. */
+const DELIVERY_CODE = appendDeliveryCode('', 'iz0');
 
 // ---------------------------------------------------------------------------
 // Minimal concrete subclass — exercises the shared base-class behaviour
@@ -171,7 +175,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
     describe('recordApprovalThenShowPending()', () => {
         function cardInteraction(): { interaction: ButtonInteraction, editReply: ReturnType<typeof mock> } {
             const editReply = mock(async () => ({}));
-            return { interaction: { message: { channelId: 'ch-1', id: 'msg-1' }, editReply } as unknown as ButtonInteraction, editReply };
+            return { interaction: { message: { channelId: 'ch-1', id: 'msg-1', content: `An earlier instruction${DELIVERY_CODE}` }, editReply } as unknown as ButtonInteraction, editReply };
         }
 
         test('records under the card\'s exclusive hold, then shows the pending card, and resolves true', async () => {
@@ -186,7 +190,7 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
 
             expect(recorded).toBe(true);
             expect(seen).toEqual(['ch-1/msg-1:held']);
-            expect(editReply.mock.calls).toEqual([[{ content: null, embeds: [expect.any(EmbedBuilder)], components: [] }]]);
+            expect(editReply.mock.calls).toEqual([[{ content: DELIVERY_CODE, embeds: [expect.any(EmbedBuilder)], components: [] }]]);
             expect(inspectCardEditGate(cardEdits).pendingEdit('msg-1')).toBeUndefined();
         });
 
@@ -284,67 +288,23 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             expect(handler.performRejectionImpl).not.toHaveBeenCalled();
         });
     });
-});
 
-// ---------------------------------------------------------------------------
-// replyWithErrorEmbed() is private and reached only when rejection persistence
-// throws, so it is exercised end-to-end through handleModalSubmit().
-// ---------------------------------------------------------------------------
-function makeFailingModalInteraction(message: unknown): {
-    interaction: ModalSubmitInteraction
-    editReply:   ReturnType<typeof mock>
-} {
-    const editReply   = mock(async () => ({}));
-    const interaction = {
-        customId:    'known-modal:1',
-        deferUpdate: mock(async () => ({})),
-        editReply,
-        fields:      { getTextInputValue: mock(() => 'please reject this') },
-        message,
-    } as unknown as ModalSubmitInteraction;
-    return { interaction, editReply };
-}
-
-describe('DiscordOutboundApprovalInteractionHandler.replyWithErrorEmbed()', () => {
-    beforeEach(() => {
-        mockLogger.error.mockClear();
-    });
-
-    function makeFailingHandler(): TestOutboundApprovalHandler {
+    test('handleModalSubmit() starts the rejection only when Discord has taken the acknowledgement', async () => {
         const handler = makeHandler();
-        handler.performRejectionImpl.mockImplementation(async () => {
-            throw new Error('persist failed');
-        });
-        return handler;
-    }
+        const { interaction, deferUpdate } = makeModalInteraction('known-modal:id1');
+        const acknowledged = Promise.withResolvers<object>();
+        deferUpdate.mockImplementation(async () => acknowledged.promise);
 
-    test('preserves the original embed and appends the amber retry error embed', async () => {
-        const handler  = makeFailingHandler();
-        const original = new EmbedBuilder().setDescription('original reason');
-        const { interaction, editReply } = makeFailingModalInteraction({ embeds: [original], components: [] });
+        const operation = handler.handleModalSubmit(interaction);
+        for(let turn = 0; turn < 10; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
+            await Promise.resolve();
+        }
+        const startedEarly = handler.performRejectionImpl.mock.calls.length;
+        acknowledged.resolve({});
+        await operation;
 
-        await handler.handleModalSubmit(interaction);
-
-        expect(editReply).toHaveBeenCalledTimes(1);
-        const arg = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string, color?: number } }[] };
-        expect(arg.embeds).toHaveLength(2);
-        expect(arg.embeds[0]?.data.description).toBe('original reason');
-        // Exact text — a truncated or rewritten message must fail this test.
-        expect(arg.embeds[1]?.data.title).toBe('Rejection failed — please retry');
-        expect(arg.embeds[1]?.data.description).toBe('Could not save rejection to backend.');
-        expect(arg.embeds[1]?.data.color).toBe(0xFF_AA_00);
-    });
-
-    test('sends an explicit empty components array and no preserved embed when the message is absent', async () => {
-        const handler = makeFailingHandler();
-        const { interaction, editReply } = makeFailingModalInteraction(null);
-
-        await handler.handleModalSubmit(interaction);
-
-        expect(editReply).toHaveBeenCalledTimes(1);
-        const arg = editReply.mock.calls[0]?.[0] as { components: unknown, embeds: unknown[] };
-        expect(arg.embeds).toHaveLength(1);
-        // [] rather than undefined: the edit payload must clear components, not omit the key.
-        expect(arg.components).toEqual([]);
+        expect(startedEarly).toBe(0);
+        expect(handler.performRejectionImpl).toHaveBeenCalledTimes(1);
     });
 });

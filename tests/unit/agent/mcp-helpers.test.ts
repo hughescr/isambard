@@ -71,7 +71,7 @@ describe('mcpServiceUnavailableResult', () => {
 
     test('state=disabled → category permanent_not_configured, message says "not configured"', () => {
         const entry = makeEntry({ state: 'disabled' });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         expect(result.isError).toBe(true);
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('not configured');
@@ -81,22 +81,27 @@ describe('mcpServiceUnavailableResult', () => {
 
     test('state=offline → message contains "retry"', () => {
         const entry = makeEntry({ state: 'offline' });
-        const result = mcpServiceUnavailableResult('bsky', entry);
+        const result = mcpServiceUnavailableResult('bsky', entry, makeLoop());
         expect(result.isError).toBe(true);
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('retry');
     });
 
+    test('without a reconnection loop, says only that a later try may work', () => {
+        const entry = makeEntry({ state: 'offline', nextRetryAt: new Date(Date.now() + 30_000) });
+        expect(textOf(mcpServiceUnavailableResult('caldav', entry))).toBe('The caldav service is currently offline. A later try may work.');
+    });
+
     test('state=recovering → treated as offline, message contains "retry"', () => {
         const entry = makeEntry({ state: 'recovering' });
-        const result = mcpServiceUnavailableResult('bsky', entry);
+        const result = mcpServiceUnavailableResult('bsky', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('retry');
     });
 
     test('with lastError → message includes error message', () => {
         const entry = makeEntry({ state: 'offline', lastError: { code: 'AUTH', message: 'bad credentials' } });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('bad credentials');
     });
@@ -107,14 +112,14 @@ describe('mcpServiceUnavailableResult', () => {
         { name: 'disabled state does NOT include "Read operations may still work"', state: 'disabled', excluded: 'Read operations may still work' },
     ] as const)('$name', ({ state, excluded }) => {
         const entry = makeEntry({ state });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).not.toContain(excluded);
     });
 
     test('with lastOfflineAt → message includes "Offline since"', () => {
         const entry = makeEntry({ state: 'offline', lastOfflineAt: new Date(Date.now() - 60_000) });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('Offline since');
     });
@@ -122,7 +127,7 @@ describe('mcpServiceUnavailableResult', () => {
     test('nextRetryAt in the future → message includes "Next reconnection attempt in ~Xs"', () => {
         const nextRetryAt = new Date(Date.now() + 30_000);
         const entry = makeEntry({ state: 'offline', nextRetryAt });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('Next reconnection attempt in ~');
         expect(text).toMatch(/~\d+s/);
@@ -131,7 +136,7 @@ describe('mcpServiceUnavailableResult', () => {
     test('nextRetryAt in the past → message says "reconnection attempt is in progress"', () => {
         const nextRetryAt = new Date(Date.now() - 5000);
         const entry = makeEntry({ state: 'offline', nextRetryAt });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('reconnection attempt is in progress');
     });
@@ -141,7 +146,7 @@ describe('mcpServiceUnavailableResult', () => {
         const dateNow = Date.now;
         Date.now = () => now;
         try {
-            const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline', nextRetryAt: new Date(now) }));
+            const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline', nextRetryAt: new Date(now) }), makeLoop());
             expect((result.content[0] as { text: string }).text).toContain('reconnection attempt is in progress');
         } finally {
             Date.now = dateNow;
@@ -150,7 +155,7 @@ describe('mcpServiceUnavailableResult', () => {
 
     test('without nextRetryAt → message says "reconnection attempt is in progress"', () => {
         const entry = makeEntry({ state: 'offline' });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('reconnection attempt is in progress');
     });
@@ -163,25 +168,25 @@ describe('mcpServiceUnavailableResult', () => {
     });
 
     test('returns isError: true', () => {
-        const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline' }));
+        const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline' }), makeLoop());
         expect(result.isError).toBe(true);
     });
 
     test('message includes the service name', () => {
-        const result = mcpServiceUnavailableResult('bsky', makeEntry({ state: 'offline' }));
+        const result = mcpServiceUnavailableResult('bsky', makeEntry({ state: 'offline' }), makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toContain('bsky');
     });
 
     test('message starts with "The <service> service is currently <state>"', () => {
-        const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline' }));
+        const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline' }), makeLoop());
         const text = (result.content[0] as { text: string }).text;
         expect(text).toStartWith('The email service is currently offline.');
     });
 
     test('multiple parts are space-separated (not concatenated)', () => {
         const entry = makeEntry({ state: 'offline', lastError: { code: 'AUTH', message: 'bad creds' } });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         // "The email service..." and "Last error:..." should be separated by a space
         expect(text).toContain('currently offline. Last error');
@@ -192,7 +197,7 @@ describe('mcpServiceUnavailableResult', () => {
         // Use 500ms instead of 1ms to avoid flakiness under parallel test runs (1ms can expire during the call)
         const nextRetryAt = new Date(Date.now() + 500);
         const entry = makeEntry({ state: 'offline', nextRetryAt });
-        const result = mcpServiceUnavailableResult('email', entry);
+        const result = mcpServiceUnavailableResult('email', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;
         // Should show ~1s (ceil of 0.5 is 1)
         expect(text).toContain('~1s');
@@ -204,21 +209,21 @@ describe('mcpServiceUnavailableResult', () => {
 
     test('part order: "Offline since" is appended after the header', () => {
         const entry = makeEntry({ state: 'offline', lastOfflineAt: new Date(Date.now() - 60_000) });
-        const text = textOf(mcpServiceUnavailableResult('email', entry));
+        const text = textOf(mcpServiceUnavailableResult('email', entry, makeLoop()));
         expect(text).toStartWith('The email service is currently offline.');
         expect(text).toContain('Offline since');
     });
 
     test('part order: "Next reconnection attempt" is appended after the header', () => {
         const entry = makeEntry({ state: 'offline', nextRetryAt: new Date(Date.now() + 30_000) });
-        const text = textOf(mcpServiceUnavailableResult('email', entry));
+        const text = textOf(mcpServiceUnavailableResult('email', entry, makeLoop()));
         expect(text).toStartWith('The email service is currently offline.');
         expect(text).toContain('Next reconnection attempt');
     });
 
     test('part order: "not configured" notice is appended after the header', () => {
         const entry = makeEntry({ state: 'disabled' });
-        const text = textOf(mcpServiceUnavailableResult('email', entry));
+        const text = textOf(mcpServiceUnavailableResult('email', entry, makeLoop()));
         expect(text).toStartWith('The email service is currently disabled.');
         expect(text).toContain('not configured');
     });
@@ -229,14 +234,14 @@ describe('mcpServiceUnavailableResult', () => {
         const frozenNow = new Date('2026-01-01T12:00:00.000Z');
         setSystemTime(frozenNow);
         const entry = makeEntry({ state: 'offline', nextRetryAt: new Date(frozenNow.getTime() + 1000) });
-        expect(textOf(mcpServiceUnavailableResult('email', entry))).toContain('Next reconnection attempt in ~1s.');
+        expect(textOf(mcpServiceUnavailableResult('email', entry, makeLoop()))).toContain('Next reconnection attempt in ~1s.');
     });
 
     test('nextRetryAt 1001ms away → "~2s" (partial seconds round up)', () => {
         const frozenNow = new Date('2026-01-01T12:00:00.000Z');
         setSystemTime(frozenNow);
         const entry = makeEntry({ state: 'offline', nextRetryAt: new Date(frozenNow.getTime() + 1001) });
-        expect(textOf(mcpServiceUnavailableResult('email', entry))).toContain('Next reconnection attempt in ~2s.');
+        expect(textOf(mcpServiceUnavailableResult('email', entry, makeLoop()))).toContain('Next reconnection attempt in ~2s.');
     });
 });
 

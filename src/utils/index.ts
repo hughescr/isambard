@@ -25,6 +25,7 @@ export {
 export {
     deliveryCodeFor,
     appendDeliveryCode,
+    replaceVisibleContent,
     maxContentLengthForDeliveryCode,
     decodeDeliveryCode,
     deliveryTokenForBase,

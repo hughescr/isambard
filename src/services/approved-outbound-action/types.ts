@@ -244,6 +244,16 @@ export interface ApprovedOutboundActionWriter {
     create(action: ApprovedOutboundAction): Promise<boolean>
 }
 
+/** Minimal interface for turning a stored request into an approved outbound action. */
+export interface ApprovedRequestWriter {
+    /**
+     * Record the action that `take` returns, in the transaction in which `take` runs, and resolve it;
+     * when the write fails, whatever `take` took is put back. Undefined when `take` returns undefined
+     * or an action with that id is already recorded.
+     */
+    createFrom(take: () => ApprovedOutboundAction | undefined): Promise<ApprovedOutboundAction | undefined>
+}
+
 /** What a failed execution records. */
 export interface ActionFailure {
     lastError:   string

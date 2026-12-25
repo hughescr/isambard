@@ -11,9 +11,18 @@ export class BskyRejectionBackend {
 
     constructor(private readonly db: Database) {}
 
-    async recordRejection(item: BskyRejectionItem): Promise<void> {
-        const stored = item.type === 'reply' ? toStoredReply(item) : item;
-        immediateTransaction(this.db, () => {
+    /**
+     * Record the rejection that `take` returns, in the transaction in which `take` runs, and resolve
+     * it. When `take` returns undefined, nothing is recorded; when the write fails, whatever `take`
+     * took is put back.
+     */
+    async recordRejection(take: () => BskyRejectionItem | undefined): Promise<BskyRejectionItem | undefined> {
+        return immediateTransaction(this.db, () => {
+            const item = take();
+            if(item === undefined) {
+                return undefined;
+            }
+            const stored = item.type === 'reply' ? toStoredReply(item) : item;
             this.db.query(`
                 INSERT OR REPLACE INTO bsky_rejections (uuid, rejected_at, rejection, expires_at)
                 VALUES ($uuid, $rejectedAt, $rejection, $expiresAt)
@@ -23,6 +32,7 @@ export class BskyRejectionBackend {
                 rejection:  JSON.stringify(stored),
                 expiresAt:  BskyRejectionBackend.expiresAt(Date.now(), { days: TTL_DAYS }),
             });
+            return item;
         });
     }
 

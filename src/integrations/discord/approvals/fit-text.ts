@@ -1,14 +1,22 @@
-import { escapeMarkdown } from 'discord.js';
+import { escapeNumberedList } from 'discord.js';
 import { trimEnd } from 'lodash-es';
 
 /**
- * `value` escaped so Discord shows it literally, masked links included. discord.js's own
- * `maskedLink` option misses a link behind another `[` and one whose label holds a line break, so
- * every `[` is escaped here instead; `escapeMarkdown` has already doubled each backslash of
- * `value`, so none of them can undo that. Escape first and {@link fitText} second.
+ * What starts Discord formatting anywhere; `<` opens a mention, a timestamp, an emoji or a link that
+ * hides its brackets. Also the `:` of a link that contains such a mark: Discord would show the added
+ * backslashes in the link, and with `:` escaped it is not a link.
+ */
+const MARK = /[\\*_~`|[<]|:(?=\/\/\S*[\\*_~`|[<])/gu;
+/** A heading, quote or bullet mark, which counts only at the start of a line. */
+const LINE_MARK = /^( *)([#>-])/gmu;
+
+/**
+ * `value` escaped so that Discord shows its characters and formats none of them. discord.js's
+ * `escapeMarkdown` leaves some marks active, such as those after a custom emoji. Escape first and
+ * {@link fitText} second.
  */
 export function escapeForCard(value: string): string {
-    return escapeMarkdown(value).replaceAll('[', String.raw`\[`);
+    return escapeNumberedList(value.replaceAll(MARK, String.raw`\$&`)).replaceAll(LINE_MARK, String.raw`$1\$2`);
 }
 
 /** A high surrogate left at the end by a cut through a pair; with the `u` flag a whole pair never matches. */
@@ -79,7 +87,8 @@ interface FittedSender {
  */
 export function fitSender({ name, address }: { name?: string, address: string }, max: number): FittedSender {
     const shownAddress = escapeForCard(address || '(no sender)');
-    const suffix = ` <${shownAddress}>`;
+    // Discord reads an unescaped `<` before an address such as "@123" as a mention.
+    const suffix = String.raw` \<${shownAddress}>`;
     const nameRoom = max - suffix.length;
     const hasAddress = address !== '';
     if(!name || nameRoom < 1) {

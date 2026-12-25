@@ -77,7 +77,7 @@ describe('buildReviewEmbed', () => {
         const data   = result.embed.toJSON();
 
         const fromField = (data.fields ?? []).find(f => f.name === 'From');
-        expect(fromField?.value).toBe('Alice Sender <alice@example.com>');
+        expect(fromField?.value).toBe(String.raw`Alice Sender \<alice@example.com>`);
         expect(fromField?.inline).toBe(true);
     });
 
@@ -435,7 +435,7 @@ describe('buildUnsafeAlert', () => {
         const data    = result.embed.toJSON();
 
         const fromField = (data.fields ?? []).find(f => f.name === 'From');
-        expect(fromField?.value).toBe('Bad Actor <bad@evil.com>');
+        expect(fromField?.value).toBe(String.raw`Bad Actor \<bad@evil.com>`);
     });
 
     test('handles missing from name in unsafe alert', () => {
@@ -490,7 +490,7 @@ describe('buildUnsafeAlert', () => {
         };
 
         expect(valuesOf(makeEmail({ from: { name: '[Your *bank*](https://evil.example)', address: 'a_b@evil.example' }, subject: '[**Log in**](https://evil.example)' }))).toEqual([
-            String.raw`\[Your \*bank\*](https://evil.example) <a\_b@evil.example>`,
+            String.raw`\[Your \*bank\*](https://evil.example) \<a\_b@evil.example>`,
             String.raw`\[\*\*Log in\*\*](https://evil.example)`,
         ]);
         // 1023 characters of room before the "…": the escape at 1023 and 1024 would be cut in half.
@@ -508,7 +508,7 @@ describe('buildUnsafeAlert', () => {
         test('is never hidden by a display name that escaping makes too long', () => {
             const result = build({ name: '['.repeat(512), address: 'actual@example.org' });
 
-            expect(fromOf(result)).toBe(`${String.raw`\[`.repeat(501)}… <actual@example.org>`);
+            expect(fromOf(result)).toBe(String.raw`${String.raw`\[`.repeat(500)}… \<actual@example.org>`);
             expect(labelsOf(result)).toEqual(['Trash', 'Junk', 'Allow', 'Allow + Allowlist', 'Open full preview']);
         });
 

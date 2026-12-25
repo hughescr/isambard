@@ -32,6 +32,7 @@ function seed(db: Database): void {
             [`a${i}`, ISO, ISO, expiresAt]);
         db.run('INSERT INTO approved_action_admin_pings (action_id, expires_at) VALUES (?, ?)', [`a${i}`, expiresAt]);
         db.run("INSERT INTO bsky_rejections (uuid, rejected_at, rejection, expires_at) VALUES (?, ?, '{}', ?)", [`u${i}`, ISO, expiresAt]);
+        db.run("INSERT INTO bsky_approval_requests (id, request, expires_at) VALUES (?, '{}', ?)", [`q${i}`, expiresAt]);
         db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at, expires_at) VALUES (?, 'c', 't', 'h', ?, ?, ?)", [`/events/e${i}`, ISO, ISO, expiresAt]);
     }
     db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at, expires_at) VALUES ('/identity/forever', 'c', 't', 'h', ?, ?, NULL)", [ISO, ISO]);
@@ -53,7 +54,7 @@ function makeLogger(): ExpiryJobOptions['logger'] & { info: ReturnType<typeof mo
 const SKIPPED_TABLE_MESSAGE = 'Expiry job could not delete expired rows; continuing with the other tables';
 
 /** What a pass deletes from the seeded tables other than `memories`. */
-const DELETED_ELSEWHERE = { session_journal: 2, outbox: 2, allowlist_sagas: 2, approved_actions: 2, approved_action_admin_pings: 2, bsky_rejections: 2 };
+const DELETED_ELSEWHERE = { session_journal: 2, outbox: 2, allowlist_sagas: 2, approved_actions: 2, approved_action_admin_pings: 2, bsky_rejections: 2, bsky_approval_requests: 2 };
 
 describe('createExpiryJob', () => {
     let db: Database;
@@ -78,7 +79,7 @@ describe('createExpiryJob', () => {
     });
 
     test('visits every expiring table, hourly', () => {
-        expect(EXPIRING_TABLES).toEqual(['session_journal', 'outbox', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'memories']);
+        expect(EXPIRING_TABLES).toEqual(['session_journal', 'outbox', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'bsky_approval_requests', 'memories']);
         expect(EXPIRY_INTERVAL_MS).toBe(3_600_000);
     });
 
@@ -101,7 +102,7 @@ describe('createExpiryJob', () => {
         job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox: () => 0 }, logger: makeLogger() });
         const run = spyOn(db, 'run');
         job.runOnce();
-        const ownTables = ['session_journal', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'memories'];
+        const ownTables = ['session_journal', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'bsky_approval_requests', 'memories'];
         expect(run.mock.calls as unknown[]).toEqual(ownTables.flatMap(table => [
             ['BEGIN IMMEDIATE'],
             [`DELETE FROM ${table} WHERE expires_at <= ?${table === 'approved_action_admin_pings' ? ' AND action_id NOT IN (SELECT id FROM approved_actions)' : ''}`, [NOW_SECONDS]],
@@ -244,7 +245,7 @@ describe('createExpiryJob', () => {
         job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox }, logger });
         const result = job.runOnce();
         expect(result.failed).toEqual(['bsky_rejections']);
-        expect(result.deleted).toEqual({ session_journal: 2, outbox: 2, allowlist_sagas: 2, approved_actions: 2, approved_action_admin_pings: 2, memories: 2 });
+        expect(result.deleted).toEqual({ session_journal: 2, outbox: 2, allowlist_sagas: 2, approved_actions: 2, approved_action_admin_pings: 2, bsky_approval_requests: 2, memories: 2 });
         expect(logger.error.mock.calls).toEqual([[{
             error: expect.objectContaining({ message: 'no such table: bsky_rejections' }),
             table: 'bsky_rejections',

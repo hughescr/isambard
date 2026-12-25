@@ -7,7 +7,7 @@ import { CLICK_FAILED, replyPrivately } from './private-reply';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
 import type { EmailApprovalRoute, EmailDecisionRefusal, EmailOutboundApprovals } from '@/integrations/email';
-import { encodeCustomId, parseCustomId } from '@/utils';
+import { encodeCustomId, parseCustomId, replaceVisibleContent } from '@/utils';
 
 export interface EmailApprovalInteractionAdapterDeps {
     approvals:  EmailOutboundApprovals
@@ -142,7 +142,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             // A WildDuck write failure throws to the base handler, which keeps the buttons for a retry.
             const result = await this.approvals.rejectSend(uid, reason);
             if(result.status === 'refused') {
-                await this.handleRefusal(interaction, uid, result);
+                await this.handleRefusal(interaction, message, uid, result);
                 return;
             }
 
@@ -238,7 +238,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             }
             const result = await this.approvals.approveSend(uid, via, card);
             if(result.status === 'refused') {
-                await this.handleRefusal(interaction, uid, result);
+                await this.handleRefusal(interaction, interaction.message, uid, result);
                 return false;
             }
             return true;
@@ -268,7 +268,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             }
             const candidates = await this.approvals.allowlistCandidates(uid);
             if(candidates.status === 'refused') {
-                await this.handleRefusal(interaction, uid, candidates);
+                await this.handleRefusal(interaction, interaction.message, uid, candidates);
                 return true;
             }
             const recipients = candidates.recipients;
@@ -291,7 +291,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
                     new StringSelectMenuOptionBuilder().setLabel(r).setValue(r)));
 
             await interaction.editReply({
-                content:    'Select recipients to add to allowlist, then click Submit:',
+                content:    replaceVisibleContent(interaction.message.content, 'Select recipients to add to allowlist, then click Submit:'),
                 components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
             });
             return true;
@@ -317,12 +317,12 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
     }
 
     /** Explain a refused decision privately; a vanished draft's card is marked so instead. */
-    private async handleRefusal(interaction: EmailInteraction, uid: number, refusal: EmailDecisionRefusal): Promise<void> {
+    private async handleRefusal(interaction: EmailInteraction, card: { content: string }, uid: number, refusal: EmailDecisionRefusal): Promise<void> {
         logger.info({ uid, reason: refusal.reason, detail: refusal.detail, msg: 'Email approval decision refused' });
         switch(refusal.reason) {
             case 'gone': {
                 try {
-                    await interaction.editReply({ content: null, embeds: [buildDraftGoneEmbed()], components: [] });
+                    await interaction.editReply({ content: replaceVisibleContent(card.content), embeds: [buildDraftGoneEmbed()], components: [] });
                 } catch (err: unknown) {
                     logger.warn({ err, uid, msg: 'Failed to mark the approval card of a vanished draft' });
                 }

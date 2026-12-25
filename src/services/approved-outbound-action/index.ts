@@ -4,6 +4,7 @@ export type {
     ApprovedOutboundActionState,
     ApprovedOutboundActionType,
     ApprovedOutboundActionWriter,
+    ApprovedRequestWriter,
     DeliveryCheck,
     DeliveryCheckInput,
     DeliveryVerifier,

@@ -68,7 +68,7 @@ describe('createToolMaker', () => {
 
     test('reads the health of the service at each call, not when the tool is declared', async () => {
         const healthRegistry = makeHealthRegistry();
-        const declared = createToolMaker({ needs: { service: 'bsky', healthRegistry } })('myTool', 'My tool', { count: z.number() }, handler);
+        const declared = createToolMaker({ needs: { service: 'bsky', healthRegistry, reconnectionLoop } })('myTool', 'My tool', { count: z.number() }, handler);
 
         expect(await declared.handler({ count: 1 }, undefined)).toEqual(BSKY_OFFLINE);
         healthRegistry.isAvailable = () => true;

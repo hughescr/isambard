@@ -7,7 +7,7 @@ import {
     DRAFT_GONE_GREY,
     type EmailApprovalCard
 } from '@/integrations/discord/approvals/email-approval-card';
-import type { DraftSummary } from '@/integrations/email';
+import { DRAFT_SNIPPET_MAX_CODE_POINTS, type DraftSummary } from '@/integrations/email';
 
 const PREVIEW = 'https://mac.ts.net/d/42/tok';
 
@@ -62,8 +62,8 @@ describe('buildEmailApprovalCard — pending', () => {
         expect(embed.color).toBe(0x00_99_FF);
         expect(embed.description).toBe('The body');
         expect(embed.fields).toEqual([
-            { name: 'From', value: 'Izzy <izzy@example.com>' },
-            { name: 'To (2)', value: 'a@example.com, Bee <b@example.com>' },
+            { name: 'From', value: String.raw`Izzy \<izzy@example.com>` },
+            { name: 'To (2)', value: String.raw`a@example.com, Bee \<b@example.com>` },
             { name: 'Cc (1)', value: 'c@example.com' },
             { name: 'Bcc (1)', value: 'd@example.com' },
             { name: 'Subject', value: 'Hello' },
@@ -97,7 +97,7 @@ describe('buildEmailApprovalCard — pending', () => {
         }));
 
         expect(embed.description).toBe('\\`code\\` \\_x\\_');
-        expect(fieldValue(embed, 'From')).toBe(String.raw`\*Boss\* <first\_last@example.com>`);
+        expect(fieldValue(embed, 'From')).toBe(String.raw`\*Boss\* \<first\_last@example.com>`);
         expect(fieldValue(embed, 'To (1)')).toBe(String.raw`a\_b@example.com`);
         expect(fieldValue(embed, 'Subject')).toBe(String.raw`\*\*urgent\*\*`);
         const escapedName = String.raw`\_\_init\_\_.py`;
@@ -120,8 +120,8 @@ describe('buildEmailApprovalCard — pending', () => {
         }));
 
         expect(embed.description).toBe(shown);
-        expect(fieldValue(embed, 'From')).toBe(`${shown} <a@example.com>`);
-        expect(fieldValue(embed, 'To (1)')).toBe(`${shown} <b@example.com>`);
+        expect(fieldValue(embed, 'From')).toBe(String.raw`${shown} \<a@example.com>`);
+        expect(fieldValue(embed, 'To (1)')).toBe(String.raw`${shown} \<b@example.com>`);
         expect(fieldValue(embed, 'Subject')).toBe(shown);
         expect(fieldValue(embed, 'Attachments (1)')).toBe(`${shown} — ${shown}, 1 B`);
     });
@@ -238,12 +238,20 @@ describe('buildEmailApprovalCard — pending', () => {
     });
 
     test.each([
-        ['a long name', 'n'.repeat(2000), `${'n'.repeat(1007)}…`],
+        ['a long name', 'n'.repeat(2000), `${'n'.repeat(1006)}…`],
         ['a name that escaping makes too long', '['.repeat(512), `${String.raw`\[`.repeat(503)}…`],
     ])('cuts %s in From, and keeps the whole address', (_label, name, shown) => {
         const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ from: { address: 'a@example.com', name } }) }));
 
-        expect(fieldValue(embed, 'From')).toBe(`${shown} <a@example.com>`);
+        expect(fieldValue(embed, 'From')).toBe(String.raw`${shown} \<a@example.com>`);
+    });
+
+    test('shows the longest snippet and the longest shown subject in full on a card for one recipient, even when escaping doubles them', () => {
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, state: 'pending', summary: summary({ to: [{ address: 'b@example.com' }], snippet: '<'.repeat(DRAFT_SNIPPET_MAX_CODE_POINTS), subject: '<'.repeat(512) }) }));
+
+        expect(embed.description).toBe(String.raw`\<`.repeat(DRAFT_SNIPPET_MAX_CODE_POINTS));
+        expect(fieldValue(embed, 'Subject')).toBe(String.raw`\<`.repeat(512));
+        expect(embedLength(embed)).toBeLessThan(6000);
     });
 
     describe('fitting astral characters, which Discord counts as two units each', () => {
@@ -255,7 +263,7 @@ describe('buildEmailApprovalCard — pending', () => {
         });
 
         test('cuts a From name the same way', () => {
-            expect(fieldValue(embedFor({ from: { address: 'a@example.com', name: '😀'.repeat(513) } }), 'From')).toBe(`${'😀'.repeat(503)}… <a@example.com>`);
+            expect(fieldValue(embedFor({ from: { address: 'a@example.com', name: '😀'.repeat(513) } }), 'From')).toBe(String.raw`${'😀'.repeat(503)}… \<a@example.com>`);
         });
 
         test('escapes a subject before cutting it, and never leaves a dangling escape', () => {
@@ -423,7 +431,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
         expect(embed.description).toBe('Too many recipients to display — approve disabled');
         expect(embed.fields).toEqual([
-            { name: 'From', value: 'Izzy <izzy@example.com>' },
+            { name: 'From', value: String.raw`Izzy \<izzy@example.com>` },
             { name: 'To (160)', value: '(too many to display)' },
             { name: 'Cc (1)', value: '(too many to display)' },
             { name: 'Subject', value: 'Hello' },
@@ -437,7 +445,7 @@ describe('buildEmailApprovalCard — pending', () => {
         const card = buildEmailApprovalCard({ uid: 9, state: 'pending', summary: summary({ to: [], cc: addresses(160), bcc: addresses(2) }) });
 
         expect(embedOf(card).fields!.map(field => [field.name, field.value])).toEqual([
-            ['From', 'Izzy <izzy@example.com>'],
+            ['From', String.raw`Izzy \<izzy@example.com>`],
             ['To (0)', '(too many to display)'],
             ['Cc (160)', '(too many to display)'],
             ['Bcc (2)', '(too many to display)'],

@@ -71,8 +71,8 @@ describe('BskyRejectionBackend', () => {
     });
 
     test('round-trips every reply and DM field and stores exact expiry and event time', async () => {
-        await backend.recordRejection(reply);
-        await backend.recordRejection(dm);
+        await backend.recordRejection(() => reply);
+        await backend.recordRejection(() => dm);
         expect(storedRow(reply.uuid)).toEqual({
             uuid: reply.uuid, rejected_at: reply.rejectedAt, rejection: JSON.stringify(storedReply), expires_at: expiry,
         });
@@ -84,7 +84,7 @@ describe('BskyRejectionBackend', () => {
 
     test('round-trips a reply with no root as legacy flat JSON without root fields', async () => {
         const noRoot: BskyRejectedReply = { ...reply, reply: { parent: reply.reply.parent, root: undefined } };
-        await backend.recordRejection(noRoot);
+        await backend.recordRejection(() => noRoot);
         expect(storedRow(reply.uuid)).toEqual({
             uuid:        reply.uuid,
             rejected_at: reply.rejectedAt,
@@ -97,17 +97,17 @@ describe('BskyRejectionBackend', () => {
     test('orders by descending rejection time and ascending UUID for ties, not insertion order', async () => {
         const tied = { ...dm, rejectedAt: reply.rejectedAt };
         const older = { ...dm, uuid: '00000000-1111-4222-8333-444444444444' };
-        await backend.recordRejection(reply);
-        await backend.recordRejection(older);
-        await backend.recordRejection(tied);
+        await backend.recordRejection(() => reply);
+        await backend.recordRejection(() => older);
+        await backend.recordRejection(() => tied);
         expect(await backend.listRejections()).toEqual([tied, reply, older]);
     });
 
     test('overwrites a duplicate UUID, replacing the body, timestamp and expiry', async () => {
-        await backend.recordRejection(dm);
+        await backend.recordRejection(() => dm);
         jest.setSystemTime(new Date('2026-03-30T12:00:01.000Z'));
         const replacement = { ...reply, uuid: dm.uuid };
-        await backend.recordRejection(replacement);
+        await backend.recordRejection(() => replacement);
         expect(storedRow(dm.uuid)).toEqual({
             uuid:        dm.uuid,
             rejected_at: replacement.rejectedAt,
@@ -150,19 +150,35 @@ describe('BskyRejectionBackend', () => {
     });
 
     test('deletes by UUID, leaving other rows untouched, and succeeds if already absent', async () => {
-        await backend.recordRejection(reply);
-        await backend.recordRejection(dm);
+        await backend.recordRejection(() => reply);
+        await backend.recordRejection(() => dm);
         expect(await backend.deleteRejection(reply.uuid)).toBeUndefined();
         expect(await backend.deleteRejection(reply.uuid)).toBeUndefined();
         expect(await backend.listRejections()).toEqual([dm]);
     });
 
     test('propagates write failures without changing persisted rejections', async () => {
-        await backend.recordRejection(dm);
+        await backend.recordRejection(() => dm);
         db.run('PRAGMA query_only = ON');
-        await expect(backend.recordRejection(reply)).rejects.toThrow('attempt to write a readonly database');
+        await expect(backend.recordRejection(() => reply)).rejects.toThrow('attempt to write a readonly database');
         await expect(backend.deleteRejection(dm.uuid)).rejects.toThrow('attempt to write a readonly database');
         await expect(backend.clearAll()).rejects.toThrow('attempt to write a readonly database');
+        expect(await backend.listRejections()).toEqual([dm]);
+    });
+
+    test('resolves the rejection it recorded; when take returns nothing, records nothing and resolves undefined', async () => {
+        expect(await backend.recordRejection(() => reply)).toBe(reply);
+        expect(await backend.recordRejection(() => undefined)).toBeUndefined();
+        expect(await backend.listRejections()).toEqual([reply]);
+    });
+
+    test('puts back what take took when the rejection cannot be stored', async () => {
+        await backend.recordRejection(() => dm);
+        db.run("CREATE TRIGGER refuse BEFORE INSERT ON bsky_rejections BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        await expect(backend.recordRejection(() => {
+            db.run('DELETE FROM bsky_rejections');
+            return reply;
+        })).rejects.toThrow('refused');
         expect(await backend.listRejections()).toEqual([dm]);
     });
 
@@ -172,8 +188,8 @@ describe('BskyRejectionBackend', () => {
     });
 
     test('clears and counts every row, even one that cannot be read', async () => {
-        await backend.recordRejection(reply);
-        await backend.recordRejection(dm);
+        await backend.recordRejection(() => reply);
+        await backend.recordRejection(() => dm);
         insertRaw('cccccccc-1111-4222-8333-444444444444', '{}');
         expect(await backend.clearAll()).toBe(3);
         expect(db.query('SELECT * FROM bsky_rejections').all()).toEqual([]);

@@ -4,13 +4,13 @@ import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectM
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
 import { CLICK_FAILED, replyPrivately } from './private-reply';
 import type { ApprovalCardRef } from '@/services';
-import { parseCustomId } from '@/utils';
+import { parseCustomId, replaceVisibleContent } from '@/utils';
 
 /** Approval-card palette, shared by the adapters and the outcome reporter. Sent. */
 export const APPROVAL_GREEN   = 0x00_AA_00;
 /** Rejected, or failed for good. */
 export const APPROVAL_RED     = 0xFF_00_00;
-/** Needs attention: a retryable error, or a failed send that will be retried. */
+/** Needs attention: a failed send that will be retried, or an outcome that the admin must decide. */
 export const APPROVAL_AMBER   = 0xFF_AA_00;
 /** Approved and waiting for the real send outcome (Discord blurple). */
 export const APPROVAL_PENDING = 0x58_65_F2;
@@ -154,9 +154,9 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
 
             await this.performRejection(prefix, embed, reason, interaction, id);
         } catch (err) {
-            // Persist failed (or unexpected error) — show error embed but keep original buttons for retry
+            // The card stays as it is: with its buttons for another try, or as something else left it since the form opened.
             logger.error(this.buildRejectionFailedLog(err, id));
-            await this.replyWithErrorEmbed(interaction);
+            await replyPrivately(interaction, CLICK_FAILED);
         }
     }
 
@@ -202,9 +202,8 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
 
     /**
      * Record the approval durably, THEN replace the card with the pending embed. Recording first
-     * means a crash can never leave a card whose controls (and, for Bluesky, the payload in its
-     * embed) are gone with no row to execute or report: before the row exists the card is
-     * untouched and the admin can click again; after it, the executor sends and the outcome
+     * means a crash can never leave a card whose controls are gone with no row to execute or
+     * report: before the row exists the card is untouched and the admin can click again; after it, the executor sends and the outcome
      * reporter writes the result over the card. The card is held exclusively on the
      * {@link ApprovalCardEditGate} (after any other holder of it) for the whole record + edit, so
      * a fast outcome waits for this pending edit and is never overwritten by it, and a repaint of
@@ -227,7 +226,7 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
             }
             try {
                 await interaction.editReply({
-                    content:    null,
+                    content:    replaceVisibleContent(interaction.message.content),
                     embeds:     [this.buildPendingEmbed(pendingTitle)],
                     components: [],
                 });
@@ -248,31 +247,5 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
             .setTitle('Rejected')
             .setDescription(reason)
             .setColor(APPROVAL_RED);
-    }
-
-    /**
-     * Reply to the interaction with an amber "Rejection failed — please retry" error embed,
-     * preserving the first original embed and the original action row buttons.
-     * Best-effort: swallows editReply errors and logs them.
-     */
-    private async replyWithErrorEmbed(interaction: ModalSubmitInteraction): Promise<void> {
-        try {
-            const errorEmbed = new EmbedBuilder()
-                .setTitle('Rejection failed — please retry')
-                .setDescription('Could not save rejection to backend.')
-                .setColor(APPROVAL_AMBER);
-            // Stryker disable next-line llm: interaction.message is Message | null, but Message#embeds is a non-nullable Embed[] that its constructor always populates
-            const firstEmbed = interaction.message?.embeds[0];
-            await interaction.editReply({
-                embeds: [
-                    // Stryker disable next-line llm: EmbedBuilder.from(embed) and Embed both serialize to the same APIEmbed payload
-                    ...(firstEmbed ? [EmbedBuilder.from(firstEmbed)] : []),
-                    errorEmbed,
-                ],
-                components: interaction.message?.components ?? [],
-            });
-        } catch (replyError) {
-            logger.error({ err: replyError, msg: 'Failed to send error editReply for rejection' });
-        }
     }
 }
