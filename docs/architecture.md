@@ -23,7 +23,6 @@ One row per module of `boundaries.config.mjs`, lowest layer first.
 | `src/integrations/zotero/` | The Zotero, Crossref and arXiv clients | `client.ts`, [zotero.md](zotero.md) |
 | `src/integrations/typesafe/` | The optional Jev classifier of outbox failures | `jev-outbox-failure-classifier.ts` |
 | `src/integrations/utraque/` | Quota numbers from the local model gateway | `provider-capacity.ts` |
-| `src/integrations/anthropic/` | Quota numbers straight from Anthropic | `usage-fallback.ts` |
 | `src/app/` | The composition root: builds the parts, connects them, opens and closes the sessions | `runtime.ts`, `sessions.ts`, `storage-layer.ts` |
 | `src/index.ts` | The entry point: `createApp()`, and the order of start and stop | itself |
 
@@ -80,9 +79,9 @@ All of the application's own data is in one SQLite file. `src/app/storage-layer.
 | Discord channels | `discord_channels` | `src/integrations/discord/channel-registry/` | until the channel is gone |
 | Session journal | `session_journal` | `src/storage/session-journal/` | 30 days |
 | Session resume | `session_resume` | `src/storage/session-resume/` | the latest of each session |
-| Positions and marks | `operational_state` (owner, name) | `src/storage/operational-state/` | until replaced |
+| Positions and marks | `operational_state` (owner, name) | `src/storage/operational-state.ts` | until replaced |
 | Outbox | `outbox` | `src/services/outbox/` | until delivered; 24 hours by default |
-| Approved actions | `approved_actions`, `approved_action_admin_pings` | `src/services/approved-outbound-action/` | 30 days |
+| Approved actions | `approved_actions`, `approved_action_admin_pings` | `src/services/approved-outbound-action/` | 30 days, and longer while an action is open or its outcome is not reported |
 | Allowlist changes in progress | `allowlist_sagas` | `src/services/allowlist-saga/` | 30 days |
 | Bluesky rejections | `bsky_rejections` | `src/integrations/bsky/rejection-backend.ts` | 30 days |
 | Notices to Izzy | `pending_notices` | `src/app/pending-notices.ts` | until a turn that carried them completes |
@@ -122,7 +121,7 @@ Delivery is at least once. The reply is sent first and recorded after, so a cras
 
 `App.start()` runs in this order:
 
-1. The first expiry pass, before anything can send, so that expired rows are normally gone by then. It is not a guarantee: when the cleanup of a table fails, that is logged and the start goes on, and the senders do not check expiry themselves.
+1. The first expiry pass, before anything can send, so that expired rows are normally gone by then. It is not a guarantee: when the cleanup of a table fails, that is logged and the start goes on, and the outbox does not check expiry itself.
 2. The session chain, in the background. It waits until the bot is ready.
 3. The Discord login. A failure starts the reconnection loop, and the start goes on.
 4. The recovery subscriber, registered only now, so that it acts on reconnections and not on the first login.
@@ -142,13 +141,13 @@ A session that is lost later and cannot be opened again has the same result: wit
 
 1. Session chain, reconnection loops, pollers, drainer, executor, reporter, subscriptions, email listener: no new work.
 2. The bot and the sessions together. New messages and clicks are refused, running turns may finish within a limit, their replies go out, and the Discord client closes.
-3. Browser and WildDuck client. They stay open until here, because a running turn may still use them.
+3. Browser, email preview and WildDuck client. They stay open until here, because a running turn may still use them.
 4. Journal writes, then the storage: expiry job, embedding worker, database last.
 5. Health registry.
 
 The stop has one deadline, `session.shutdownDeadlineMs`. Ten seconds after it, the process exits by force (`src/app/lifecycle.ts`). Work that is still running at the deadline is left behind and not cancelled, and the next start may repeat it.
 
-`bun --hot` keeps the process and evaluates the entry again. `src/app/hot-reload-guard.ts` stops the old application before a new one is built. For that, the entry must not wait at its top level.
+A process starts the application once and stops it once; a start after a stop is an error (`src/app/startup-chain.ts`). A changed file takes effect at the next start of the process.
 
 ## Ways to Send Something Out
 
@@ -176,7 +175,7 @@ Izzy gets a notice about a discarded row, except when it held a mail notificatio
 
 ### Approval pattern
 
-The admin decides in Discord, and the decision is recorded as a row that is born `approved`. The executor claims a row before it calls the platform, and settles it after. A lost answer makes the row `unverified`, never `failed`: a `failed` row may be sent again, an `unverified` one only after a check or a decision by the admin. `src/services/approved-outbound-action/types.ts` describes the states. An approval of an email covers the exact draft that was shown, so an edited draft needs a new one (`src/integrations/email/outbound-approvals.ts`).
+The admin decides in Discord, and the decision is recorded as a row that is born `approved`. The executor claims a row before it calls the platform, and settles it after. A lost answer makes the row `unverified`, never `failed`: the executor sends a `failed` row again, for at most three days after its approval, and an `unverified` one only after a check or a decision by the admin. `src/services/approved-outbound-action/types.ts` describes the states. An approval of an email covers the exact draft that was shown, so an edited draft needs a new one (`src/integrations/email/outbound-approvals.ts`).
 
 ## Agent Subsystem
 

@@ -751,7 +751,6 @@ describe('createApp', () => {
         await app.stop();
 
         expect(stop).toHaveBeenCalledTimes(1);
-        expect(mockLogger.debug).toHaveBeenCalledWith('Application already stopped, skipping duplicate call');
     });
 
     describe('Session supervisor wiring (#41)', () => {

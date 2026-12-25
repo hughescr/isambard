@@ -22,11 +22,6 @@ ignores:
   - 'tests/unit/integrations/discord/channel-registry/manager-mutant-gaps.test.ts'
   - 'tests/unit/integrations/discord/inbox/checkpoint-manager-mutant-gaps.test.ts'
   - 'tests/unit/integrations/discord/inbox/inbox-manager-mutant-gaps.test.ts'
-  - 'tests/unit/integrations/discord/messages-mutations-chunk.test.ts'
-  - 'tests/unit/integrations/discord/messages-mutations-codex.test.ts'
-  - 'tests/unit/integrations/discord/messages-mutations-method.test.ts'
-  - 'tests/unit/integrations/discord/messages-mutations-operators.test.ts'
-  - 'tests/unit/integrations/discord/messages-mutations.test.ts'
   - 'tests/unit/integrations/discord/task-board/render-mutant-gaps.test.ts'
 
 rule:
