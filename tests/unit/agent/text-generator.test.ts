@@ -190,6 +190,33 @@ describe('generateText', () => {
 
             expect(result).toBe('');
         });
+
+        test('rejects with the SDK error text when a success result is flagged is_error', async () => {
+            // The frames the SDK really sends without a login: the error arrives as assistant text and as the result
+            async function* notLoggedInGenerator() {
+                yield {
+                    type:    'assistant',
+                    error:   'authentication_failed',
+                    message: { content: [{ type: 'text', text: 'Not logged in · Please run /login' }] },
+                };
+                yield { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', api_error_status: 401 };
+            }
+            mockQuery.mockImplementation(() => notLoggedInGenerator());
+
+            const error = await generateText('Test prompt', { timeoutMs: 0 }).catch((err: unknown) => err);
+
+            expect(error).toBeInstanceOf(Error);
+            expect(error).toMatchObject({ message: 'Not logged in · Please run /login', status: 401 });
+        });
+
+        test('returns the text when a success result is explicitly not an error', async () => {
+            async function* successGenerator() {
+                yield { type: 'result', subtype: 'success', is_error: false, result: 'fine' };
+            }
+            mockQuery.mockImplementation(() => successGenerator());
+
+            expect(await generateText('Test prompt', { timeoutMs: 0 })).toBe('fine');
+        });
     });
 
     describe('result.result fallback', () => {
@@ -647,14 +674,11 @@ describe('generateTextWithSystemPrompt', () => {
     });
 
     describe('prompt formatting', () => {
-        test('should combine system and user prompts with correct format', async () => {
+        test('should send only the user text as the prompt', async () => {
             await generateTextWithSystemPrompt('Be helpful', 'What is 2+2?');
 
-            expect(mockQuery).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    prompt: 'System:\nBe helpful\n\nUser:\nWhat is 2+2?',
-                })
-            );
+            const callArgs = mockQuery.mock.calls[0][0] as { prompt: string };
+            expect(callArgs.prompt).toBe('What is 2+2?');
         });
 
         test('should pass systemPrompt as a separate SDK option', async () => {
@@ -747,28 +771,12 @@ describe('generateTextWithSystemPrompt', () => {
     });
 
     describe('string array systemPrompt', () => {
-        test('should pass string array as systemPrompt option to SDK when array is provided', async () => {
-            const arrayPrompt = ['Static identity block', '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__', 'Dynamic instructions'];
+        test('should pass the array with its cache boundary unchanged and send only the user text as the prompt', async () => {
+            await generateTextWithSystemPrompt(['Static prefix', SYSTEM_PROMPT_DYNAMIC_BOUNDARY, 'Dynamic suffix'], 'User question');
 
-            await generateTextWithSystemPrompt(arrayPrompt, 'User prompt');
-
-            expect(mockQuery).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    options: expect.objectContaining({ systemPrompt: arrayPrompt }),
-                })
-            );
-        });
-
-        test('should flatten array to string for the prompt field when array is provided', async () => {
-            const arrayPrompt = ['Block one', 'Block two', 'Block three'];
-
-            await generateTextWithSystemPrompt(arrayPrompt, 'The question');
-
-            expect(mockQuery).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    prompt: 'System:\nBlock one\n\nBlock two\n\nBlock three\n\nUser:\nThe question',
-                })
-            );
+            const callArgs = mockQuery.mock.calls[0][0] as { prompt: string, options: { systemPrompt?: unknown } };
+            expect(callArgs.prompt).toBe('User question');
+            expect(callArgs.options.systemPrompt).toStrictEqual(['Static prefix', SYSTEM_PROMPT_DYNAMIC_BOUNDARY, 'Dynamic suffix']);
         });
 
         test('should still return generated text when systemPrompt is an array', async () => {
@@ -788,43 +796,6 @@ describe('generateTextWithSystemPrompt', () => {
                     options: expect.objectContaining({ systemPrompt: 'Single string system prompt' }),
                 })
             );
-        });
-    });
-
-    describe('SYSTEM_PROMPT_DYNAMIC_BOUNDARY sentinel filtering', () => {
-        test('should filter sentinel from prompt body when array contains boundary', async () => {
-            const arrayWithBoundary = ['Static prefix', SYSTEM_PROMPT_DYNAMIC_BOUNDARY, 'Dynamic suffix'];
-
-            await generateTextWithSystemPrompt(arrayWithBoundary, 'User question');
-
-            const callArgs = mockQuery.mock.calls[0][0] as { prompt: string };
-            // Sentinel must NOT appear in the visible prompt body passed to the model
-            expect(callArgs.prompt).not.toContain(SYSTEM_PROMPT_DYNAMIC_BOUNDARY);
-            // Both surrounding elements must still be in the prompt, joined with \n\n
-            expect(callArgs.prompt).toContain('Static prefix\n\nDynamic suffix');
-            expect(callArgs.prompt).toContain('User:\nUser question');
-        });
-
-        test('should keep sentinel intact in options.systemPrompt for SDK caching', async () => {
-            const arrayWithBoundary = ['Static prefix', SYSTEM_PROMPT_DYNAMIC_BOUNDARY, 'Dynamic suffix'];
-
-            await generateTextWithSystemPrompt(arrayWithBoundary, 'User question');
-
-            expect(mockQuery).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    options: expect.objectContaining({ systemPrompt: arrayWithBoundary }),
-                })
-            );
-        });
-
-        test('should leave string systemPrompt unchanged (no filtering for string form)', async () => {
-            const stringWithSentinel = `Before\n${SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\nAfter`;
-
-            await generateTextWithSystemPrompt(stringWithSentinel, 'User');
-
-            const callArgs = mockQuery.mock.calls[0][0] as { prompt: string };
-            // String form is not filtered — passed through as-is
-            expect(callArgs.prompt).toBe(`System:\n${stringWithSentinel}\n\nUser:\nUser`);
         });
     });
 });
