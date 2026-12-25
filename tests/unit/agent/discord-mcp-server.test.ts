@@ -1928,7 +1928,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 });
 
                 expect(result).toEqual({
-                    content: [{ type: 'text', text: 'The discord service is currently offline. A reconnection attempt is in progress. You can retry this tool call — retrying will trigger an immediate reconnection attempt.' }],
+                    content: [{ type: 'text', text: 'The discord service is currently offline. A later try may work.' }],
                     isError: true,
                 });
                 expect(healthRegistry.isAvailable).toHaveBeenCalledWith('discord');
@@ -2260,7 +2260,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             const result = await send(DIRECT_SEND, healthRegistry);
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('The discord service is currently offline. A reconnection attempt is in progress. You can retry this tool call — retrying will trigger an immediate reconnection attempt.');
+            expect(textContent(result.content[0])).toBe('The discord service is currently offline. A later try may work.');
             expect(mockClient.channels.fetch).not.toHaveBeenCalled();
             expect(mockOutboundSender.sendText).not.toHaveBeenCalled();
         });

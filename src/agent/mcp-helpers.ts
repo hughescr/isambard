@@ -48,11 +48,12 @@ export function mcpTextResult(text: string): CallToolResult {
  * Creates a structured error result for when a service is unavailable.
  *
  * Derives an error category from the health state, includes last error and
- * offline duration, and optionally triggers an immediate reconnection attempt.
+ * offline duration, and speaks of reconnection only when the service has a loop for it, which it
+ * triggers.
  *
  * @param service          - The service name (e.g. 'bsky', 'email')
  * @param entry            - The current health entry for the service
- * @param reconnectionLoop - Optional reconnection loop to trigger immediately
+ * @param reconnectionLoop - The reconnection loop of the service to trigger immediately, if it has one
  * @returns CallToolResult with isError: true and a human-readable description
  */
 export function mcpServiceUnavailableResult(
@@ -73,7 +74,11 @@ export function mcpServiceUnavailableResult(
         parts.push(`Offline since ${formatShortRelativeTime(entry.lastOfflineAt)}.`);
     }
 
-    if(category === 'offline_retryable_later') {
+    if(category === 'permanent_not_configured') {
+        parts.push('This service is not configured and cannot be used.');
+    } else if(reconnectionLoop === undefined) {
+        parts.push('A later try may work.');
+    } else {
         if(entry.nextRetryAt && entry.nextRetryAt.getTime() > Date.now()) {
             const waitMs = entry.nextRetryAt.getTime() - Date.now();
             const waitSec = Math.ceil(waitMs / 1000);
@@ -82,8 +87,6 @@ export function mcpServiceUnavailableResult(
             parts.push('A reconnection attempt is in progress.');
         }
         parts.push('You can retry this tool call — retrying will trigger an immediate reconnection attempt.');
-    } else {
-        parts.push('This service is not configured and cannot be used.');
     }
 
     // Trigger immediate reconnection if available
