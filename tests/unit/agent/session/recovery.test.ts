@@ -1,18 +1,17 @@
 import { describe, test, expect } from 'bun:test';
-import { computeRecovery, lastKnownAt, taskLaunchEntries } from '@/agent/session/recovery';
+import { computeRecovery, lastKnownAt } from '@/agent/session/recovery';
 import type { JournalEntry } from '@/agent/session/types';
 
 const AT = new Date(0);
 
 describe('computeRecovery', () => {
-    test('empty journal -> all empty/undefined', () => {
+    test('empty journal -> all empty', () => {
         const result = computeRecovery([]);
 
         expect(result).toEqual({
             lostTasks:            [],
             undelivered:          [],
             deliveredEnvelopeIds: [],
-            lastSessionId:        undefined,
         });
     });
 
@@ -70,6 +69,18 @@ describe('computeRecovery', () => {
 
         test('started, finished, started, finished is not lost', () => {
             expect(computeRecovery([started('run A'), finished, started('run B'), finished]).lostTasks).toEqual([]);
+        });
+
+        test('a correction of the first run does not hide that the second run still runs', () => {
+            const correction: JournalEntry = { ...finished, outcome: 'completed', correction: true };
+
+            const result = computeRecovery([started('run A'), finished, started('run B'), correction]);
+
+            expect(result.lostTasks).toEqual([{ taskId: 'task-1', description: 'run B' }]);
+        });
+
+        test('a correction of the only run leaves it finished', () => {
+            expect(computeRecovery([started('run A'), finished, { ...finished, correction: true }]).lostTasks).toEqual([]);
         });
 
         test('started, lost, started is lost', () => {
@@ -209,6 +220,19 @@ describe('computeRecovery', () => {
         ]);
     });
 
+    test.each(['@@NO_RESPONSE@@', 'Nothing to add here. @@NO_RESPONSE@@'])('a reply that asks not to be sent (%s) is not undelivered, while one whose channel is gone is', (silent) => {
+        const entries: JournalEntry[] = [
+            { type: 'envelope_submitted', at: AT, envelopeId: 'env-silent', kind: 'discord', channelId: 'chan-1' },
+            { type: 'turn_completed', at: AT, envelopeId: 'env-silent', kind: 'discord', responseText: silent },
+            { type: 'envelope_submitted', at: AT, envelopeId: 'env-no-channel', kind: 'catchup' },
+            { type: 'turn_completed', at: AT, envelopeId: 'env-no-channel', kind: 'catchup', responseText: 'hello' },
+        ];
+
+        expect(computeRecovery(entries).undelivered).toEqual([
+            { envelopeId: 'env-no-channel', envelopeKind: 'catchup', channelId: undefined, responseText: 'hello' },
+        ]);
+    });
+
     test.each(['notification', 'perch', 'boot'] as const)('a %s envelope with turn_completed is never undelivered', (kind) => {
         const entries: JournalEntry[] = [
             { type: 'envelope_submitted', at: AT, envelopeId: 'env-1', kind },
@@ -216,21 +240,6 @@ describe('computeRecovery', () => {
         ];
 
         expect(computeRecovery(entries).undelivered).toEqual([]);
-    });
-
-    test('lastSessionId comes from the latest session_opened entry', () => {
-        const entries: JournalEntry[] = [
-            {
-                type: 'session_opened', at: AT, role: 'conversation', sessionId: 'session-old', outcome: 'fresh', cause: 'boot',
-            },
-            {
-                type: 'session_opened', at: AT, role: 'conversation', sessionId: 'session-new', outcome: 'resume_fallback', cause: 'crash_reopen',
-            },
-        ];
-
-        const result = computeRecovery(entries);
-
-        expect(result.lastSessionId).toBe('session-new');
     });
 });
 
@@ -304,38 +313,5 @@ describe('lastKnownAt', () => {
         ];
 
         expect(lastKnownAt(entries)).toBe(oneMsLater);
-    });
-});
-
-describe('taskLaunchEntries', () => {
-    test('empty over an empty journal', () => {
-        expect(taskLaunchEntries([])).toEqual([]);
-    });
-
-    test('filters out every non-task_launched entry', () => {
-        const entries: JournalEntry[] = [
-            { type: 'envelope_submitted', at: AT, envelopeId: 'env-1', kind: 'discord' },
-            { type: 'task_started', at: AT, taskId: 'task-1', description: 'do a thing' },
-        ];
-
-        expect(taskLaunchEntries(entries)).toEqual([]);
-    });
-
-    test('returns task_launched entries in their original order, with optional fields intact', () => {
-        const first: JournalEntry = {
-            type: 'task_launched', at: AT, taskId: 'task-1', toolUseId: 'tool-1', toolName: 'Agent', envelopeId: 'env-1', kind: 'discord', channelId: 'chan-1', authorId: 'user-1',
-        };
-        const second: JournalEntry = {
-            type: 'task_launched', at: AT, taskId: 'task-2', toolUseId: 'tool-2', toolName: 'Workflow', envelopeId: 'env-2', kind: 'discord',
-        };
-        const entries: JournalEntry[] = [
-            first,
-            {
-                type: 'session_opened', at: AT, role: 'conversation', sessionId: 'sess-1', outcome: 'fresh', cause: 'boot',
-            },
-            second,
-        ];
-
-        expect(taskLaunchEntries(entries)).toEqual([first, second]);
     });
 });

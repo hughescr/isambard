@@ -84,7 +84,7 @@ class FakeConductor implements Conductor {
     }
 
     subscribeTurn = (): (() => void) => { throw new Error('FakeConductor.subscribeTurn is unused by conductor-processor.ts'); };
-    open = (): Promise<{ sessionId: string, resumed: boolean }> => Promise.resolve({ sessionId: 'sess-1', resumed: false });
+    open = (): ReturnType<Conductor['open']> => Promise.resolve({ sessionId: 'sess-1', resumed: false, lostTasks: [] });
     appendWithoutTurn = (): boolean => { throw new Error('FakeConductor.appendWithoutTurn is unused by conductor-processor.ts'); };
     requestReopen = (): void => { throw new Error('FakeConductor.requestReopen is unused by conductor-processor.ts'); };
     adoptWakeTurn = (): void => { throw new Error('FakeConductor.adoptWakeTurn is unused by conductor-processor.ts'); };
@@ -93,7 +93,7 @@ class FakeConductor implements Conductor {
     deliver = (): Promise<never> => Promise.reject(new Error('FakeConductor.deliver is unused by conductor-processor.ts'));
     interruptCurrent = (): Promise<void> => Promise.resolve();
     status = (): ConductorStatus => ({
-        role: 'conversation', sessionId: 'sess-1', lifecycle: 'open', queueLength: this.pending.length, turn: null,
+        role: 'conversation', sessionId: 'sess-1', lifecycle: 'open', queueLength: this.pending.length, turn: null, turnAhead: null,
     });
 
     shutdown = (): Promise<void> => Promise.resolve();

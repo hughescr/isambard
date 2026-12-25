@@ -29,7 +29,7 @@
  * @module agent/session/boot-sequence
  */
 import type { Logger } from '@hughescr/logger';
-import type { RecoveryResult, UndeliveredEnvelope } from './recovery';
+import type { UndeliveredEnvelope } from './recovery';
 
 /** The subset of {@link import('./recovery').RecoveryResult} this module reads. */
 export interface BootRecovery {
@@ -74,10 +74,12 @@ export interface RunBootSequenceResult {
 
 /** What {@link BootRecoveryRuntime.loadRecovery} resolves with. */
 export interface BootRecoveryLoad {
-    /** The recovery recomputed from the conversation journal's recovery window. */
-    recovery: RecoveryResult
+    /** Recomputed from a journal read made now, so that it also has a reply that finished after the session opened and before the host could deliver it. */
+    recovery:  BootRecovery
+    /** The tasks that {@link import('./conductor').Conductor.open} found lost. This later read would find them settled. */
+    lostTasks: string[]
     /** When a turn last ended before this process began to open the session (`lastKnownAt`), or `undefined` when the journal has none. */
-    knownAt:  Date | undefined
+    knownAt:   Date | undefined
 }
 
 /**

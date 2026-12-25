@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, mock } from 'bun:test';
 import type { ChannelRegistryManager } from '../../../../../src/integrations/discord/channel-registry/manager';
 import { ENVELOPE_KIND_TO_CHANNEL, ResponseRouter } from '../../../../../src/integrations/discord/channel-registry/response-router';
-import { NO_RESPONSE_SENTINEL } from '../../../../../src/integrations/discord/channel-registry/sentinel';
 import { createChannelId } from '../../../../../src/integrations/discord/types';
 import { EVERY_ENVELOPE_KIND } from '../../../../helpers/envelope-kinds';
+import { NO_RESPONSE_SENTINEL } from '@/agent/no-response';
 import { WellKnownChannelNotFoundError } from '@/errors';
 
 describe('ResponseRouter', () => {

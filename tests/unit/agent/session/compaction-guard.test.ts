@@ -4,10 +4,10 @@
  * timing assertion runs on {@link FakeClock} — no real timers anywhere.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
-import type { SDKNotificationMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKNotificationMessage, SDKStatusMessage } from '@anthropic-ai/claude-agent-sdk';
 import { FakeClock } from '../../../helpers/fake-clock';
 import * as frames from '../../../helpers/sdk-frames';
-import { createCompactionGuard, type CompactionGuard, type CreateCompactionGuardParams } from '@/agent/session/compaction-guard';
+import { createCompactionGuard, type CompactionFailureReason, type CompactionGuard, type CreateCompactionGuardParams } from '@/agent/session/compaction-guard';
 
 function notificationFrame(key: string): SDKNotificationMessage {
     return {
@@ -19,6 +19,10 @@ function notificationFrame(key: string): SDKNotificationMessage {
         uuid:       '00000000-0000-0000-0000-000000000000',
         session_id: 'session-1',
     };
+}
+
+function statusFrame(overrides: Partial<SDKStatusMessage>): SDKStatusMessage {
+    return { type: 'system', subtype: 'status', status: null, uuid: '00000000-0000-0000-0000-000000000000', session_id: 'session-1', ...overrides };
 }
 
 describe('createCompactionGuard', () => {
@@ -299,14 +303,130 @@ describe('createCompactionGuard', () => {
         expect(compactionFailed.mock.calls).toEqual([['notification']]);
     });
 
-    it('the error-compacting-conversation notification also ends a compaction that the guard did not start, without a backoff', async () => {
+    it('a status frame with compact_result failed releases and reports compactionFailed(status), with a backoff for the guard\'s own attempt (#304)', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+        await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
 
-        guard.onFrame(notificationFrame('error-compacting-conversation'));
+        guard.onFrame(statusFrame({ compact_result: 'failed', compact_error: 'prompt is too long' }));
 
-        expect(compactionFailed.mock.calls).toEqual([['notification']]);
+        expect(compactionFailed.mock.calls).toEqual([['status']]);
+        expect(logger.error).toHaveBeenCalledWith({ reason: 'status' }, 'Compaction guard: compaction failed');
+        expect(clock.pending()).toBe(0);
         await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, Partial<SDKStatusMessage>]>([
+        ['compact_result success', { compact_result: 'success' }],
+        ['no compact_result', { status: 'compacting' }],
+    ])('a status frame with %s releases nothing', async (_name, overrides) => {
+        guard.onCompactionStarted();
+
+        guard.onFrame(statusFrame(overrides));
+
+        expect(compactionFailed).not.toHaveBeenCalled();
+        expect(clock.pending()).toBe(1);
+    });
+
+    it('a failed status frame while no compaction runs is a no-op', () => {
+        guard.onFrame(statusFrame({ compact_result: 'failed' }));
+        guard.onFrame(notificationFrame('error-compacting-conversation'));
+
+        expect(compactionFailed).not.toHaveBeenCalled();
+        expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    describe('a compaction that only the PreCompact hook reported (#304)', () => {
+        it.each<[string, CompactionFailureReason, () => void]>([
+            ['a failed status frame', 'status', () => { guard.onFrame(statusFrame({ compact_result: 'failed' })); }],
+            ['the error-compacting-conversation notification', 'notification', () => { guard.onFrame(notificationFrame('error-compacting-conversation')); }],
+            ['the result of a turn', 'no-boundary', () => { guard.onFrame(frames.resultSuccess()); }],
+            ['the ceiling', 'timeout', () => { clock.advance(300_000); }],
+            ['a replaced session', 'session-replaced', () => { guard.onSessionReplaced(); }],
+        ])('%s ends it as failed, once, and the next turn end can compact at once', async (_name, reason, end) => {
+            getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+            guard.onCompactionStarted();
+            expect(clock.pending()).toBe(1);
+
+            end();
+            end();
+
+            expect(compactionFailed.mock.calls).toEqual([[reason]]);
+            expect(logger.error).toHaveBeenCalledWith({ reason }, 'Compaction guard: compaction failed');
+            expect(clock.pending()).toBe(0);
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+            expect(submitCompact).toHaveBeenCalledTimes(1);
+        });
+
+        it.each<[string, () => void]>([
+            ['a compact_boundary frame', () => { guard.onFrame(frames.compactBoundary()); }],
+            ['the PostCompact report', () => { guard.onCompactionFinished(); }],
+        ])('%s ends it as a success and clears the backoff of an earlier failure', async (_name, end) => {
+            getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+            submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true }); // fails and arms 1 skip
+            guard.onCompactionStarted();
+
+            end();
+
+            expect(compactionFailed.mock.calls).toEqual([['submit-rejected']]);
+            expect(clock.pending()).toBe(0);
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+            expect(submitCompact).toHaveBeenCalledTimes(2);
+        });
+
+        it('holds until exactly the ceiling', () => {
+            guard.onCompactionStarted();
+
+            clock.advance(299_999);
+            expect(compactionFailed).not.toHaveBeenCalled();
+
+            clock.advance(1);
+            expect(compactionFailed.mock.calls).toEqual([['timeout']]);
+        });
+
+        it('keeps the guard from sending a /compact of its own', async () => {
+            getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+            guard.onCompactionStarted();
+
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+
+            expect(submitCompact).not.toHaveBeenCalled();
+            expect(compactionStarted).not.toHaveBeenCalled();
+        });
+
+        it('a second report does not start the ceiling again', () => {
+            guard.onCompactionStarted();
+            clock.advance(200_000);
+
+            guard.onCompactionStarted();
+
+            expect(clock.pending()).toBe(1);
+            clock.advance(100_000);
+            expect(compactionFailed.mock.calls).toEqual([['timeout']]);
+        });
+
+        it('a report about the guard\'s own /compact leaves it the guard\'s own: one timer, and a failure backs off', async () => {
+            getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+
+            guard.onCompactionStarted();
+
+            expect(clock.pending()).toBe(1);
+            guard.onFrame(frames.resultSuccess());
+            await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true }); // consumes the skip
+            expect(submitCompact).toHaveBeenCalledTimes(1);
+        });
+
+        it('cancel drops it without a report and clears its timer', () => {
+            guard.onCompactionStarted();
+
+            guard.cancel();
+
+            expect(clock.pending()).toBe(0);
+            guard.onFrame(frames.resultSuccess());
+            expect(compactionFailed).not.toHaveBeenCalled();
+        });
     });
 
     it('cancel drops the compaction in flight without a report, and clears the ceiling timer', async () => {

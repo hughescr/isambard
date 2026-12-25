@@ -352,7 +352,7 @@ describe('Bot Lifecycle Integration', () => {
         };
 
         function fakeConductor(sessionId: string): Conductor {
-            return { open: mock(async () => ({ sessionId, resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
+            return { open: mock(async () => ({ sessionId, resumed: false, lostTasks: [] })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
         }
 
         it('two distinct role-keyed journals and a resume store that keeps the roles apart are passed to the two conductor factories', async () => {
@@ -378,7 +378,7 @@ describe('Bot Lifecycle Integration', () => {
                 spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
             );
             const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, setWakeTurnDelivery: mock(() => undefined),
             });
             const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
                 conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },

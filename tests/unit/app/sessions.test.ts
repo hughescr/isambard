@@ -588,7 +588,7 @@ describe('createConversationConductor', () => {
         expect(contextPolicy.shouldInjectUserMemory('user-1', 'block text')).toBe(true);
     });
 
-    it('R1: a boot restart resume renders NO lost-task/undelivered content and, with a new empty ledger, pushes the bare resume marker without a single context fetch — lost tasks are the merged Discord boot envelope\'s exclusive responsibility (sourced instead from the returned bootLostTasks)', async () => {
+    it('R1: a boot restart resume renders NO lost-task/undelivered content and, with a new empty ledger, pushes the bare resume marker without a single context fetch — lost tasks are the merged Discord boot envelope\'s exclusive responsibility (sourced instead from the result of open())', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         h.journal.scriptReadSince([
@@ -596,13 +596,11 @@ describe('createConversationConductor', () => {
         ]);
         await h.resumeStore.save('conversation', 'sess-1');
 
-        const { conductor, bootLostTasks } = await createConversationConductor(h.params);
-        expect(bootLostTasks).toEqual(['Summarize last week']);
-
+        const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
         await flush();
         h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
+        await expect(openPromise).resolves.toEqual({ sessionId: 'sess-1', resumed: true, lostTasks: ['Summarize last week'] });
 
         expect(handshakeOf(h.instances[0])).toBe('[BOOT] Session resumed at 1970-01-01T00:00:00.000Z. No boot context to report. Host handshake — nothing to do, no reply expected.');
         expect(h.contextBuilder.loadHotState).not.toHaveBeenCalled();
@@ -611,18 +609,6 @@ describe('createConversationConductor', () => {
         expect(h.channelListProvider).not.toHaveBeenCalled();
         // Fired anyway (as #465's fix would), the callback adds nothing for resume.
         await expect(bootContextOf(h.instances[0], 'resume')).resolves.toBeUndefined();
-    });
-
-    it('a lost task whose description is the empty string is listed by its task id, not as a blank line', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSince([
-            { type: 'task_started', at: new Date(0), taskId: 'task-orphan', description: '' },
-        ]);
-
-        const { bootLostTasks } = await createConversationConductor(h.params);
-
-        expect(bootLostTasks).toEqual(['task-orphan']);
     });
 
     it('R1: a fresh boot bundle renders no lost tasks either, though the conductor offers its recovery', async () => {
@@ -644,37 +630,6 @@ describe('createConversationConductor', () => {
         expect(handshake).toContain('[BOOT BUNDLE · conversation · fresh]');
         expect(handshake).not.toContain('Summarize last week');
         expect(handshake).not.toContain('an unsent reply');
-    });
-
-    it('R1: degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSinceFailure(new Error('database unavailable'));
-
-        const { conductor, bootLostTasks } = await createConversationConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-
-        const startupContext = handshakeOf(h.instances[0]);
-
-        expect(startupContext).toContain('[BOOT BUNDLE · conversation · fresh]');
-        expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Conversation boot-bundle recovery read failed; continuing with an empty recovery section');
-        // Pins the catch branch's degrade-to-empty return value exactly — not some other
-        // "falsy-looking" placeholder a mutant could substitute.
-        expect(bootLostTasks).toEqual([]);
-    });
-
-    it('R1: loadBootRecovery reads the journal from exactly 24h (RECOVERY_WINDOW_MS) before the clock\'s current time', async () => {
-        const h = build();
-        h.clock.advance(100_000);
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        const readSinceSpy = jest.spyOn(h.journal, 'readSince');
-
-        await createConversationConductor(h.params);
-
-        expect(readSinceSpy).toHaveBeenCalledWith(100_000 - 24 * 60 * 60 * 1000);
     });
 
     it('R1: a "compact" boot bundle falls back to the 24h default window (DEFAULT_BOOT_EVENTS_WINDOW_MS) when no events mark has ever been seeded', async () => {
@@ -1860,18 +1815,7 @@ describe('createPerchConductor', () => {
         expect(compactContext).not.toContain('Envelopes without a delivered response');
     });
 
-    it('R1: loadBootRecovery reads the perch journal from exactly 24h (RECOVERY_WINDOW_MS) before the clock\'s current time, at construction', async () => {
-        const h = buildPerch();
-        h.clock.advance(100_000);
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        const readSinceSpy = jest.spyOn(h.journal, 'readSince');
-
-        await createPerchConductor(h.params);
-
-        expect(readSinceSpy).toHaveBeenCalledWith(100_000 - 24 * 60 * 60 * 1000);
-    });
-
-    it('the boot bundle takes its recovery from the conductor\'s own read, so a boot open reads the journal only at construction and in open() itself; a compaction does not read it', async () => {
+    it('a boot reads the journal once, in open() itself; construction and a compaction do not read it', async () => {
         const h = buildPerch();
         h.clock.advance(100_000);
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -1884,8 +1828,8 @@ describe('createPerchConductor', () => {
         await openPromise;
 
         expect(handshakeOf(h.instances[0])).toContain('[BOOT BUNDLE · perch · fresh]');
-        // One at construction (the task-launch seed), one in the conductor's boot recovery.
-        expect(readSinceSpy).toHaveBeenCalledTimes(2);
+        expect(readSinceSpy).toHaveBeenCalledTimes(1);
+        expect(readSinceSpy).toHaveBeenCalledWith(100_000 - 24 * 60 * 60 * 1000);
         readSinceSpy.mockClear();
 
         const compactContext = await bootContextOf(h.instances[0], 'compact');
@@ -1893,7 +1837,7 @@ describe('createPerchConductor', () => {
         expect(readSinceSpy).not.toHaveBeenCalled();
     });
 
-    it('degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
+    it('degrades to an empty recovery section (and logs an error) when the journal readSince read fails', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         h.journal.scriptReadSinceFailure(new Error('database unavailable'));
@@ -1907,10 +1851,8 @@ describe('createPerchConductor', () => {
         const startupContext = handshakeOf(h.instances[0]);
 
         expect(startupContext).toContain('[BOOT BUNDLE · perch · fresh]');
-        expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Perch boot-bundle recovery read failed; continuing with an empty recovery section');
-        // Pins the catch branch's degrade-to-empty return value exactly (both `lostTasks` and
-        // `undelivered`) — not just that the log fired: neither section header renders when both
-        // lists are actually `[]`, catching an ArrayDeclaration mutant on either literal.
+        expect(h.logger.error).toHaveBeenCalledWith({ error: expect.any(Error) }, 'Conductor boot recovery failed; opening with an empty-seeded delivery guard');
+        // Neither section header renders when both recovery lists are empty.
         expect(startupContext).not.toContain('Background tasks lost at restart');
         expect(startupContext).not.toContain('Envelopes without a delivered response');
     });

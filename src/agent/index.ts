@@ -5,6 +5,7 @@
  */
 
 export { formatTimeHeader } from './time-header';
+export { processResponse } from './no-response';
 export { redactSensitiveArgs } from './stream-extractors';
 export type { AssistantContentBlock, AssistantFrame, TextBlock, ThinkingBlock, ToolUseBlock } from './stream-extractors';
 export { createStreamEventLogger, createRoleLogger, type StreamEventLogger, type FieldLogger } from './stream-event-logger';

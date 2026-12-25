@@ -7,9 +7,10 @@
  * {@link parseTaskNotification}) can look either one up and hand the launching turn's
  * channel/author back to {@link import('./conductor').Conductor.adoptWakeTurn}.
  *
- * Bounded FIFO by `taskId` (mirrors `notification-bridge.ts`'s dedupe set): a long-lived process
- * launching background work for weeks must not grow this registry without bound, and a launch
- * evicted before its wake arrives simply means the eventual adopted turn carries no
+ * A launch stays after its wake, because a resumed task keeps its id and ends again. Only the
+ * bounded FIFO by `taskId` (mirrors `notification-bridge.ts`'s dedupe set) removes one: a
+ * long-lived process launching background work for weeks must not grow this registry without
+ * bound, and a launch evicted before its wake arrives simply means the eventual adopted turn carries no
  * channel/author (see `conductor.ts`'s `adoptWakeTurn` doc) rather than losing the reply
  * entirely.
  *
@@ -21,8 +22,8 @@ import type { SessionJournal } from './ports';
 import type { EnvelopeKind, JournalEntry } from './types';
 import { tryParseJson } from '@/utils';
 
-/** Default bounded-FIFO capacity — see {@link CreateTaskLaunchRegistryParams.capacity}. */
-export const DEFAULT_TASK_LAUNCH_CAPACITY = 200;
+/** Default bounded-FIFO capacity — see {@link CreateTaskLaunchRegistryParams.capacity}. Finished launches count too, so it leaves room for a task that runs while many short ones come and go. */
+export const DEFAULT_TASK_LAUNCH_CAPACITY = 1000;
 
 /**
  * One background-work launch: recorded from the launching turn's own context
@@ -59,8 +60,6 @@ export interface TaskLaunchRegistry {
     lookup: (query: { taskId: string, toolUseId: string }) => TaskLaunch | undefined
     /** Folds `task_launched` journal rows (read at boot) into the registry, in the given order — the same bounded-FIFO/eviction rule as {@link record} applies, without re-appending to the journal. */
     seed:   (entries: readonly JournalEntry[]) => void
-    /** Removes `taskId`'s launch, if any — called once its wake has been adopted, so a repeat `<task-notification>` (should one ever arrive) finds nothing to re-adopt. */
-    forget: (taskId: string) => void
 }
 
 /** Parses `toolResponse` (object or JSON string) into a plain object, or `undefined` when it is neither. */
@@ -132,8 +131,8 @@ export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams 
      * Inserts/overwrites `launch` in both indexes, then evicts the oldest launches down to `capacity`. Shared by
      * `record`/`seed`. When `taskId` was already present under a DIFFERENT `toolUseId` (a launch
      * re-recorded with a new tool-use id), the superseded `toolUseId` index entry is removed
-     * first — otherwise it would outlive `forget(taskId)` and let a later, unrelated wake query
-     * resolve through the stale mapping to this (still-live) launch.
+     * first — otherwise a later, unrelated wake query could resolve through the stale mapping to
+     * this (still-live) launch.
      */
     function insert(launch: TaskLaunch): void {
         const existing = byTaskId.get(launch.taskId);
@@ -144,11 +143,12 @@ export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams 
         }
         byTaskId.set(launch.taskId, launch);
         byToolUseId.set(launch.toolUseId, launch.taskId);
-        for(const oldestTaskId of byTaskId.keys()) {
+        for(const [oldestTaskId, { toolUseId }] of byTaskId) {
             if(byTaskId.size <= capacity) {
                 break;
             }
-            forget(oldestTaskId);
+            byTaskId.delete(oldestTaskId);
+            byToolUseId.delete(toolUseId);
         }
     }
 
@@ -178,14 +178,5 @@ export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams 
         }
     }
 
-    function forget(taskId: string): void {
-        const launch = byTaskId.get(taskId);
-        if(launch === undefined) {
-            return;
-        }
-        byTaskId.delete(taskId);
-        byToolUseId.delete(launch.toolUseId);
-    }
-
-    return { record, lookup, seed, forget };
+    return { record, lookup, seed };
 }

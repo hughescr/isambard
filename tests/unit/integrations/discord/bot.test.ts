@@ -246,7 +246,7 @@ describe('createDiscordBot', () => {
     /** Returns a plain object satisfying the shape tests need to observe — cast to `Conductor` at each call site, since only `open`/`shutdown`/`subscribeTurn` are ever exercised here. */
     function makeFakeConductor(overrides: Record<string, unknown> = {}) {
         return {
-            open:             mock(async () => ({ sessionId: 'sess-1', resumed: false })),
+            open:             mock(async () => ({ sessionId: 'sess-1', resumed: false, lostTasks: [] })),
             submit:           mock(async () => ({})),
             deliver:          mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })),
             interruptCurrent: mock(async () => undefined),
@@ -719,7 +719,7 @@ describe('createDiscordBot', () => {
                 get:      mock(() => ledger),
                 dispatch: mock((event: Parameters<LedgerStore['dispatch']>[0]) => {
                     for(const listener of listeners) {
-                        listener(ledger, event);
+                        listener(ledger, event, []);
                     }
                 }),
                 subscribe: mock((listener: Parameters<LedgerStore['subscribe']>[0]) => {
@@ -2429,7 +2429,7 @@ describe('createDiscordBot', () => {
                 buildOptions: () => ({}),
             });
             const perchOpening = deferredPromise<void>();
-            const perchOpened = deferredPromise<{ sessionId: string, resumed: boolean }>();
+            const perchOpened = deferredPromise<Awaited<ReturnType<Conductor['open']>>>();
             const perchConductor = makeFakeConductor({ open: mock(() => {
                 perchOpening.resolve();
                 return perchOpened.promise;
@@ -2477,7 +2477,7 @@ describe('createDiscordBot', () => {
             expect(handleButton).toHaveBeenCalledTimes(1);
 
             const stopping = stopSessions({ startup, host: bot, supervisor });
-            perchOpened.resolve({ sessionId: 'perch', resumed: false });
+            perchOpened.resolve({ sessionId: 'perch', resumed: false, lostTasks: [] });
             await starting;
             await flushMicrotasks(50);
             const toolSend = await discordCapability.sendToChannel(channelId, 'mid-turn tool send');

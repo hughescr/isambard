@@ -256,8 +256,14 @@ export type JournalEntry
       | { type: 'turn_completed', at: Date, envelopeId: string, kind: EnvelopeKind, responseText?: string, truncated?: boolean }
       | { type: 'turn_failed', at: Date, envelopeId: string, kind: EnvelopeKind, error: string }
       | { type: 'task_started', at: Date, taskId: string, description: string }
-      /** A task that left the ledger's running set, with the terminal status the ledger gave it; a later row for the same task records a late `task_notification` correcting that status, and the LAST row is its final outcome. `task_lost` (below) stays separate: loss is epistemic, not a fourth outcome. */
-      | { type: 'task_finished', at: Date, taskId: string, description?: string, outcome: TaskFinishedOutcome }
+      /**
+       * A task that left the ledger's running set, with the terminal status the ledger gave it.
+       * `correction: true` marks a late `task_notification` that changed the outcome of a run which
+       * had already finished: the SDK reuses task ids, so it says nothing about the task that runs
+       * under the id now. Rows of older builds never have the flag, and those builds ignore it.
+       * `task_lost` (below) stays separate: loss is epistemic, not a fourth outcome.
+       */
+      | { type: 'task_finished', at: Date, taskId: string, description?: string, outcome: TaskFinishedOutcome, correction?: boolean }
       | { type: 'task_lost', at: Date, taskId: string, description?: string }
       /**
        * A background-work launch (R2): recorded by the {@link

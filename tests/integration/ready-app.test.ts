@@ -668,7 +668,7 @@ describe('an application whose bot becomes ready', () => {
         expect(prompts(conversation)).toEqual([expect.stringContaining('Hello Izzy')]);
     });
 
-    test('unanswered messages and undelivered replies are recovered at a start that cannot read the list of the channels', async () => {
+    test('unanswered messages, undelivered replies and lost tasks are recovered at a start that cannot read the list of the channels', async () => {
         await build();
         await becomeReady();
         discord.say('Hello Izzy');
@@ -678,12 +678,15 @@ describe('an application whose bot becomes ready', () => {
         const before = new SessionJournalBackend(db);
         await before.append('conversation', { type: 'envelope_submitted', envelopeId: 'env-lost', kind: 'discord', channelId: DM, at });
         await before.append('conversation', { type: 'turn_completed', envelopeId: 'env-lost', kind: 'discord', responseText: 'The photos are ready', at });
+        await before.append('conversation', { type: 'task_started', taskId: 'task-1', description: 'Index the photos', at });
         const err = new Error('disk I/O error');
         jest.spyOn(ChannelRegistryBackend.prototype, 'getAllChannels').mockImplementation(() => {
             throw err;
         });
 
-        expect(await answerAll(await becomeReady())).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('Replies redelivered for you')]);
+        const told = await answerAll(await becomeReady());
+        expect(told).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('Replies redelivered for you')]);
+        expect(told[1]).toMatch(/Background tasks lost at restart[^#]*Index the photos/);
         expect(discord.posts).toEqual([{ channel: DM, content: 'The photos are ready' }]);
         expect(mockLogger.error.mock.calls).toContainEqual([{ err, msg: 'Cannot search for missed messages at the start: the next search has to find them' }]);
     });

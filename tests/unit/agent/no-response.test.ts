@@ -4,7 +4,7 @@ import {
     hasSentinel,
     stripSentinel,
     processResponse
-} from '../../../../../src/integrations/discord/channel-registry/sentinel';
+} from '@/agent/no-response';
 
 describe('sentinel utility', () => {
     describe('NO_RESPONSE_SENTINEL constant', () => {

@@ -36,9 +36,9 @@ function userPromptSubmitInput(overrides: Partial<UserPromptSubmitHookInput> = {
     };
 }
 
-function statusWithTurn(turn: ConductorStatus['turn']): ConductorStatus {
+function statusWithTurn(turn: ConductorStatus['turn'], turnAhead: ConductorStatus['turnAhead'] = null): ConductorStatus {
     return {
-        role: 'conversation', sessionId: 'sess-1', lifecycle: 'open', queueLength: 0, turn,
+        role: 'conversation', sessionId: 'sess-1', lifecycle: 'open', queueLength: 0, turn, turnAhead,
     };
 }
 
@@ -100,6 +100,31 @@ describe('createTaskLaunchHooks', () => {
                 taskId: 'agent-X', toolUseId: 'tool-T', toolName: 'Agent', envelopeId: 'env-1', kind: 'discord', channelId: 'chan-1', authorId: 'user-1', description: 'run a background thing',
             });
             expect(h.record.mock.calls[0][0].launchedAt).toEqual(new Date(FAKE_NOW_MS));
+        });
+
+        it('records the launch for the task\'s turn that runs ahead of a waiting message, not for the message (#304)', async () => {
+            const h = build();
+            h.status.mockReturnValue(statusWithTurn(
+                { kind: 'discord', channelId: createChannelId('chan-1'), envelopeId: 'env-1', authorId: createUserId('user-1') },
+                { kind: 'task', channelId: createChannelId('chan-task'), envelopeId: 'env-task', authorId: createUserId('user-task') }
+            ));
+
+            await getHook(h.hooks, 'PostToolUse')(postToolUseInput(), undefined, { signal: makeSignal() });
+
+            expect(h.record).toHaveBeenCalledTimes(1);
+            expect(h.record.mock.calls[0][0]).toMatchObject({ envelopeId: 'env-task', kind: 'task', channelId: 'chan-task', authorId: 'user-task' });
+        });
+
+        it('records no channel for a launch by a turn ahead whose own channel is unknown, rather than that of the waiting message (#304)', async () => {
+            const h = build();
+            h.status.mockReturnValue(statusWithTurn(
+                { kind: 'discord', channelId: createChannelId('chan-1'), envelopeId: 'env-1', authorId: createUserId('user-1') },
+                { kind: 'task', envelopeId: 'env-task' }
+            ));
+
+            await getHook(h.hooks, 'PostToolUse')(postToolUseInput(), undefined, { signal: makeSignal() });
+
+            expect(h.record.mock.calls[0][0]).toMatchObject({ envelopeId: 'env-task', kind: 'task', channelId: undefined, authorId: undefined });
         });
 
         it('records a Workflow launch, falling back to tool_input.prompt (capped) for the description when there is no description field', async () => {
