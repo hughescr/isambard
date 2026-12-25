@@ -130,7 +130,7 @@ Delivery is at least once. The reply is sent first and recorded after, so a cras
 
 The session chain is `startSessions` in `src/app/runtime.ts`:
 
-1. Open the conversation session: resume the last one, else start a fresh one, with 30 seconds for each attempt. If the fresh one fails too, the process exits with code 1. There is no fallback agent, and nothing starts Izzy again but a person.
+1. Open the conversation session: resume the last one, else start a fresh one, with 30 seconds for each attempt. If the fresh one fails too, the process exits with code 1. An identity that cannot be read in two attempts ends the start earlier, before the Discord login, with the same exit code; if only perch cannot read it, Izzy runs without perch. There is no fallback agent, and nothing starts Izzy again but a person.
 2. Replay the pending notices.
 3. Open the perch session. If this fails, Izzy runs without perch.
 4. Connect presence, task board, perch and message handling to the sessions.
