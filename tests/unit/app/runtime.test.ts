@@ -1,5 +1,5 @@
 /**
- * The session supervisor (`src/app/runtime.ts`): conductor open under a timeout with the per-role
+ * The session supervisor (`src/app/runtime.ts`): conductor open with the per-role
  * failure policy, cross-session shutdown over exactly the sessions that opened, boot-time crash
  * recovery through a host adapter, and the `startSessions` readiness sequence.
  */
@@ -9,7 +9,6 @@ import { FakeClock } from '../../helpers/fake-clock';
 import * as agentModule from '@/agent';
 import type { BootRecoveryAdapter, BootRecoveryRuntime, JournalEntry, SessionOpenOutcome } from '@/agent';
 import {
-    CONDUCTOR_OPEN_TIMEOUT_MS,
     RECOVERY_WINDOW_MS,
     createBootRecoveryRuntime,
     createProducerJoin,
@@ -47,8 +46,7 @@ async function flush(count = 20): Promise<void> {
 function makeJournal(entries: JournalEntry[] = []) {
     return {
         append:    mock(() => undefined),
-        flush:     mock(async () => undefined),
-        readSince: mock(async (_sinceMs: number) => entries),
+        readSince: mock((_sinceMs: number) => entries),
     };
 }
 
@@ -212,10 +210,6 @@ describe('createSessionSupervisor.openSessions: cancellation', () => {
 });
 
 describe('session supervisor constants', () => {
-    test('CONDUCTOR_OPEN_TIMEOUT_MS is 30 seconds', () => {
-        expect(CONDUCTOR_OPEN_TIMEOUT_MS).toBe(30_000);
-    });
-
     test('RECOVERY_WINDOW_MS is 24 hours', () => {
         expect(RECOVERY_WINDOW_MS).toBe(86_400_000);
     });
@@ -257,39 +251,18 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         expect(logger.error).toHaveBeenCalledWith({ error: undefined, msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
     });
 
-    test('a conversation open that never settles times out at 30s and exits 1', async () => {
-        const conversation = { conductor: makeConductor(never), journal: makeJournal() };
-        const { supervisor, clock, exit, logger, perch } = build({ conversation });
+    test('sets no limit of its own on the opens: the conductor limits each attempt (#303)', async () => {
+        const ready = deferred<OpenResult>();
+        const conversation = { conductor: makeConductor(() => ready.promise), journal: makeJournal() };
+        const { supervisor, clock, exit } = build({ conversation });
 
         const opening = supervisor.openSessions();
         await flush();
-        clock.advance(29_999);
-        await flush();
+        expect(clock.pending()).toBe(0);
+
+        ready.resolve({ sessionId: 'sess', resumed: false });
+        expect(await opening).toEqual({ conversation: 'open', perch: 'open' });
         expect(exit).not.toHaveBeenCalled();
-
-        clock.advance(1);
-        const outcome = await opening;
-
-        expect(outcome).toEqual({ conversation: 'failed', perch: 'absent' });
-        expect(exit).toHaveBeenCalledWith(1);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'conductor.open() timed out', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
-        expect(perch.conductor.open).not.toHaveBeenCalled();
-    });
-
-    test('a custom openTimeoutMs bounds the conversation open', async () => {
-        const conversation = { conductor: makeConductor(never), journal: makeJournal() };
-        const { supervisor, clock, exit } = build({ conversation, openTimeoutMs: 5 });
-
-        const opening = supervisor.openSessions();
-        await flush();
-        clock.advance(4);
-        await flush();
-        expect(exit).not.toHaveBeenCalled();
-
-        clock.advance(1);
-        await opening;
-
-        expect(exit).toHaveBeenCalledWith(1);
     });
 });
 
@@ -410,24 +383,6 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         expect(logger.error).toHaveBeenCalledWith({ error: 'perch plain', msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
     });
 
-    test('a perch open that never settles times out and disables perch', async () => {
-        const perch = { conductor: makeConductor(never), journal: makeJournal() };
-        const { supervisor, clock, exit, logger } = build({ perch });
-
-        const opening = supervisor.openSessions();
-        await flush();
-        clock.advance(29_999);
-        await flush();
-        expect(logger.error).not.toHaveBeenCalled();
-
-        clock.advance(1);
-        const outcome = await opening;
-
-        expect(outcome).toEqual({ conversation: 'open', perch: 'disabled' });
-        expect(exit).not.toHaveBeenCalled();
-        expect(logger.error).toHaveBeenCalledWith({ error: 'perch conductor.open() timed out', msg: 'Perch conductor open() failed — perch disabled for this process, no restart' });
-    });
-
     test('perch opens only after the conversation open has resolved', async () => {
         const conversationOpen = deferred<OpenResult>();
         const conversation = { conductor: makeConductor(() => conversationOpen.promise), journal: makeJournal() };
@@ -473,7 +428,7 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(supervisor.shutdown).toBeUndefined();
     });
 
-    test('with both sessions open, run() stops ingress first, then shuts down conversation then perch, then flushes both journals once', async () => {
+    test('with both sessions open, run() stops ingress first, then shuts down conversation then perch', async () => {
         const { supervisor, stopIngress, conversation, perch, logger } = build();
         const order: string[] = [];
         stopIngress.mockImplementation(() => {
@@ -493,8 +448,6 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(order).toEqual(['stopIngress', 'conversation.shutdown', 'perch.shutdown']);
         expect(conversation.conductor.shutdown).toHaveBeenCalledWith({ turnWaitMs: 7000, deadlineMs: 9000 });
         expect(perch.conductor.shutdown).toHaveBeenCalledWith({ turnWaitMs: 7000, deadlineMs: 9000 });
-        expect(conversation.journal.flush).toHaveBeenCalledTimes(1);
-        expect(perch.journal.flush).toHaveBeenCalledTimes(1);
         expect(logger.info).toHaveBeenCalledWith({ forced: false, sessionCount: 2, msg: 'Shutdown sequence complete' });
     });
 
@@ -518,17 +471,20 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
     });
 
-    test('joins producers after closing conductors but before the shared journal flush', async () => {
+    test('joins producers after closing conductors, and run() waits for them', async () => {
         const gate = deferred<void>();
         const { supervisor, conversation, perch } = build({ joinProducers: () => gate.promise });
         await supervisor.openSessions();
-        const stopping = supervisor.shutdown!.run();
+        let settled = false;
+        const stopping = supervisor.shutdown!.run().finally(() => {
+            settled = true;
+        });
         await flush();
+        expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
         expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
-        expect(conversation.journal.flush).not.toHaveBeenCalled();
+        expect(settled).toBe(false);
         gate.resolve();
         await expect(stopping).resolves.toEqual({ forced: false });
-        expect(conversation.journal.flush).toHaveBeenCalledTimes(1);
     });
 
     test('names the shutdown sessions conversation then perch', async () => {
@@ -541,7 +497,7 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(createShutdownSpy.mock.calls[0][0].sessions.map(session => session.name)).toEqual(['conversation', 'perch']);
     });
 
-    test('with perch disabled, run() covers only the conversation session and journal', async () => {
+    test('with perch disabled, run() covers only the conversation session', async () => {
         const perch = { conductor: makeConductor(() => Promise.reject(new Error('perch boom'))), journal: makeJournal() };
         const { supervisor, conversation, logger } = build({ perch });
         await supervisor.openSessions();
@@ -549,9 +505,7 @@ describe('createSessionSupervisor.shutdown', () => {
         await supervisor.shutdown!.run();
 
         expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
-        expect(conversation.journal.flush).toHaveBeenCalledTimes(1);
         expect(perch.conductor.shutdown).not.toHaveBeenCalled();
-        expect(perch.journal.flush).not.toHaveBeenCalled();
         expect(logger.info).toHaveBeenCalledWith({ forced: false, sessionCount: 1, msg: 'Shutdown sequence complete' });
     });
 
@@ -562,7 +516,6 @@ describe('createSessionSupervisor.shutdown', () => {
         await supervisor.shutdown!.run();
 
         expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
-        expect(perch.journal.flush).toHaveBeenCalledTimes(1);
     });
 
     test('with nothing opened, shutdown stays undefined', async () => {
@@ -570,58 +523,6 @@ describe('createSessionSupervisor.shutdown', () => {
         await supervisor.openSessions();
 
         expect(supervisor.shutdown).toBeUndefined();
-    });
-
-    test('a rejecting conversation journal flush still flushes the perch journal', async () => {
-        const { supervisor, conversation, perch } = build();
-        conversation.journal.flush.mockImplementation(() => Promise.reject(new Error('journal down')));
-        await supervisor.openSessions();
-
-        await expect(supervisor.shutdown!.run()).resolves.toEqual({ forced: false });
-
-        expect(perch.journal.flush).toHaveBeenCalledTimes(1);
-    });
-
-    test('run() waits for both journal flushes before resolving', async () => {
-        const { supervisor, conversation, perch } = build();
-        const conversationFlush = deferred<undefined>();
-        const perchFlush = deferred<undefined>();
-        conversation.journal.flush.mockImplementation(() => conversationFlush.promise);
-        perch.journal.flush.mockImplementation(() => perchFlush.promise);
-        await supervisor.openSessions();
-
-        let settled = false;
-        const running = supervisor.shutdown!.run().then(() => {
-            settled = true;
-            return undefined;
-        });
-        conversationFlush.resolve(undefined);
-        await flush();
-        expect(settled).toBe(false);
-
-        perchFlush.resolve(undefined);
-        await running;
-        expect(settled).toBe(true);
-    });
-
-    test('run() still waits for the perch journal flush after the conversation flush rejects', async () => {
-        const { supervisor, conversation, perch } = build();
-        const perchFlush = deferred<undefined>();
-        conversation.journal.flush.mockImplementation(() => Promise.reject(new Error('journal down')));
-        perch.journal.flush.mockImplementation(() => perchFlush.promise);
-        await supervisor.openSessions();
-
-        let settled = false;
-        const running = supervisor.shutdown!.run().then(() => {
-            settled = true;
-            return undefined;
-        });
-        await flush(50);
-        expect(settled).toBe(false);
-
-        perchFlush.resolve(undefined);
-        await running;
-        expect(settled).toBe(true);
     });
 
     test('arms each conductor deadline before the outer deadline can release storage', async () => {
@@ -681,7 +582,7 @@ describe('createBootRecoveryRuntime', () => {
         expect(loaded.recovery.undelivered.map(({ envelopeId }) => envelopeId)).toEqual(['env-1', 'env-2']);
     });
 
-    test('runBoot runs the boot sequence over the given journal: one flush, one gate open', async () => {
+    test('runBoot runs the boot sequence with one gate open', async () => {
         const journal = makeJournal();
         const logger = makeLogger();
         const runtime = createBootRecoveryRuntime(journal, new FakeClock(), logger, new Date(0));
@@ -698,12 +599,10 @@ describe('createBootRecoveryRuntime', () => {
         });
 
         expect(result).toEqual({ replayedCount: 1, catchUpSubmitted: false });
-        expect(journal.flush).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledWith(new Set(['m-1']));
         expect(logger.info).toHaveBeenNthCalledWith(1, { redeliveryAttemptCount: 0, replayedCount: 1, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
-        expect(logger.info).toHaveBeenNthCalledWith(2, { msg: 'Boot recovery: journal flushed' });
-        expect(logger.info).toHaveBeenNthCalledWith(3, { replayedCount: 1, msg: 'Boot recovery: ingress gate opened' });
+        expect(logger.info).toHaveBeenNthCalledWith(2, { replayedCount: 1, msg: 'Boot recovery: ingress gate opened' });
     });
 });
 

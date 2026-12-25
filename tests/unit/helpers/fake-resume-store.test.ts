@@ -2,56 +2,56 @@ import { describe, expect, it } from 'bun:test';
 import { FakeResumeStore } from '../../helpers/fake-resume-store';
 
 describe('FakeResumeStore', () => {
-    it('load() resolves undefined for a role nothing was ever saved for', async () => {
+    it('load() returns undefined for a role nothing was ever saved for', () => {
         const store = new FakeResumeStore();
 
-        await expect(store.load('conversation')).resolves.toBeUndefined();
+        expect(store.load('conversation')).toBeUndefined();
     });
 
-    it('save() then load() resolves the saved id for that role', async () => {
+    it('save() then load() returns the saved id for that role', () => {
         const store = new FakeResumeStore();
 
-        await store.save('conversation', 'sess-1');
+        store.save('conversation', 'sess-1');
 
-        await expect(store.load('conversation')).resolves.toBe('sess-1');
+        expect(store.load('conversation')).toBe('sess-1');
     });
 
-    it('a later save() for the same role overwrites the earlier id', async () => {
+    it('a later save() for the same role overwrites the earlier id', () => {
         const store = new FakeResumeStore();
-        await store.save('conversation', 'sess-1');
+        store.save('conversation', 'sess-1');
 
-        await store.save('conversation', 'sess-2');
+        store.save('conversation', 'sess-2');
 
-        await expect(store.load('conversation')).resolves.toBe('sess-2');
+        expect(store.load('conversation')).toBe('sess-2');
     });
 
-    it('conversation and perch roles are stored independently', async () => {
+    it('conversation and perch roles are stored independently', () => {
         const store = new FakeResumeStore();
 
-        await store.save('conversation', 'sess-conv');
-        await store.save('perch', 'sess-perch');
+        store.save('conversation', 'sess-conv');
+        store.save('perch', 'sess-perch');
 
-        await expect(store.load('conversation')).resolves.toBe('sess-conv');
-        await expect(store.load('perch')).resolves.toBe('sess-perch');
+        expect(store.load('conversation')).toBe('sess-conv');
+        expect(store.load('perch')).toBe('sess-perch');
     });
 
-    it('scriptSaveRejection() makes the next save() reject and leaves the store unchanged', async () => {
+    it('scriptSaveFailure() makes the next save() throw and leaves the store unchanged', () => {
         const store = new FakeResumeStore();
-        const failure = new Error('database throttled');
-        store.scriptSaveRejection(failure);
+        const failure = new Error('the database is busy');
+        store.scriptSaveFailure(failure);
 
-        await expect(store.save('conversation', 'sess-1')).rejects.toBe(failure);
+        expect(() => store.save('conversation', 'sess-1')).toThrow(failure);
 
-        await expect(store.load('conversation')).resolves.toBeUndefined();
+        expect(store.load('conversation')).toBeUndefined();
     });
 
-    it('scriptSaveRejection(undefined) clears a scripted rejection so save() succeeds again', async () => {
+    it('scriptSaveFailure(undefined) clears a scripted failure so save() succeeds again', () => {
         const store = new FakeResumeStore();
-        store.scriptSaveRejection(new Error('down'));
-        store.scriptSaveRejection(undefined);
+        store.scriptSaveFailure(new Error('down'));
+        store.scriptSaveFailure(undefined);
 
-        await store.save('conversation', 'sess-1');
+        store.save('conversation', 'sess-1');
 
-        await expect(store.load('conversation')).resolves.toBe('sess-1');
+        expect(store.load('conversation')).toBe('sess-1');
     });
 });

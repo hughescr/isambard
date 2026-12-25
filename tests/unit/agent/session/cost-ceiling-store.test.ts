@@ -68,7 +68,7 @@ describe('createCostCeilingStore — load', () => {
         let sinceMsSeen: number | undefined;
         journal.readSince = (sinceMs: number) => {
             sinceMsSeen = sinceMs;
-            return Promise.resolve([]);
+            return [];
         };
 
         await store.load();

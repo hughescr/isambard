@@ -481,8 +481,8 @@ describe('an application whose bot becomes ready', () => {
     test('with perch on, each session resumes its own id, and saves and journals under its own role', async () => {
         await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
         const saved = new SessionResumeBackend(db);
-        await saved.setSessionIdForRole('conversation', SESSION);
-        await saved.setSessionIdForRole('perch', PERCH_SESSION);
+        await saved.save('conversation', SESSION);
+        await saved.save('perch', PERCH_SESSION);
 
         const conversation = await startOpening();
         conversation.emit(frames.init(SESSION));

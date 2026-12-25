@@ -129,7 +129,7 @@ Delivery is at least once. The reply is sent first and recorded after, so a cras
 
 The session chain is `startSessions` in `src/app/runtime.ts`:
 
-1. Open the conversation session. If this fails or takes too long, the process exits with code 1. There is no fallback agent, and nothing starts Izzy again but a person.
+1. Open the conversation session: resume the last one, else start a fresh one, with 30 seconds for each attempt. If the fresh one fails too, the process exits with code 1. There is no fallback agent, and nothing starts Izzy again but a person.
 2. Replay the pending notices.
 3. Open the perch session. If this fails, Izzy runs without perch.
 4. Connect presence, task board, perch and message handling to the sessions. The bot receives messages before that, from the moment it is ready: it saves the receipt of each one at once, and holds the message at the gate.
@@ -142,7 +142,7 @@ A session that is lost later and cannot be opened again has the same result: wit
 1. Session chain, reconnection loops, pollers, drainer, executor, reporter, subscriptions, email listener: no new work.
 2. The bot and the sessions together. New messages and clicks are refused, running turns may finish within a limit, their replies go out, and the Discord client closes.
 3. Browser, email preview and WildDuck client. They stay open until here, because a running turn may still use them.
-4. Journal writes, then the storage: expiry job, embedding worker, database last.
+4. The storage: expiry job, embedding worker, database last.
 5. Health registry.
 
 The stop has one deadline, `session.shutdownDeadlineMs`. Ten seconds after it, the process exits by force (`src/app/lifecycle.ts`). Work that is still running at the deadline is left behind and not cancelled, and the next start may repeat it.

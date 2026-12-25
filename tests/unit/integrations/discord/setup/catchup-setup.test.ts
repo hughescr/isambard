@@ -47,8 +47,7 @@ function makeFakeInboxManager(overrides: Record<string, unknown> = {}) {
 
 function makeFakeJournal(overrides: Record<string, unknown> = {}) {
     return {
-        readSince: mock(async () => []),
-        flush:     mock(async () => undefined),
+        readSince: mock(() => []),
         append:    mock(() => undefined),
         ...overrides,
     };
@@ -387,13 +386,11 @@ describe('runConductorInboxInit', () => {
         expect(inboxManager.setBotUserId).toHaveBeenCalledWith('the-bot-id');
     });
 
-    test('runs the boot sequence exactly once: journal flushed once and the ingress gate opened exactly once', async () => {
-        const journal = makeFakeJournal();
+    test('runs the boot sequence exactly once: the ingress gate opened exactly once', async () => {
         const ingressGate = makeFakeIngressGate();
 
-        await runConductorInboxInit(conductorParams({ journal, ingressGate: ingressGate as never }));
+        await runConductorInboxInit(conductorParams({ ingressGate: ingressGate as never }));
 
-        expect(journal.flush).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
     });
 
@@ -447,7 +444,7 @@ describe('runConductorInboxInit', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
             ]),
@@ -480,7 +477,7 @@ describe('runConductorInboxInit', () => {
             }),
         });
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-task', kind: 'task' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-task', responseText: 'a stale reply' },
             ]),
@@ -504,7 +501,7 @@ describe('runConductorInboxInit', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const routeToFallback = mock(async () => ({ targetChannelId: 'fallback-chan', shouldSend: true, content: '', isFallback: true }));
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-task', kind: 'task', channelId: 'chan-7' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-task', responseText: 'a stale reply' },
             ]),
@@ -522,7 +519,7 @@ describe('runConductorInboxInit', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const routeToFallback = mock(async () => ({ targetChannelId: 'fallback-chan', shouldSend: true, content: '', isFallback: true }));
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
@@ -539,7 +536,7 @@ describe('runConductorInboxInit', () => {
     test('a recovered mapped kind carrying a recorded origin sends to that origin', async () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-7'), messageIds: [] }));
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup', channelId: 'chan-7' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
@@ -555,7 +552,7 @@ describe('runConductorInboxInit', () => {
         spies.push(sendEnvelopeResponseSpy);
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-interrupted', kind: 'discord', channelId: 'chan-1' },
             ]),
         });
@@ -580,7 +577,7 @@ describe('runConductorInboxInit', () => {
             }),
         });
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-missing-channel', kind: 'catchup' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-missing-channel', responseText: 'a stale reply' },
             ]),
@@ -599,7 +596,7 @@ describe('runConductorInboxInit', () => {
         spies.push(sendEnvelopeResponseSpy);
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-no-text', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-no-text' },
             ]),
@@ -621,7 +618,7 @@ describe('runConductorInboxInit', () => {
             }),
         });
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
@@ -926,7 +923,7 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const discordCapability = { sendToChannel: mock(() => Promise.resolve({ status: 'sent' as const })) };
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
             ]),
@@ -998,7 +995,7 @@ describe('runConductorInboxInit', () => {
             const conductor = makeFakeConductor();
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'task_started', at: new Date(0), taskId: 'task-orphan', description: 'Summarize last week' },
                 ]),
             });
@@ -1020,7 +1017,7 @@ describe('runConductorInboxInit', () => {
             });
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-2'] }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'envelope_submitted', at: 0, envelopeId: 'env-partial', kind: 'discord', channelId: 'chan-1' },
                     { type: 'turn_completed', at: 1, envelopeId: 'env-partial', responseText: 'a stale reply' },
                 ]),
@@ -1047,7 +1044,7 @@ describe('runConductorInboxInit', () => {
             });
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'missing well-known channel' }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'envelope_submitted', at: 0, envelopeId: 'env-skipped', kind: 'catchup' },
                     { type: 'turn_completed', at: 1, envelopeId: 'env-skipped', responseText: 'not redelivered' },
                 ]),
@@ -1073,7 +1070,7 @@ describe('runConductorInboxInit', () => {
             warnSpy.mockClear();
             spies.push(warnSpy, spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-fails', kind: 'discord', channelId: 'chan-1' },
                     { type: 'turn_completed', at: new Date(1), envelopeId: 'env-fails', responseText: 'first reply' },
                     { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-succeeds', kind: 'discord', channelId: 'chan-1' },
@@ -1096,7 +1093,7 @@ describe('runConductorInboxInit', () => {
             const conductor = makeFakeConductor();
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
                     { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
                 ]),
@@ -1126,7 +1123,7 @@ describe('runConductorInboxInit', () => {
                 .mockResolvedValueOnce({ kind: 'committed', disposition: 'queued', channelId: createChannelId('channel-1'), outboxIds: ['outbox-1'] })
                 .mockResolvedValueOnce({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }));
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-queued', kind: 'discord', channelId: 'chan-1' },
                     { type: 'turn_completed', at: new Date(1), envelopeId: 'env-queued', responseText: 'queued reply' },
                     { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-sent', kind: 'discord', channelId: 'chan-1' },
@@ -1159,7 +1156,7 @@ describe('runConductorInboxInit', () => {
                 callOrder.push('markEventsSeen');
             });
             const journal = makeFakeJournal({
-                readSince: mock(async () => [
+                readSince: mock(() => [
                     { type: 'turn_completed', at: new Date(12_345), envelopeId: 'env-1' },
                 ]),
             });
@@ -1512,7 +1509,7 @@ describe('catchup setup mutation witnesses', () => {
         const firstReply = 'x'.repeat(201);
         const expectedPreview = `${'x'.repeat(199)}…`;
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'envelope_submitted', at: 0, envelopeId: 'first', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: new Date(1), envelopeId: 'first', responseText: firstReply },
                 { type: 'envelope_submitted', at: 2, envelopeId: 'second', kind: 'discord', channelId: 'chan-1' },
@@ -1624,7 +1621,7 @@ describe('catchup setup mutation witnesses', () => {
     test('an events mark seeded from a journal boundary at the epoch is used as-is, not replaced by the fallback window', async () => {
         const contextPolicy = makeFakeContextPolicy();
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'turn_completed', at: new Date(0), envelopeId: 'env-epoch' },
             ]),
         });
@@ -1743,7 +1740,7 @@ describe('catchup setup mutation witnesses', () => {
     test('uses an explicit empty boot task snapshot instead of stale recovery tasks', async () => {
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
-            readSince: mock(async () => [
+            readSince: mock(() => [
                 { type: 'task_started', at: new Date(0), taskId: 'task-orphan', description: 'stale task' },
             ]),
         });

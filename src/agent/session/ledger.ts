@@ -338,9 +338,8 @@ function stopForegroundTasks(ledger: Ledger, at: Date): Ledger {
  * both update `turn.phase` (see {@link applyPhaseToOpenTurn}).
  *
  * The null-turn branch is now a defensive backstop rather than a routine path: `conductor.ts`
- * dispatches `spontaneous_turn_opened` before an assistant frame reaches this reducer for BOTH
- * ways a turn can start unbidden — the ordinary spontaneous open, and a frame landing in the
- * `awaitingTurnEnd` window where the conductor declines to claim `currentTurn`. Do not delete
+ * dispatches `spontaneous_turn_opened` before the assistant frame of a turn that starts unbidden
+ * reaches this reducer. Do not delete
  * it: a ledger fed frames by anything that does not observe that protocol (a future driver, a
  * replay) would otherwise silently drop the whole turn, and the phase it mints here is what
  * keeps presence honest in that case.
@@ -1049,9 +1048,9 @@ function reduceSdkFrame(ledger: Ledger, frame: SDKMessage, at: Date): Ledger {
 /**
  * Opens the bare notification turn the conductor just minted an id for. Returns `ledger` by
  * reference when a turn is already open: the conductor's one-turn-in-flight invariant makes that
- * unreachable in the ordinary path, but a frame that arrived during `awaitingTurnEnd` can have
+ * unreachable from there, but a ledger fed by anything else can have
  * opened a turn through {@link reduceAssistantFrame} already — in which case the ledger's turn
- * (which presence reads) stays authoritative and the conductor's newer id is simply unused.
+ * (which presence reads) stays authoritative and the newer id is simply unused.
  */
 function reduceSpontaneousTurnOpened(ledger: Ledger, turnId: string, at: Date): Ledger {
     if(ledger.turn !== null) {

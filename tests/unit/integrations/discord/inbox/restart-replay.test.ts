@@ -1176,22 +1176,22 @@ describe('messages found again after a restart', () => {
                 }
                 return { status: end, envelopeId: envelope.id, response: end === 'completed' ? '' : null };
             });
-            const journal = {
-                readSince: async () => {
-                    await arrive(afterLoad);
-                    return [];
-                },
-                flush: async () => undefined,
-            };
+            const recovery = createBootRecoveryRuntime({ readSince: () => [] }, systemClock, logger, new Date());
             await runConductorInboxInit({
                 inboxManager:          inbox,
                 readyClient:           fakeClient(),
                 perchConfig:           undefined,
                 ingressGate:           gate,
                 conversationConductor: { submit, appendWithoutTurn: () => undefined } as unknown as Conductor,
-                recoveryRuntime:       createBootRecoveryRuntime(journal, systemClock, logger, new Date()),
-                responseRouter:        {} as ResponseRouter,
-                discordCapability:     {} as DiscordCapability,
+                recoveryRuntime:       {
+                    ...recovery,
+                    loadRecovery: async () => {
+                        await arrive(afterLoad);
+                        return recovery.loadRecovery();
+                    },
+                },
+                responseRouter:    {} as ResponseRouter,
+                discordCapability: {} as DiscordCapability,
             });
             return { live, prompts, unread: inbox.getChannelMessages(general).map(message => message.id) };
         }

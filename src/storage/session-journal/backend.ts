@@ -40,10 +40,10 @@ export class SessionJournalBackend {
      * entry as JSON, and the expiry is `ttlDays` after the moment of the write. The JSON text that
      * will be stored is validated with {@link journalEntrySchema} first — the check `readSince`
      * applies — so a value `JSON.stringify` would silently turn into `null` (a NaN or infinite
-     * `totalUsd`) rejects with the `ZodError` and inserts nothing. It also rejects on a database
-     * failure, or with a `RangeError` for an `at` that is not a valid date.
+     * `totalUsd`) throws the `ZodError` and inserts nothing. It also throws on a database
+     * failure, and a `RangeError` for an `at` that is not a valid date.
      */
-    async append(role: SessionRole, entry: JournalEntry, ttlDays = DEFAULT_TTL_DAYS): Promise<void> {
+    append(role: SessionRole, entry: JournalEntry, ttlDays = DEFAULT_TTL_DAYS): void {
         const at = entry.at.toISOString();
         const text = JSON.stringify(entry);
         const decoded = decodeEntry(text);
@@ -67,7 +67,7 @@ export class SessionJournalBackend {
      * one `logger.warn` rather than aborting the whole read — a single corrupt row must not block
      * crash recovery.
      */
-    async readSince(role: SessionRole, sinceIso: string): Promise<JournalEntry[]> {
+    readSince(role: SessionRole, sinceIso: string): JournalEntry[] {
         const rows = this.db.query<JournalRow, { role: string, since: string }>(
             'SELECT entry FROM session_journal WHERE role = $role AND at >= $since ORDER BY at, id'
         ).all({ role, since: sinceIso });

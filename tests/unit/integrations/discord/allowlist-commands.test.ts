@@ -93,11 +93,6 @@ function getEmbedFields(editReply: Mock<(...args: unknown[]) => Promise<void>>):
     return arg.embeds.flatMap(e => e.data.fields ?? []);
 }
 
-function getFirstEmbed(editReply: Mock<(...args: unknown[]) => Promise<void>>): EmbedBuilder {
-    const arg = editReply.mock.calls[0]?.[0] as { embeds: [EmbedBuilder, ...EmbedBuilder[]] };
-    return arg.embeds[0];
-}
-
 function makeContact(overrides: Partial<Contact> = {}): Contact {
     return {
         personId:    createPersonId('alice'),
@@ -313,142 +308,6 @@ describe('AllowlistCommandHandler - list', () => {
         expect(arg.content).toContain('empty');
     });
 
-    test('shows contact displayName as embed field name', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.name).toContain('Alice Doe');
-    });
-
-    test('shows entry notes and contact notes when both are present', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }], notes: 'Friend from college' });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command', notes: 'Migrated from email allowlist' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toContain('Allowlist: Migrated from email allowlist');
-        expect(fields[0]?.value).toContain('Contact: Friend from college');
-    });
-
-    test('shows only entry notes when contact has no notes', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command', notes: 'Trusted partner' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email\nAllowlist: Trusted partner');
-    });
-
-    test('does not show Allowlist: line when entry has no notes', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        // Entry has no notes field
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email');
-    });
-
-    test('separates parts (personId, platforms, allowlist notes, contact notes) with newlines', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }], notes: 'Contact note' });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command', notes: 'Allowlist note' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        // All parts should appear separated by newlines (not concatenated)
-        expect(fields[0]?.value).toContain('\n📩 email');
-        expect(fields[0]?.value).toContain('\nAllowlist: Allowlist note');
-        expect(fields[0]?.value).toContain('\nContact: Contact note');
-        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email\nAllowlist: Allowlist note\nContact: Contact note');
-    });
-
-    test('creates a separate embed field per entry', async () => {
-        const aliceContact = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const bobContact   = makeContact({ personId: createPersonId('bob'), displayName: 'Bob Smith', identifiers: [{ platform: 'email' as const, value: 'bob@example.com' }] });
-
-        const aliceId = aliceContact.personId;
-        const bobId   = bobContact.personId;
-
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [
-                { personId: aliceId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' },
-                { personId: bobId,   addedAt: '2024-01-02T00:00:00Z', addedBy: 'discord-command' },
-            ]),
-        });
-
-        // Return different contact based on personId
-        const getContact = mock(async (id: string) => {
-            if(id === aliceId) {
-                return aliceContact;
-            }
-            return bobContact;
-        });
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields).toHaveLength(2);
-        expect(fields[0]?.name).toBe('Alice Doe');
-        expect(fields[1]?.name).toBe('Bob Smith');
-    });
-
-    test('shows "(contact not found)" for orphaned personId', async () => {
-        const personId  = createPersonId('orphan');
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(undefined); // contact not found
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.name).toBe('orphan');
-        expect(fields[0]?.value).toContain('contact not found');
-    });
-
     test('replies with error message when list() throws', async () => {
         const allowlist = createMockPersonAllowlist({
             list: mock(async () => { throw new Error('database failure'); }),
@@ -464,426 +323,78 @@ describe('AllowlistCommandHandler - list', () => {
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), msg: 'Failed to list allowlist entries' }));
     });
+});
 
-    test('shows Person: label with code-formatted personId', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
+describe('AllowlistCommandHandler - list rendering', () => {
+    const email = { platform: 'email', value: 'alice@example.com' } as const;
+    const name = { platform: 'name', value: 'Alice' } as const;
+    const nickname = { platform: 'nickname', value: 'Ali' } as const;
+    const entry = { personId: createPersonId('alice'), addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' };
+
+    test.each([
+        ['no notes or nicknames', [email], {}, {}, 'Alice Doe', 'Person: `alice`\n📩 email'],
+        ['both notes, on separate lines', [email], { notes: 'Allowlist note' }, { notes: 'Contact note' }, 'Alice Doe', 'Person: `alice`\n📩 email\nAllowlist: Allowlist note\nContact: Contact note'],
+        ['only allowlist notes', [email], { notes: 'Trusted partner' }, {}, 'Alice Doe', 'Person: `alice`\n📩 email\nAllowlist: Trusted partner'],
+        ['only contact notes', [email], {}, { notes: 'Contact note' }, 'Alice Doe', 'Person: `alice`\n📩 email\nContact: Contact note'],
+        ['known platforms', [email, { platform: 'discord', value: '12345' }, { platform: 'bsky', value: 'alice.bsky.social' }], {}, {}, 'Alice Doe', 'Person: `alice`\n📩 email  🤖 discord  🦋 bsky'],
+        ['duplicate platforms', [email, { platform: 'email', value: 'alice2@example.com' }], {}, {}, 'Alice Doe', 'Person: `alice`\n📩 email'],
+        ['filtered name and single nickname', [name, nickname, email], {}, {}, 'Alice Doe (nickname: Ali)', 'Person: `alice`\n📩 email'],
+        ['multiple nicknames', [nickname, { platform: 'nickname', value: 'Ally' }, email], {}, {}, 'Alice Doe (nicknames: Ali, Ally)', 'Person: `alice`\n📩 email'],
+        ['unknown platform', [{ platform: 'phone' as unknown as 'email', value: '+15551234567' }], {}, {}, 'Alice Doe', 'Person: `alice`\nphone'],
+        ['one-character platform', [{ platform: 'x' as unknown as 'email', value: 'alice' }], {}, {}, 'Alice Doe', 'Person: `alice`\nx'],
+        ['all platforms filtered', [name, nickname], {}, {}, 'Alice Doe (nickname: Ali)', 'Person: `alice`'],
+    ] as const)('renders an entry with %s', async (_label, identifiers, entryOverrides, contactOverrides, fieldName, value) => {
+        const allowlist = createMockPersonAllowlist({ list: mock(async () => [{ ...entry, ...entryOverrides }]) });
+        const { backend, getContact } = createMockContactBackend(makeContact({ identifiers: [...identifiers], ...contactOverrides }));
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
 
-        await handler.handle(asChatInput);
+        await new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID).handle(asChatInput);
 
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toContain('Person: `alice`');
-        expect(fields[0]?.value).not.toContain('</contact');
+        expect(getContact.mock.calls).toEqual([['alice']]);
+        expect(getEmbedFields(editReply)).toEqual([{ name: fieldName, value }]);
     });
 
-    test('shows emoji-prefixed platform badges for known platforms', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'email' as const,   value: 'alice@example.com' },
-                { platform: 'discord' as const, value: '12345' },
-                { platform: 'bsky' as const,    value: 'alice.bsky.social' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
+    test('renders one field per entry in order, including an orphan', async () => {
+        const bob = makeContact({ personId: createPersonId('bob'), displayName: 'Bob Smith' });
+        const orphan = createPersonId('orphan');
+        const allowlist = createMockPersonAllowlist({ list: mock(async () => [entry, { ...entry, personId: bob.personId }, { ...entry, personId: orphan }]) });
+        const contacts = new Map([[entry.personId, makeContact()], [bob.personId, bob]]);
+        const getContact = mock(async (id: PersonId) => contacts.get(id));
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
 
-        await handler.handle(asChatInput);
+        await new AllowlistCommandHandler(allowlist, { getContact } as unknown as ContactBackend, ADMIN_USER_ID).handle(asChatInput);
 
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toContain('📩 email');
-        expect(fields[0]?.value).toContain('🤖 discord');
-        expect(fields[0]?.value).toContain('📩 email  🤖 discord  🦋 bsky');
-        expect(fields[0]?.value).toContain('🦋 bsky');
+        expect(getContact.mock.calls).toEqual([[entry.personId], [bob.personId], [orphan]]);
+        expect(getEmbedFields(editReply)).toEqual([
+            { name: 'Alice Doe', value: 'Person: `alice`\n📩 email' },
+            { name: 'Bob Smith', value: 'Person: `bob`\n📩 email' },
+            { name: 'orphan', value: '_(contact not found)_' },
+        ]);
     });
 
-    test('de-duplicates platforms so each appears only once', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'email' as const, value: 'alice@example.com' },
-                { platform: 'email' as const, value: 'alice2@example.com' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        const emailMatches = fields[0]?.value.match(/📩 email/g);
-        expect(emailMatches).toHaveLength(1);
-    });
-
-    test('filters out name and nickname platforms from display', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'name' as const,     value: 'Alice' },
-                { platform: 'nickname' as const, value: 'Ali' },
-                { platform: 'email' as const,    value: 'alice@example.com' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).not.toContain('name');
-        expect(fields[0]?.value).not.toContain('nickname');
-        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email');
-    });
-
-    test('appends single nickname to display name', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'nickname' as const, value: 'Ali' },
-                { platform: 'email' as const,    value: 'alice@example.com' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.name).toBe('Alice Doe (nickname: Ali)');
-    });
-
-    test('appends multiple nicknames to display name', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'nickname' as const, value: 'Ali' },
-                { platform: 'nickname' as const, value: 'Ally' },
-                { platform: 'email' as const,    value: 'alice@example.com' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.name).toBe('Alice Doe (nicknames: Ali, Ally)');
-    });
-
-    test('does not append nicknames when none exist', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.name).toBe('Alice Doe');
-    });
-
-    test('shows unknown platform without emoji prefix', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [{ platform: 'phone' as unknown as 'email', value: '+15551234567' }],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toContain('phone');
-        // Should not have an emoji prefix — just the platform name
-        expect(fields[0]?.value).not.toMatch(/[🤖🦋📩] phone/u);
-    });
-
-    test('shows a single-character unknown platform without emoji prefix', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [{ platform: 'x' as unknown as 'email', value: 'alice' }],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        // One-character platform name is the shortest non-empty platformDisplay, pinning the
-        // lower boundary of the `length > 0` guard that adds the platform line.
-        const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toBe('Person: `alice`\nx');
-    });
-
-    test('omits platform line when all identifiers are filtered out', async () => {
-        const contact   = makeContact({
-            displayName: 'Alice Doe',
-            identifiers: [
-                { platform: 'name' as const,     value: 'Alice' },
-                { platform: 'nickname' as const, value: 'Ali' },
-            ],
-        });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const fields = getEmbedFields(editReply);
-        // Only the Person: line should appear (no platform line)
-        const lines = fields[0]?.value.split('\n') ?? [];
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toContain('Person:');
-    });
-
-    test('produces exactly 1 embed when there are exactly 25 entries', async () => {
-        const entries = Array.from({ length: 25 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(2, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
+    test.each([
+        [1, [1], '1 allowed person', undefined],
+        [3, [3], '3 allowed people', undefined],
+        [25, [25], '25 allowed people', undefined],
+        [26, [25, 1], '26 allowed people', undefined],
+        [250, [25, 25, 25, 25, 25, 25, 25, 25, 25, 25], '250 allowed people', undefined],
+        [251, [25, 25, 25, 25, 25, 25, 25, 25, 25, 25], '251 allowed people', '… and 1 more not shown'],
+        [300, [25, 25, 25, 25, 25, 25, 25, 25, 25, 25], '300 allowed people', '… and 50 more not shown'],
+    ] as const)('renders pagination and headers for %i entries', async (count, fieldsPerEmbed, description, footer) => {
+        const entries = Array.from({ length: count }, (_, index) => ({ ...entry, personId: createPersonId(`person-${index}`) }));
         const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
+        const getContact = async (personId: PersonId) => makeContact({ personId, displayName: personId });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
 
-        await handler.handle(asChatInput);
+        await new AllowlistCommandHandler(allowlist, { getContact } as unknown as ContactBackend, ADMIN_USER_ID).handle(asChatInput);
 
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds).toHaveLength(1);
-        expect(arg.embeds?.[0]?.data.fields).toHaveLength(25);
-    });
-
-    test('paginates into multiple embeds when more than 25 entries', async () => {
-        const entries = Array.from({ length: 26 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(2, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
-        const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds).toHaveLength(2);
-        expect(arg.embeds?.[0]?.data.fields).toHaveLength(25);
-        expect(arg.embeds?.[1]?.data.fields).toHaveLength(1);
-    });
-
-    test('first embed has title and description, subsequent embeds do not', async () => {
-        const entries = Array.from({ length: 26 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(2, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
-        const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds?.[0]?.data.title).toBe('Allowlist');
-        expect(arg.embeds?.[0]?.data.description).toBe('26 allowed people');
-        expect(arg.embeds?.[1]?.data.title).toBeUndefined();
-        expect(arg.embeds?.[1]?.data.description).toBeUndefined();
-    });
-
-    test('embed has green color', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const embed = getFirstEmbed(editReply);
-        expect(embed.data.color).toBe(GREEN);
-    });
-
-    test('description shows correct count and pluralization', async () => {
-        const contact   = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const personId  = contact.personId;
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [{ personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' }]),
-        });
-        const { backend } = createMockContactBackend(contact);
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const embed = getFirstEmbed(editReply);
-        expect(embed.data.description).toBe('1 allowed person');
-    });
-
-    test('description uses plural form for multiple entries', async () => {
-        const aliceContact = makeContact({ displayName: 'Alice Doe', identifiers: [{ platform: 'email' as const, value: 'alice@example.com' }] });
-        const bobContact   = makeContact({ personId: createPersonId('bob'), displayName: 'Bob Smith', identifiers: [{ platform: 'email' as const, value: 'bob@example.com' }] });
-        const carolContact = makeContact({ personId: createPersonId('carol'), displayName: 'Carol Lane', identifiers: [{ platform: 'email' as const, value: 'carol@example.com' }] });
-
-        const allowlist = createMockPersonAllowlist({
-            list: mock(async () => [
-                { personId: aliceContact.personId, addedAt: '2024-01-01T00:00:00Z', addedBy: 'discord-command' },
-                { personId: bobContact.personId,   addedAt: '2024-01-02T00:00:00Z', addedBy: 'discord-command' },
-                { personId: carolContact.personId, addedAt: '2024-01-03T00:00:00Z', addedBy: 'discord-command' },
-            ]),
-        });
-
-        const contacts = [aliceContact, bobContact, carolContact];
-        const getContact = mock(async (id: string) => contacts.find(c => c.personId === id));
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const embed = getFirstEmbed(editReply);
-        expect(embed.data.description).toBe('3 allowed people');
-    });
-
-    test('does not cap or add footer when exactly 250 entries (10 embeds)', async () => {
-        const entries = Array.from({ length: 250 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(3, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
-        const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds).toHaveLength(10);
-        expect(arg.embeds?.[9]?.data.footer).toBeUndefined();
-    });
-
-    test('caps at 10 embeds and adds overflow footer when 251 entries', async () => {
-        const entries = Array.from({ length: 251 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(3, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
-        const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds).toHaveLength(10);
-        expect(arg.embeds?.[9]?.data.footer?.text).toContain('1 more');
-    });
-
-    test('footer shows correct omitted count when 300 entries', async () => {
-        const entries = Array.from({ length: 300 }, (_, i) => ({
-            personId: createPersonId(`person-${String(i).padStart(3, '0')}`),
-            addedAt:  '2024-01-01T00:00:00Z',
-            addedBy:  'discord-command' as const,
-        }));
-        const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-
-        const getContact = mock(async (id: string): Promise<Contact> =>
-            makeContact({ personId: id as ReturnType<typeof createPersonId>, displayName: id, identifiers: [{ platform: 'email' as const, value: `${id}@example.com` }] })
-        );
-        const backend = { getContact } as unknown as ContactBackend;
-
-        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
-        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
-
-        await handler.handle(asChatInput);
-
-        const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
-        expect(arg.embeds).toHaveLength(10);
-        expect(arg.embeds?.[9]?.data.footer?.text).toContain('and 50 more');
+        const reply = editReply.mock.calls[0]?.[0] as { embeds: EmbedBuilder[] };
+        const embeds = reply.embeds.map(embed => embed.data);
+        expect(embeds.map(embed => embed.fields?.length)).toEqual([...fieldsPerEmbed]);
+        expect(embeds.flatMap(embed => embed.fields?.map(field => field.name))).toEqual(entries.slice(0, 250).map(({ personId }) => personId));
+        expect(embeds[0]).toMatchObject({ title: 'Allowlist', description, color: GREEN });
+        expect(embeds.slice(1).map(embed => [embed.title, embed.description])).toEqual(fieldsPerEmbed.slice(1).map(() => [undefined, undefined]));
+        expect(embeds.at(-1)?.footer?.text).toBe(footer);
     });
 });
 

@@ -19,13 +19,10 @@
  *     imports discord).
  *  2. Replay messages received but never handled before a crash (`replayUnhandled`), submitting
  *     them via the caller's `submitReplay` when there are any.
- *  3. Flush the shared journal, so every fact this boot sequence just recorded (deliveries,
- *     the replay envelope's own `envelope_submitted`) is durable before new live traffic is
- *     admitted.
- *  4. Open the ingress gate with the ids whose replay completed — always, even when nothing
+ *  3. Open the ingress gate with the ids whose replay completed — always, even when nothing
  *     replayed, so a boot with no crash-recovery work still starts draining buffered live
  *     messages. A buffered message whose replay did not complete drains too, as a live one.
- *  5. Submit the catch-up envelope, only when there is unread mail left after replay.
+ *  4. Submit the catch-up envelope, only when there is unread mail left after replay.
  *
  * @module agent/session/boot-sequence
  */
@@ -35,11 +32,6 @@ import type { RecoveryResult, UndeliveredEnvelope } from './recovery';
 /** The subset of {@link import('./recovery').RecoveryResult} this module reads. */
 export interface BootRecovery {
     undelivered: readonly UndeliveredEnvelope[]
-}
-
-/** The subset of {@link import('./ports').SessionJournal} this module needs. */
-export interface BootJournal {
-    flush: () => Promise<void>
 }
 
 /** The subset of the P10 ingress gate this module drives. */
@@ -90,7 +82,6 @@ export interface RunBootSequenceParams<TReplayedMessage extends { id: string }> 
      */
     unreadCount:     () => number
     ingressGate:     BootIngressGate
-    journal:         BootJournal
     /** Records durable completion milestones for boot recovery. */
     logger:          Pick<Logger, 'info'>
 }
@@ -122,8 +113,8 @@ export interface BootRecoveryLoad {
 export interface BootRecoveryRuntime {
     /** Reads the conversation journal's recovery window and recomputes recovery from it. */
     loadRecovery: () => Promise<BootRecoveryLoad>
-    /** Runs {@link runBootSequence} once over the conversation journal (the runtime supplies `journal`). */
-    runBoot:      <TReplayedMessage extends { id: string }>(params: Omit<RunBootSequenceParams<TReplayedMessage>, 'journal' | 'logger'>) => Promise<RunBootSequenceResult>
+    /** Runs {@link runBootSequence} once (the runtime supplies `logger`). */
+    runBoot:      <TReplayedMessage extends { id: string }>(params: Omit<RunBootSequenceParams<TReplayedMessage>, 'logger'>) => Promise<RunBootSequenceResult>
 }
 
 /** A host's replay/ingress-gate side of boot-time crash recovery, driven by the runtime once the conversation session has opened. */
@@ -141,7 +132,7 @@ export interface BootRecoveryAdapter {
 export async function runBootSequence<TReplayedMessage extends { id: string }>(
     params: RunBootSequenceParams<TReplayedMessage>
 ): Promise<RunBootSequenceResult> {
-    const { recovery, deliver, replayUnhandled, submitReplay, submitCatchUp, unreadCount, ingressGate, journal, logger } = params;
+    const { recovery, deliver, replayUnhandled, submitReplay, submitCatchUp, unreadCount, ingressGate, logger } = params;
 
     // The gate must open exactly once no matter what fails above it — a rejection here would
     // otherwise leave it in `buffering` forever, silently buffering every live message until a
@@ -163,9 +154,6 @@ export async function runBootSequence<TReplayedMessage extends { id: string }>(
             replayedIds = await submitReplay(replayed);
         }
         logger.info({ redeliveryAttemptCount: recovery.undelivered.length, replayedCount, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
-
-        await journal.flush();
-        logger.info({ msg: 'Boot recovery: journal flushed' });
     } finally {
         ingressGate.open(replayedIds);
         logger.info({ replayedCount: replayedIds.size, msg: 'Boot recovery: ingress gate opened' });

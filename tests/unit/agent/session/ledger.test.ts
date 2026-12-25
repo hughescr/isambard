@@ -153,10 +153,10 @@ describe('reduceLedger: sdk_frame assistant', () => {
     });
 
     // The id is not decoration: it must be the very expression the conductor mints through
-    // `bareNotificationTurnId`, because the reducer matches every `turn_synopsis` against the
+    // `beginSpontaneousTurn`, because the reducer matches every `turn_synopsis` against the
     // ledger's id and a mismatch is a silent drop — a bare `'notification'` here while the
     // conductor holds `notification-<ms>` is exactly how spontaneous turns lost their synopsis
-    // before (see conductor.ts's `bareNotificationTurnId` doc comment).
+    // before.
     it('mints the notification turn id as notification-<epochMs>, matching the conductor\'s own id', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('unsolicited'), at: T1 }));
 
@@ -171,7 +171,7 @@ describe('reduceLedger: spontaneous_turn_opened', () => {
         expect(ledger.turn).toEqual({ id: 'notification-1000', kind: 'notification', startedAt: T1, phase: null });
     });
 
-    it('returns the ledger by reference when a turn is already open (the awaitingTurnEnd id-skew window)', () => {
+    it('returns the ledger by reference when a turn is already open', () => {
         const open = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
 
         const ledger = reduceLedger(open, frozenEvent({ type: 'spontaneous_turn_opened', turnId: 'notification-2000', at: T2 }));

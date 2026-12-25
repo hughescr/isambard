@@ -151,7 +151,6 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     jevClassifierSpy:   ReturnType<typeof spyOn>
 } {
     const recordMemoryAccess = mock(async () => {});
-    const getSessionIdForRole = mock(async (_role: 'conversation' | 'perch') => undefined as string | undefined);
     const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
         start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
     });
@@ -222,7 +221,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
         spyOn(staticCheckpointModule, 'InboxManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.InboxManager>)),
         // @ts-expect-error - Mocking constructor
         spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({
-            getSessionIdForRole, setSessionIdForRole: mock(async () => undefined), clearSessionIdForRole: mock(async () => undefined),
+            load: mock(() => undefined), save: mock(() => undefined),
         } as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>)),
         // @ts-expect-error - Mocking constructor
         spyOn(staticChannelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryBackend>)),
@@ -779,9 +778,9 @@ describe('createApp', () => {
 
             const supervisorParams = supervisorSpy.mock.calls[0][0];
             expect(supervisorParams.conversation?.conductor).toBe(conversationConductor);
-            expect(typeof supervisorParams.conversation?.journal.flush).toBe('function');
+            expect(typeof supervisorParams.conversation?.journal.append).toBe('function');
             expect(supervisorParams.perch?.conductor).toBe(perchConductor);
-            expect(typeof supervisorParams.perch?.journal.flush).toBe('function');
+            expect(typeof supervisorParams.perch?.journal.append).toBe('function');
             const botOptions = createBotSpy.mock.calls[0]?.[0] as Record<string, unknown>;
             expect('journal' in botOptions).toBe(false);
             expect('perchJournal' in botOptions).toBe(false);
@@ -1157,7 +1156,9 @@ describe('createApp', () => {
         test('a boot-time journal read failure is logged and tolerated, never blocking startup', async () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const journalReadError = new Error('SQLite journal read failed');
-            spies.push(spyOn(staticStorageModule.SessionJournalBackend.prototype, 'readSince').mockRejectedValue(journalReadError));
+            spies.push(spyOn(staticStorageModule.SessionJournalBackend.prototype, 'readSince').mockImplementation(() => {
+                throw journalReadError;
+            }));
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });

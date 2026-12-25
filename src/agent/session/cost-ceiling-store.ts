@@ -4,8 +4,7 @@
  * import('./types').JournalEntry}; `load()` reads a bounded recent window and returns the latest
  * one, if any, for {@link import('./cost-ceiling').CostCeiling.restore} to rehydrate from at boot.
  *
- * Deliberately role-independent, unlike the P8 role-bound {@link
- * import('./resume-store').createResumeStore}: the cost ceiling tracks spend across both the
+ * Deliberately role-independent: the cost ceiling tracks spend across both the
  * conversation and perch conductors, so it is not itself scoped to either role's journal — the
  * composition root passes whichever role's already-constructed {@link
  * import('./ports').SessionJournal} it has in hand (its `readSince`/`append` are journaled to
@@ -52,7 +51,7 @@ export function createCostCeilingStore(params: CreateCostCeilingStoreParams): Co
         },
 
         async load(): Promise<CostCeilingSnapshot | undefined> {
-            const entries = await journal.readSince(clock.now() - LOOKBACK_MS);
+            const entries = journal.readSince(clock.now() - LOOKBACK_MS);
             const snapshots = entries.filter((entry): entry is Extract<JournalEntry, { type: 'cost_ceiling_snapshot' }> => entry.type === 'cost_ceiling_snapshot');
             const latest = snapshots.at(-1);
             if(latest === undefined) {

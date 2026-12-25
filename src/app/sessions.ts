@@ -129,7 +129,7 @@ const DEFAULT_BOOT_EVENTS_WINDOW_MS = 24 * 60 * 60 * 1000;
  * (#62): the `fresh` bundle the conductor builds for a reopen whose resume failed, but never a
  * later `compact` in that session. The handshake names the background tasks the reopen probably
  * cut off, and the host kept its queue, so such a bundle must not list the old session's tasks as
- * still running. The conductor builds it before the replacement's `finishOpen`, while the ledger
+ * still running. The conductor builds it before the replacement session starts, while the ledger
  * still lists the old tasks, so this has to key on the cause rather than on the ledger. (The
  * conductor never builds anything for a reopen whose resume succeeds, and passes no recovery for
  * a reopen at all.)
@@ -154,7 +154,7 @@ async function loadBootRecovery(
     journal: SessionJournal, clock: Clock, logger: Pick<Logger, 'warn'>, roleLabel: 'Conversation' | 'Perch'
 ): Promise<{ lostTasks: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
     try {
-        const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
+        const entries = journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
         const recovery = computeRecovery(entries);
         return {
             // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
@@ -483,7 +483,7 @@ export async function createConversationConductor(params: CreateConversationCond
      * normally `''` and fetches nothing: the conductor then pushes its bare resume marker. The
      * `fresh` fallback of a reopen whose resume failed passes NO `activeTasks`
      * ({@link coveredByReopenHandshake}): the ledger still lists the old session's tasks until the
-     * replacement's `finishOpen`, but the reopen handshake has already told the model they were
+     * replacement starts, but the reopen handshake has already told the model they were
      * probably terminated.
      *
      * `compact` renders "events since the mark" via `contextPolicy.eventsSinceMs()` (the mark

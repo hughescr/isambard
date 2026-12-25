@@ -30,8 +30,8 @@ function vectorIds(db: Database): number[] {
     return db.query<{ memory_id: number }, []>('SELECT memory_id FROM memory_vec ORDER BY memory_id').all().map(row => row.memory_id);
 }
 
-function fakeJournal(flush: agent.SessionJournal['flush']): agent.SessionJournal {
-    return { flush, append: mock(), readSince: mock(async () => []) };
+function fakeJournal(): agent.SessionJournal {
+    return { append: mock(), readSince: mock(() => []) };
 }
 
 describe('createStorageLayer', () => {
@@ -217,12 +217,10 @@ describe('createStorageLayer', () => {
         expect(() => db.query('SELECT 1').get()).toThrow('closed');
     });
 
-    test('binds each journal to the shared backend, its role, clock and logger and awaits all flushes', async () => {
+    test('binds each journal to the shared backend, its role, clock and logger', async () => {
         const makeJournal = spyOn(agent, 'createSessionJournal');
-        const conversation = Promise.withResolvers<void>();
-        const perch = Promise.withResolvers<void>();
-        const conversationJournal = fakeJournal(mock(() => conversation.promise));
-        const perchJournal = fakeJournal(mock(() => perch.promise));
+        const conversationJournal = fakeJournal();
+        const perchJournal = fakeJournal();
         makeJournal.mockReturnValueOnce(conversationJournal).mockReturnValueOnce(perchJournal);
         const result = await create();
 
@@ -231,35 +229,21 @@ describe('createStorageLayer', () => {
         expect(makeJournal).toHaveBeenCalledTimes(2);
         expect(makeJournal).toHaveBeenNthCalledWith(1, { backend: result.sessionJournalBackend, role: 'conversation', clock: agent.systemClock, logger: mockLogger });
         expect(makeJournal).toHaveBeenNthCalledWith(2, { backend: result.sessionJournalBackend, role: 'perch', clock: agent.systemClock, logger: mockLogger });
-
-        const settled = mock();
-        const flushing = result.flushJournals().then(settled);
-        expect(conversationJournal.flush).toHaveBeenCalledWith();
-        expect(perchJournal.flush).toHaveBeenCalledWith();
-        conversation.reject(new Error('first journal flush failed'));
-        await Promise.resolve();
-        expect(settled).not.toHaveBeenCalled();
-        perch.resolve();
-        await flushing;
-        expect(settled).toHaveBeenCalledWith(undefined);
     });
 
-    test('journal and role-bound resume stores persist against the shared connection', async () => {
+    test('the journals and the resume store persist against the shared connection', async () => {
         const result = await create();
         const entry = { type: 'session_ended', at: new Date(100_000), sessionId: 'sdk-session' } as const;
         const conversationJournal = result.createJournal('conversation', agent.systemClock);
         const perchJournal = result.createJournal('perch', agent.systemClock);
-        const conversationResume = result.createResumeStore('conversation');
-        const perchResume = result.createResumeStore('perch');
 
         conversationJournal.append(entry);
-        await result.flushJournals();
-        await expect(conversationJournal.readSince(0)).resolves.toEqual([entry]);
-        await expect(perchJournal.readSince(0)).resolves.toEqual([]);
+        expect(conversationJournal.readSince(0)).toEqual([entry]);
+        expect(perchJournal.readSince(0)).toEqual([]);
         const conversationId = '12345678-1234-1234-8234-123456789012';
         const perchId = '87654321-1234-1234-8234-123456789012';
-        await conversationResume.save(conversationId);
-        await perchResume.save(perchId);
+        result.resumeStore.save('conversation', conversationId);
+        result.resumeStore.save('perch', perchId);
         expect(db.query('SELECT role, session_id FROM session_resume ORDER BY role').values()).toEqual([
             ['conversation', conversationId], ['perch', perchId],
         ]);

@@ -9,7 +9,7 @@ import { FakeClock } from '../helpers/fake-clock';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import * as frames from '../helpers/sdk-frames';
 import { createTestDatabase } from '../helpers/sqlite-test-db';
-import { createResumeStore, createSessionJournal, type DeliverableEnvelope, type SessionRole, type TurnResult } from '@/agent';
+import { createSessionJournal, type DeliverableEnvelope, type SessionRole, type TurnResult } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import { createChannelId, createUserId } from '@/agent/types';
 import * as mcpServersModule from '@/app/mcp-servers';
@@ -64,7 +64,6 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
     /** Builds and opens this role's session as one process over the shared database. */
     async function start() {
         const { queryFn, instances } = fakeQueryFn();
-        const store = createResumeStore(new SessionResumeBackend(db), role);
         const params = {
             config:         sessionConfigSchema.parse({}),
             queryFn,
@@ -82,7 +81,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
             taskListReader:      { buildTaskListSummary: async () => undefined },
             channelListProvider: async () => '#general',
             journal:             createSessionJournal({ backend: new SessionJournalBackend(db), role, clock, logger }),
-            resumeStore:         { load: () => store.load(), save: (_role: SessionRole, id: string) => store.save(id) },
+            resumeStore:         new SessionResumeBackend(db),
             clock,
             logger,
         } as unknown as CreateConversationConductorParams; // boundary cast: the context builder and tool servers are partial fakes

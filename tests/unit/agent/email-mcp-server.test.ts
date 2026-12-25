@@ -18,7 +18,7 @@ import type { PersonAllowlist } from '../../../src/storage';
 import * as utils from '../../../src/utils';
 import { inspectCardEditGate } from '../../helpers/card-edit-gate';
 import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
-import { callSdkTool, getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
+import { callSdkTool, callTool, getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
 
 /** A draft preview token: 32 random bytes as base64url (#158). */
@@ -2866,574 +2866,200 @@ describe('createEmailMCPServer', () => {
         });
     });
 
-    describe('replyToEmail tool', () => {
-        let mockReplyWildDuck:    WildDuckClient;
-        let mockRateLimiter:      TokenBucketRateLimiter;
-        let mockAllowlist:        PersonAllowlist;
-        let mockUploadMessage:    ReturnType<typeof mock>;
-        let mockSubmitMessage:    ReturnType<typeof mock>;
-        let mockGetMailboxId:     ReturnType<typeof mock>;
+    describe('replyToEmail cases', () => {
+        const reply = { message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' };
+        const original = { subject: 'Re: Hello', from: { address: 'alice@example.com', name: 'Alice' } };
+        const formal = { address: 'formal@example.com', name: 'Izzy Formal' };
+        const informal = { address: 'informal@example.com', name: 'Izzy Informal' };
+        const pending = 'Message saved to Drafts, pending admin approval (draft UID: 88).';
+        const previewToken = expect.stringMatching(PREVIEW_TOKEN_RE);
+        const reference = { action: 'reply', mailbox: 'mbx-clean', id: 42 } as const;
+        const html = '<p style="margin:0 0 1em">Reply <em>styled</em></p>';
+        const noAddress = 'Cannot send email: no sender address configured on this account. Please configure an email address in WildDuck.';
 
-        // WildDuck-format original email fixture (pre-parsed address fields)
-        const originalEmail = {
-            id:      42,
-            subject: 'Re: Hello',
-            from:    { name: 'Alice', address: 'alice@example.com' },
-            to:      [{ address: 'me@example.com' }],
-            cc:      [],
-            text:    'Original body.',
-        };
+        function replyFixture() {
+            const getMessage = mock<(folder: string, uid: number) => Promise<Partial<WildDuckMessage> | null>>(async () => original);
+            const getMailboxId = mock<(_folder: string) => string | undefined>(() => 'mbx-clean');
+            const getUserAddresses = mock(async () => [
+                { ...formal, id: '1', main: false, tags: ['formal'] },
+                { ...informal, id: '2', main: false, tags: ['informal'] },
+            ]);
+            const uploadMessage = mock(async (_folder: string, _payload: WildDuckUploadPayload) => 88);
+            const submitMessage = mock(async (_folder: string, _uid: number) => undefined);
+            const isAllowed = mock((_platform: string, _value: string) => true);
+            const present = mock(async (_uid: number, _previousUid?: number) => 'posted' as const);
+            const readAttachmentFile = attachmentFiles({ 'tmp/reply.txt': 'reply file' });
+            const wildDuckClient = { getMessage, getMailboxId, getUserAddresses, uploadMessage, submitMessage } as unknown as WildDuckClient;
+            const allowlist = { isAllowed } as unknown as PersonAllowlist;
+            const deps = { wildDuckClient, allowlist, attachmentRoot: ATTACHMENT_ROOT, readAttachmentFile };
+            return { deps, getMessage, getMailboxId, getUserAddresses, uploadMessage, submitMessage, isAllowed, present, readAttachmentFile };
+        }
 
-        let mockGetMessage: ReturnType<typeof mock>;
-
-        beforeEach(() => {
-            mockGetMessage    = mock(async () => originalEmail);
-            mockUploadMessage = mock(() => Promise.resolve(88));
-            mockSubmitMessage = mock(async () => { /* intentionally empty */ });
-            mockGetMailboxId  = mock(() => 'mbx-clean');
-            mockReplyWildDuck = {
-                getMessage:       mockGetMessage,
-                uploadMessage:    mockUploadMessage,
-                submitMessage:    mockSubmitMessage,
-                getUserAddresses: mock(async () => [
-                    { id: '1', address: 'formal@example.com',   name: 'Izzy Formal',   main: false, tags: ['formal']   },
-                    { id: '2', address: 'informal@example.com', name: 'Izzy Informal', main: false, tags: ['informal'] },
-                ]),
-                getMailboxId: mockGetMailboxId,
-            } as unknown as WildDuckClient;
-            mockRateLimiter = {
-                isAtLimit:       mock(() => false),
-                tokensRemaining: mock(() => 24),
-                increment:       mock(() => undefined),
-            } as unknown as TokenBucketRateLimiter;
-            mockAllowlist = {
-                isAllowed: mock((_platform: string, _value: string) => true),
-            } as unknown as PersonAllowlist;
-        });
-
-        test('should deny reply to message in Quarantine mailbox', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'Quarantine:7', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('Access denied');
-            expect(getText(result)).toContain('Quarantine');
-            expect(getText(result)).toContain('Restricted mailboxes require admin review');
-            expect(mockUploadMessage).not.toHaveBeenCalled();
-            expect(mockGetMessage).not.toHaveBeenCalled();
-        });
-
-        test('should deny reply to message in Junk mailbox', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'Junk:3', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('Access denied');
-            expect(getText(result)).toContain('Junk');
-            expect(mockGetMessage).not.toHaveBeenCalled();
-        });
-
-        test('should deny reply to message in Drafts mailbox', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'Drafts:2', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('Access denied');
-            expect(getText(result)).toContain('Drafts');
-            expect(mockGetMessage).not.toHaveBeenCalled();
-        });
-
-        test('should allow reply to message in CleanInbox mailbox', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
+        test.each([
+            ['CleanInbox', 42, 'mbx-clean', 'formal', formal],
+            ['Archive', 8, 'mbx-archive', 'informal', informal],
+        ] as const)('looks up %s and threads the reply from the chosen address', async (mailbox, uid, mailboxId, senderProfile, from) => {
+            const fixture = replyFixture();
+            fixture.getMailboxId.mockReturnValue(mailboxId);
+            const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', { ...reply, message: `${mailbox}:${uid}`, senderProfile });
 
             expect(result.isError).toBeUndefined();
-        });
-
-        test('should allow reply to message in Archive mailbox', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'Archive:8', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBeUndefined();
-            expect(mockGetMessage).toHaveBeenCalledWith('Archive', 8);
-        });
-
-        test('should upload and submit reply immediately when sender is allowlisted', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                rateLimiter:    mockRateLimiter,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'My reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBeUndefined();
-            expect(getText(result)).toContain('Reply sent');
-            expect(mockUploadMessage).toHaveBeenCalledTimes(1);
-            expect(mockSubmitMessage).toHaveBeenCalledTimes(1);
-        });
-
-        test('should build reference object with reply action for reply mode', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect((payload.reference as Record<string, unknown> | undefined)?.action).toBe('reply');
-            expect((payload.reference as Record<string, unknown> | undefined)?.id).toBe(42);
+            expect(fixture.getMessage.mock.calls[0]).toEqual([mailbox, uid]);
+            expect(fixture.getMailboxId.mock.calls).toEqual([[mailbox]]);
+            expect(fixture.uploadMessage.mock.calls).toStrictEqual([['Drafts', {
+                from, subject: 'Re: Re: Hello', text: 'Reply', reference: { action: 'reply', mailbox: mailboxId, id: uid }, draft: true, metaData: { previewToken },
+            }]]);
         });
 
         test.each([
-            ['omitted', {}],
-            ['text', { bodyFormat: 'text' }],
-        ])('with bodyFormat %s, uploads exactly the plain reply body as before, with no HTML part or marker', async (_label, format) => {
-            const handler = getToolHandler(createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist }), 'replyToEmail');
+            ['omitted format', { body: 'Reply *raw*' }, 'Reply *raw*', {}, 'reply'],
+            ['text format', { body: 'Reply *raw*', bodyFormat: 'text' }, 'Reply *raw*', {}, 'reply'],
+            ['markdown format', { body: 'Reply *styled*', bodyFormat: 'markdown' }, 'Reply styled', { html }, 'reply'],
+            ['replyAll mode', { body: 'Reply all', mode: 'replyAll' }, 'Reply all', {}, 'replyAll'],
+        ] as const)('uploads the exact draft payload with %s', async (_name, args, text, htmlFields, action) => {
+            const fixture = replyFixture();
+            await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', { ...reply, ...args });
 
-            await handler({ message: 'CleanInbox:42', body: 'Reply *raw*', mode: 'reply', ...format });
-
-            const [, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload).toStrictEqual({
-                from:      { address: 'formal@example.com', name: 'Izzy Formal' },
+            expect(fixture.uploadMessage.mock.calls).toStrictEqual([['Drafts', {
+                from:      formal,
                 subject:   'Re: Re: Hello',
-                text:      'Reply *raw*',
-                reference: { action: 'reply', mailbox: 'mbx-clean', id: 42 },
+                text,
+                ...htmlFields,
+                reference: { ...reference, action },
                 draft:     true,
-                metaData:  { previewToken: expect.stringMatching(PREVIEW_TOKEN_RE) },
-            });
+                metaData:  {
+                    previewToken,
+                    ...('html' in htmlFields ? { htmlSha256: createHash('sha256').update(html).digest('hex') } : {}),
+                },
+            }]]);
         });
 
-        test('with bodyFormat markdown, uploads the rendered reply text and HTML together, recording the HTML\'s digest', async () => {
-            const handler = getToolHandler(createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist }), 'replyToEmail');
-            const html = '<p style="margin:0 0 1em">Reply <em>styled</em></p>';
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply *styled*', mode: 'reply', bodyFormat: 'markdown' });
-
-            const [, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.text).toBe('Reply styled');
-            expect(payload.html).toBe(html);
-            expect(payload.metaData).toEqual({ previewToken: expect.stringMatching(PREVIEW_TOKEN_RE), htmlSha256: createHash('sha256').update(html).digest('hex') });
-        });
-
-        test('a markdown reply the renderer refuses uploads nothing and sends nothing', async () => {
-            const handler = getToolHandler(createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist }), 'replyToEmail');
-
-            const result = await handler({ message: 'CleanInbox:42', body: `${'>'.repeat(30)} deep`, mode: 'reply', bodyFormat: 'markdown' });
-
-            expect(result).toEqual({ content: [{ type: 'text', text: 'Nothing was saved or sent: the markdown body nests lists or block quotes too deeply.' }], isError: true });
-            expect(mockUploadMessage).not.toHaveBeenCalled();
-            expect(mockSubmitMessage).not.toHaveBeenCalled();
-        });
-
-        test('should build reference object with replyAll action for replyAll mode', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply all', mode: 'replyAll', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect((payload.reference as Record<string, unknown> | undefined)?.action).toBe('replyAll');
-        });
-
-        test('should NOT include flags field in replyToEmail upload payload', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.flags).toBeUndefined();
-        });
-
-        test('should set draft flag to true in replyToEmail upload payload', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.draft).toBe(true);
-            expect(payload).not.toHaveProperty('attachments');
-        });
-
-        test('reply upload and approval preserve subject and attachment details', async () => {
-            mockAllowlist.isAllowed = mock(() => false);
-            const requestApproval = mock(async (_uid: number, _previousUid?: number) => 'posted');
-            const server = createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist, approvalCards: cardPort(requestApproval), attachmentRoot: ATTACHMENT_ROOT, readAttachmentFile: attachmentFiles({ 'tmp/reply.txt': 'reply file' }) });
-            await getToolHandler(server, 'replyToEmail')({
-                message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal', attachments: ['tmp/reply.txt'],
-            });
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.subject).toBe('Re: Re: Hello');
-            expect(payload.attachments).toEqual([{ filename: 'reply.txt', contentType: 'text/plain', content: Buffer.from('reply file').toString('base64') }]);
-            expect(requestApproval.mock.calls).toEqual([[88, undefined]]);
-            expect(mockAllowlist.isAllowed).toHaveBeenCalledWith('email', 'alice@example.com');
-        });
-
-        test('refuses an attachment outside the working directory, uploading nothing', async () => {
-            const read = attachmentFiles(() => 'secret');
-            const server = createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist, attachmentRoot: ATTACHMENT_ROOT, readAttachmentFile: read });
-
-            const result = await getToolHandler(server, 'replyToEmail')({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', attachments: ['/etc/passwd'] });
-
-            expect(result).toEqual({ content: [{ type: 'text', text: 'Nothing was saved or sent: the attachment "/etc/passwd" is outside your working directory.' }], isError: true });
-            expect(read).not.toHaveBeenCalled();
-            expect(mockUploadMessage).not.toHaveBeenCalled();
-            expect(mockSubmitMessage).not.toHaveBeenCalled();
-        });
-
-        test('reply with missing sender and subject retains empty fallbacks', async () => {
-            mockGetMessage = mock(async () => ({ ...originalEmail, from: undefined, replyTo: undefined, subject: undefined }));
-            mockReplyWildDuck.getMessage = mockGetMessage;
-            mockAllowlist.isAllowed = mock(() => false);
-            const requestApproval = mock(async (_uid: number, _previousUid?: number) => 'posted');
-            const server = createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, allowlist: mockAllowlist, approvalCards: cardPort(requestApproval) });
-            const result = await getToolHandler(server, 'replyToEmail')({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-            expect(result.isError).toBeUndefined();
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.subject).toBe('Re: ');
-            expect(payload).not.toHaveProperty('attachments');
-            expect(requestApproval.mock.calls).toEqual([[88, undefined]]);
-            expect(mockAllowlist.isAllowed).toHaveBeenCalledWith('email', '');
-        });
-
-        test('a plain reply without an allowlist remains pending approval', async () => {
-            const requestApproval = mock(async (_uid: number, _previousUid?: number) => 'posted');
-            const server = createEmailMCPServer({ wildDuckClient: mockReplyWildDuck, approvalCards: cardPort(requestApproval) });
-            const result = await getToolHandler(server, 'replyToEmail')({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-            expect(getText(result)).toBe('Message saved to Drafts, pending admin approval (draft UID: 88).');
-            expect(mockSubmitMessage).not.toHaveBeenCalled();
-            expect(requestApproval.mock.calls).toEqual([[88, undefined]]);
-        });
-
-        test('should use informalAddress from getUserAddresses for informal identity in reply', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'informal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect((payload.from as { address: string }).address).toBe('informal@example.com');
-            expect((payload.from as { name: string }).name).toBe('Izzy Informal');
-        });
-
-        test('replyToEmail through the SDK MCP validator accepts an omitted senderProfile and replies from the formal address', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-
-            const result = await callSdkTool(server, 'replyToEmail', { message: 'CleanInbox:42', body: 'Reply', mode: 'reply' });
+        test('the SDK MCP validator defaults an omitted senderProfile to the formal address', async () => {
+            const fixture = replyFixture();
+            const result = await callSdkTool(createEmailMCPServer(fixture.deps), 'replyToEmail', { message: 'CleanInbox:42', body: 'Reply', mode: 'reply' });
 
             expect(result.isError).toBeUndefined();
-            expect(mockUploadMessage).toHaveBeenCalledTimes(1);
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect(payload.from).toEqual({ address: 'formal@example.com', name: 'Izzy Formal' });
+            expect(fixture.uploadMessage).toHaveBeenCalledTimes(1);
+            expect(fixture.uploadMessage.mock.calls[0]?.[1].from).toEqual(formal);
         });
 
-        test('a plain reply to an allowlisted sender is sent without a card', async () => {
-            const mockSendApprovalRequestReply = mock(async () => 'posted');
-            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
+        const replyTo = { address: 'john@example.com', name: 'John Smith' };
+        test.each([
+            ['from.address below the rate limit', original, 'alice@example.com', false, 24, 'Reply sent to alice@example.com.'],
+            ['from.address at the rate limit', original, 'alice@example.com', true, 0, 'Reply sent to alice@example.com. Warning: send rate limit reached (0 tokens remaining).'],
+            ['replyTo.address over from.address', { ...original, replyTo }, 'john@example.com', false, 24, 'Reply sent to john@example.com.'],
+        ] as const)('submits without a card when allowlisted: %s', async (_name, message, recipient, atLimit, tokens, text) => {
+            const fixture = replyFixture();
+            fixture.getMessage.mockResolvedValue(message);
+            fixture.isAllowed.mockImplementation((platform, address) => platform === 'email' && address === recipient);
+            const rateLimiter = {
+                isAtLimit: mock(() => atLimit), tokensRemaining: mock(() => tokens), increment: mock(() => undefined),
+            } as unknown as TokenBucketRateLimiter;
+            const server = createEmailMCPServer({ ...fixture.deps, rateLimiter, approvalCards: cardPort(fixture.present) });
+            const result = await callTool(server, 'replyToEmail', { ...reply, body: 'My reply' });
 
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-                approvalCards:  cardPort(mockSendApprovalRequestReply),
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(getText(result)).toBe('Reply sent to alice@example.com.');
-            expect(mockSendApprovalRequestReply).not.toHaveBeenCalled();
-            expect(mockSubmitMessage).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({ content: [{ type: 'text', text }] });
+            expect(fixture.isAllowed.mock.calls).toEqual([['email', recipient]]);
+            expect(fixture.uploadMessage).toHaveBeenCalledTimes(1);
+            expect(fixture.submitMessage.mock.calls).toEqual([['Drafts', 88]]);
+            expect(fixture.present).not.toHaveBeenCalled();
         });
 
-        test('should call getMailboxId with mailbox name to resolve mailbox ID', async () => {
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
+        const replyAttachments = [{ filename: 'reply.txt', contentType: 'text/plain', content: Buffer.from('reply file').toString('base64') }];
+        test.each([
+            ['a non-allowlisted sender with an attachment', original, 'alice@example.com', ['tmp/reply.txt'], 'Re: Re: Hello', { attachments: replyAttachments }],
+            ['a missing sender and subject', {}, '', [], 'Re: ', {}],
+        ] as const)('requests approval for %s', async (_name, message, recipient, attachments, subject, attachmentFields) => {
+            const fixture = replyFixture();
+            fixture.getMessage.mockResolvedValue(message);
+            fixture.isAllowed.mockReturnValue(false);
+            const server = createEmailMCPServer({ ...fixture.deps, approvalCards: cardPort(fixture.present) });
+            const result = await callTool(server, 'replyToEmail', { ...reply, attachments });
 
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(mockGetMailboxId).toHaveBeenCalledWith('CleanInbox');
+            expect(result).toEqual({ content: [{ type: 'text', text: pending }] });
+            expect(fixture.uploadMessage.mock.calls).toStrictEqual([['Drafts', {
+                from: formal, subject, text: 'Reply', reference, draft: true, metaData: { previewToken }, ...attachmentFields,
+            }]]);
+            expect(fixture.isAllowed.mock.calls).toEqual([['email', recipient]]);
+            expect(fixture.submitMessage).not.toHaveBeenCalled();
+            expect(fixture.present.mock.calls).toEqual([[88, undefined]]);
         });
 
-        test('should include mailbox ID from getMailboxId in reference object', async () => {
-            mockGetMailboxId = mock(() => 'mbx-clean-resolved');
-            mockReplyWildDuck.getMailboxId = mockGetMailboxId;
+        test('a reply with no allowlist stays pending and requests a card', async () => {
+            const { deps, submitMessage, present } = replyFixture();
+            const server = createEmailMCPServer({ wildDuckClient: deps.wildDuckClient, approvalCards: cardPort(present) });
+            const result = await callTool(server, 'replyToEmail', reply);
 
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            expect((payload.reference as Record<string, unknown> | undefined)?.mailbox).toBe('mbx-clean-resolved');
+            expect(getText(result)).toBe(pending);
+            expect(submitMessage).not.toHaveBeenCalled();
+            expect(present.mock.calls).toEqual([[88, undefined]]);
         });
 
-        test('should upload to Drafts and NOT submit when recipient not on allowlist', async () => {
-            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => false);
+        test('a non-allowlisted reply without a card port still saves a draft', async () => {
+            const fixture = replyFixture();
+            fixture.isAllowed.mockReturnValue(false);
+            const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', reply);
 
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBeUndefined();
-            expect(getText(result)).toContain('pending admin approval');
-            expect(mockUploadMessage).toHaveBeenCalledTimes(1);
-            expect(mockSubmitMessage).not.toHaveBeenCalled();
+            expect(result).toEqual({ content: [{ type: 'text', text: pending }] });
+            expect(fixture.uploadMessage.mock.calls).toStrictEqual([['Drafts', {
+                from: formal, subject: 'Re: Re: Hello', text: 'Reply', reference, draft: true, metaData: { previewToken },
+            }]]);
+            expect(fixture.submitMessage).not.toHaveBeenCalled();
         });
 
-        test('should handle getMessage error gracefully', async () => {
-            mockGetMessage = mock(async () => {
-                throw new Error('getMessage failed');
-            });
-            mockReplyWildDuck.getMessage = mockGetMessage;
+        test.each([['Quarantine', 7], ['Junk', 3], ['Drafts', 2]] as const)('refuses replies from %s before fetching the message', async (mailbox, uid) => {
+            const fixture = replyFixture();
+            const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', { ...reply, message: `${mailbox}:${uid}` });
 
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
+            expect(result).toEqual({ content: [{ type: 'text', text: `Access denied: cannot reply to messages in ${mailbox}. Restricted mailboxes require admin review.` }], isError: true });
+            expect(fixture.getMessage).not.toHaveBeenCalled();
+            expect(fixture.uploadMessage).not.toHaveBeenCalled();
+        });
 
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
+        test.each([
+            ['invalid markdown', { body: `${'>'.repeat(30)} deep`, bodyFormat: 'markdown' }, 'Nothing was saved or sent: the markdown body nests lists or block quotes too deeply.'],
+            ['attachment outside the working directory', { attachments: ['/etc/passwd'] }, 'Nothing was saved or sent: the attachment "/etc/passwd" is outside your working directory.'],
+        ] as const)('uploads and sends nothing for %s', async (_name, args, text) => {
+            const fixture = replyFixture();
+            const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', { ...reply, ...args });
+
+            expect(result).toEqual({ content: [{ type: 'text', text }], isError: true });
+            expect(fixture.readAttachmentFile).not.toHaveBeenCalled();
+            expect(fixture.uploadMessage).not.toHaveBeenCalled();
+            expect(fixture.submitMessage).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['message missing', { getMessage: mock(async () => null) }, "Cannot reply: message 'CleanInbox:42' not found."],
+            ['mailbox ID missing', { getMailboxId: mock(() => undefined) }, "Cannot reply: mailbox 'CleanInbox' not found in WildDuck. Reconnect or try again."],
+        ] as const)('uploads nothing when %s', async (_name, overrides, text) => {
+            const { deps, uploadMessage } = replyFixture();
+            Object.assign(deps.wildDuckClient, overrides);
+            const result = await callTool(createEmailMCPServer(deps), 'replyToEmail', reply);
+
+            expect(result).toEqual({ content: [{ type: 'text', text }], isError: true });
+            expect(uploadMessage).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['sendEmail', { to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'formal' }],
+            ['replyToEmail', reply],
+        ] as const)('%s uploads nothing when no sender address is configured', async (tool, args) => {
+            const fixture = replyFixture();
+            fixture.getUserAddresses.mockResolvedValue([]);
+            const result = await callTool(createEmailMCPServer(fixture.deps), tool, args);
+
+            expect(result).toEqual({ content: [{ type: 'text', text: noAddress }], isError: true });
+            expect(fixture.uploadMessage).not.toHaveBeenCalled();
+        });
+
+        test('reports and logs a rejected getMessage call', async () => {
+            const fixture = replyFixture();
+            fixture.getMessage.mockRejectedValue(new Error('getMessage failed'));
+            const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', reply);
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('replyToEmail', 'unavailable') }], isError: true });
             expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'replyToEmail', detail: 'getMessage failed', msg: 'Email tool failed' }));
-        });
-
-        test('should return error when getMessage returns null', async () => {
-            mockGetMessage = mock(() => Promise.resolve(null));
-            mockReplyWildDuck.getMessage = mockGetMessage;
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('not found');
-        });
-
-        test('should include rate limit warning in reply when over limit', async () => {
-            mockRateLimiter.isAtLimit       = mock(() => true);
-            mockRateLimiter.tokensRemaining = mock(() => 0);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                rateLimiter:    mockRateLimiter,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBeUndefined();
-            expect(getText(result)).toContain('send rate limit reached');
-        });
-
-        test('should not include rate limit warning in reply result when limit is not reached', async () => {
-            mockRateLimiter.isAtLimit = mock(() => false);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                rateLimiter:    mockRateLimiter,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            // When limit is NOT reached, result text should not contain warning
-            const text = getText(result);
-            expect(text).not.toContain('send rate limit reached');
-        });
-
-        test('should NOT store metaData with to address in upload payload (to is a message field)', async () => {
-            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => false);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
-            // metaData carries only the preview token — to is part of the message itself
-            expect(payload.metaData).toEqual({ previewToken: expect.stringMatching(PREVIEW_TOKEN_RE) });
-        });
-
-        test('should use replyTo.address from WildDuck message for allowlist check when replyTo present', async () => {
-            // WildDuck provides pre-parsed replyTo with .address — no regex needed
-            mockGetMessage = mock(async () => ({
-                ...originalEmail,
-                replyTo: { address: 'john@example.com', name: 'John Smith' },
-            }));
-            mockReplyWildDuck.getMessage = mockGetMessage;
-            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            // Should succeed using the pre-parsed replyTo.address
-            expect(result.isError).toBeUndefined();
-            expect(mockAllowlist.isAllowed).toHaveBeenCalledWith('email', 'john@example.com');
-        });
-
-        test('should fall back to from.address when replyTo is absent in WildDuck message', async () => {
-            // When WildDuck message has no replyTo, use from.address
-            mockGetMessage = mock(async () => ({
-                ...originalEmail,
-                // no replyTo field
-            }));
-            mockReplyWildDuck.getMessage = mockGetMessage;
-            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            // from.address is 'alice@example.com'
-            expect(mockAllowlist.isAllowed).toHaveBeenCalledWith('email', 'alice@example.com');
-        });
-
-        test('should pass allowlist check for allowlisted replyTo.address from WildDuck', async () => {
-            // WildDuck provides pre-parsed address — allowlist check uses the address field directly
-            mockGetMessage = mock(async () => ({
-                ...originalEmail,
-                replyTo: { address: 'john@example.com', name: 'John Smith' },
-            }));
-            mockReplyWildDuck.getMessage = mockGetMessage;
-            // Allowlist allows only the bare address
-            mockAllowlist.isAllowed = mock((_platform: string, addr: string) => addr === 'john@example.com');
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            // Should have been submitted (isAllowed returned true for john@example.com)
-            expect(result.isError).toBeUndefined();
-            expect(mockSubmitMessage).toHaveBeenCalledTimes(1);
-        });
-
-        test('should return error when getMailboxId returns undefined (Bug B)', async () => {
-            // Bug B: getMailboxId returns undefined → must return error, NOT call uploadMessage
-            mockGetMailboxId = mock(() => undefined);
-            mockReplyWildDuck.getMailboxId = mockGetMailboxId;
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('not found in WildDuck');
-            expect(mockUploadMessage).not.toHaveBeenCalled();
-        });
-
-        test('should return error from sendEmail when getUserAddresses returns empty array (no sender address)', async () => {
-            mockReplyWildDuck.getUserAddresses = mock(async () => []);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            // Use a fresh server so addressesLoaded starts false
-            const handler = getToolHandler(server, 'sendEmail');
-
-            const result: CallToolResult = await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('no sender address');
-            expect(mockUploadMessage).not.toHaveBeenCalled();
-        });
-
-        test('should return error from replyToEmail when getUserAddresses returns empty array (no sender address)', async () => {
-            mockReplyWildDuck.getUserAddresses = mock(async () => []);
-
-            const server = createEmailMCPServer({
-                wildDuckClient: mockReplyWildDuck,
-                allowlist:      mockAllowlist,
-            });
-            const handler = getToolHandler(server, 'replyToEmail');
-
-            const result: CallToolResult = await handler({ message: 'CleanInbox:42', body: 'Reply', mode: 'reply', senderProfile: 'formal' });
-
-            expect(result.isError).toBe(true);
-            expect(getText(result)).toContain('no sender address');
-            expect(mockUploadMessage).not.toHaveBeenCalled();
         });
     });
 
