@@ -1,9 +1,10 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import removeMarkdown from 'remove-markdown';
+import { resultFrameToError } from './session/result-frame-error';
 import type { TextBlock } from './stream-extractors';
 import { buildSdkEnvironment, type EnvSource } from '@/config';
 import { createDeadline, type Deadline } from '@/utils';
@@ -185,7 +186,8 @@ function warnEmptyResult(reason: string | undefined, startedAt: number, options?
  *
  * @param prompt - The fully-assembled prompt string to send to the LLM
  * @param options - Optional configuration
- * @returns Generated text, trimmed of whitespace, or empty string on abort/error
+ * @returns Generated text, trimmed of whitespace, or empty string on abort or a non-success result
+ * @throws The SDK's error when the query throws or its result is flagged `is_error` (e.g. not logged in)
  */
 // eslint-disable-next-line complexity -- fallbackModel passthrough adds one optional-chaining branch; the function handles multiple necessary abort/error/success paths that cannot be simplified further
 async function executePrompt(
@@ -226,6 +228,9 @@ async function executePrompt(
                 if(event.subtype !== 'success') {
                     warnEmptyResult(event.subtype, startedAt, options);
                     return ''; // Non-success result — discard any partial text
+                }
+                if(event.is_error) {
+                    throw resultFrameToError(event); // The text is an error message (e.g. "Not logged in"), not generated text
                 }
                 // Capture canonical result text as fallback in case no assistant events were streamed
                 successResult = event.result;
@@ -272,7 +277,8 @@ async function executePrompt(
  * @param options.abortController - Optional AbortController for cancellation
  * @param options.timeoutMs - Hard timeout in ms (default 15000, 0 to disable)
  * @param options.label - Short call-site label included in the empty-result warning
- * @returns Generated text, trimmed of whitespace, or empty string on abort/error
+ * @returns Generated text, trimmed of whitespace, or empty string on abort or a non-success result
+ * @throws The SDK's error when the query throws or its result is flagged `is_error`
  */
 export async function generateText(
     prompt: string,
@@ -292,15 +298,13 @@ export async function generateText(
  * @param userPrompt - The actual user request/question
  * @param options - Optional configuration
  * @param options.stripMarkdown - If true, strips markdown formatting from result
- * @returns Generated text, trimmed of whitespace, or empty string on abort/error
+ * @returns Generated text, trimmed of whitespace, or empty string on abort or a non-success result
+ * @throws The SDK's error when the query throws or its result is flagged `is_error`
  */
 export async function generateTextWithSystemPrompt(
     systemPrompt: string | string[],
     userPrompt: string,
     options?: TextGeneratorOptions
 ): Promise<string> {
-    const flatPrompt = Array.isArray(systemPrompt)
-        ? systemPrompt.filter(s => s !== SYSTEM_PROMPT_DYNAMIC_BOUNDARY).join('\n\n')
-        : systemPrompt;
-    return executePrompt(`System:\n${flatPrompt}\n\nUser:\n${userPrompt}`, { ...options, systemPrompt });
+    return executePrompt(userPrompt, { ...options, systemPrompt });
 }
