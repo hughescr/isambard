@@ -15,9 +15,12 @@ import {
 } from '../../../../tools/storage-check/check';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
-    ensureMemoryFts, ensureMemoryRevisionsFts, ensureVecTables, loadVecExtension, MEMORY_FTS_TABLE, MEMORY_FTS_TRIGGERS,
-    MEMORY_REVISIONS_FTS_TABLE, MEMORY_REVISIONS_FTS_TRIGGERS, openDatabase, openDatabaseReadOnly, REVISION_CAPTURE_TRIGGERS, SCHEMA_V1_SQL, SCHEMA_VERSION
+    ensureMemoryFts, ensureMemoryRevisionsFts, ensureVecTables, loadVecExtension, MEMORY_FTS_TABLE,
+    MEMORY_REVISIONS_FTS_TABLE, openDatabase, openDatabaseReadOnly, SCHEMA_VERSION
 } from '@/storage';
+import { MEMORY_FTS_TRIGGERS } from '@/storage/memory-fts/fts-index';
+import { MEMORY_REVISIONS_FTS_TRIGGERS } from '@/storage/memory-revisions/revisions-fts';
+import { REVISION_CAPTURE_TRIGGERS, SCHEMA_V1_SQL } from '@/storage/sqlite/schema';
 
 const SCHEMA_TABLES = [
     'allowlist',

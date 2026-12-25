@@ -3,7 +3,7 @@ import { mockGenerateText, originalGenerateText, mockLogger } from '../../../set
 import { classifyWithHaiku } from '@/agent/answer-classifier/haiku-classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
 import type { PendingQuestion } from '@/agent/question-registry/types';
-import { userIdSchema, channelIdSchema } from '@/integrations/discord/types';
+import { userIdSchema, channelIdSchema } from '@/config';
 
 describe('classifyWithHaiku', () => {
     const baseQuestion: PendingQuestion = {

@@ -8,7 +8,7 @@ import {
 } from './contacts/backend';
 import { type Contact, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from './contacts/types';
 import { type PersonAllowlistEntry } from './person-allowlist-types';
-import { immediateTransaction } from './sqlite';
+import { immediateTransaction } from './sqlite/transaction';
 import { ContactNotFoundError } from '@/errors';
 
 /** Every allowlisted contact with its identifiers: one join of `allowlist`, `contacts` and `contact_identifiers`. */

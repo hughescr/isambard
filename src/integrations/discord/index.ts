@@ -30,9 +30,6 @@ export {
 // Inbox (no conflicts — safe for export *)
 export * from './inbox';
 
-// Attachments (no conflicts — safe for export *)
-export * from './attachments';
-
 // Message History (explicit — no sub-barrel, import from individual files)
 export {
     createMessageFetcher,
@@ -66,18 +63,8 @@ export {
     type BskySetupResult
 } from './setup/bsky-setup';
 
-// P9: conversation conductor for Discord turns
-export {
-    createConductorProcessor,
-    type CreateConductorProcessorParams,
-    type DiscordEnvelopeDeps
-} from './setup/conductor-processor';
-
-export {
-    channelListProvider,
-    resolveNames,
-    type ResolvedDiscordNames
-} from './setup/discord-envelope-provider';
+// The channel list for Discord envelopes
+export { channelListProvider } from './setup/discord-envelope-provider';
 
 // Contact commands
 export {
@@ -115,11 +102,10 @@ export { DiscordHistoryProvider } from './history-provider';
 
 // Discord capability facade
 export { DiscordCapabilityImpl, sendApprovalCard } from './capability';
-export type { DiscordCapability, TextSendResult } from './capability';
+export type { DiscordCapability } from './capability';
 
 // Direct (never queued) sends, checked on Discord when their result is ambiguous
 export { createVerifiedSender, DirectSendsStoppedError } from './direct-send';
-export type { VerifiedSender } from './direct-send';
 
 // Outbox replay
 export { createOutboxReplayDeliverFn } from './outbox-replay';

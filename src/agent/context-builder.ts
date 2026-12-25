@@ -33,12 +33,12 @@ interface CalendarAgendaRead {
 }
 
 /** Combined email service dependency for perch inbox section */
-export interface EmailService {
+interface EmailService {
     wildDuckClient: WildDuckService
 }
 
 /** Bluesky DM service dependency for perch/catch-up DM section */
-export interface BskyDMService {
+interface BskyDMService {
     client: BlueskyClient
 }
 

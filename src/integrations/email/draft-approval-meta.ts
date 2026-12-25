@@ -10,7 +10,7 @@ import { z } from 'zod';
  */
 
 /** The admin's approval, written BEFORE the `email_send` row whose id is `actionId`. */
-export interface DraftApprovalMarker {
+interface DraftApprovalMarker {
     actionId: string
     at:       string
 }

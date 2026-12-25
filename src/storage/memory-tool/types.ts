@@ -127,7 +127,7 @@ export const pathNamespaceSchema = z
     .min(1, 'Namespace cannot be empty')
     .refine(name => !name.includes('/'), 'Namespace cannot contain /')
     .brand<'PathNamespace'>();
-export type PathNamespace = z.infer<typeof pathNamespaceSchema>;
+type PathNamespace = z.infer<typeof pathNamespaceSchema>;
 /** The namespace-valued `layer` field written to the tag and vector indexes. */
 export type IndexLayer = PathNamespace;
 
@@ -143,7 +143,7 @@ export const layerNameSchema = z.enum(LAYER_NAME_VALUES).brand<'LayerName'>().br
 export type LayerName = z.infer<typeof layerNameSchema>;
 export const LAYER_NAMES: readonly LayerName[] = LAYER_NAME_VALUES.map(name => layerNameSchema.parse(name));
 
-export const searchableNamespaceSchema = z.enum(SEARCHABLE_NAMESPACE_VALUES).brand<'PathNamespace'>();
+const searchableNamespaceSchema = z.enum(SEARCHABLE_NAMESPACE_VALUES).brand<'PathNamespace'>();
 export type SearchableNamespace = z.infer<typeof searchableNamespaceSchema>;
 
 /**
@@ -222,7 +222,7 @@ export interface DirectoryListOptions extends ListOptions {
 }
 
 /** One memory seen while browsing: its path and last update, without its body or tags. */
-export interface DirectoryMemory {
+interface DirectoryMemory {
     path:      string
     updatedAt: string
 }

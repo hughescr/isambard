@@ -98,7 +98,7 @@ function htmlNote(intent: HtmlIntent, stored: StoredDraft | undefined): string {
 }
 
 /** What an amend changes; an absent field keeps the draft's own value. */
-export interface DraftAmendment {
+interface DraftAmendment {
     from:               WildDuckUploadPayload['from']
     subject?:           string
     /** The new body as composed (`composeEmailBody`); absent keeps the draft's text and its verified HTML version. */
@@ -113,7 +113,7 @@ export interface DraftAmendment {
 }
 
 /** An amend's new UID, and the notes for its tool text (what it carried, and a threading note or warning). */
-export interface AmendedDraft {
+interface AmendedDraft {
     newUid:   number
     notes:    string
     /**

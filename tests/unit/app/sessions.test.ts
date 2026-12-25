@@ -22,7 +22,7 @@ import * as mcpServersModule from '@/app/mcp-servers';
 import type { McpSharedDeps } from '@/app/mcp-servers';
 import { createConversationConductor, createPerchConductor, createSessionAmbience, type CreateConversationConductorParams, type CreatePerchConductorParams, type SessionAmbience } from '@/app/sessions';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
-import type { QuotaFetch, QuotaFetchResponse } from '@/utils';
+import type { QuotaFetch, QuotaFetchResponse } from '@/utils/http-fetch';
 
 type MCPServers = ReturnType<typeof mcpServersModule.createMcpServerInstances>;
 

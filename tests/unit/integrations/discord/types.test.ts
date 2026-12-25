@@ -1,8 +1,8 @@
 import { describe, test, expect } from 'bun:test';
+import { userIdSchema } from '@/config';
 import {
     guildIdSchema,
     channelIdSchema,
-    userIdSchema,
     discordMessageContextSchema,
     createGuildId,
     createChannelId,

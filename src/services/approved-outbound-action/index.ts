@@ -1,14 +1,10 @@
 export type {
     ApprovalCardRef,
     ApprovedOutboundAction,
-    ApprovedOutboundActionState,
-    ApprovedOutboundActionType,
     ApprovedOutboundActionWriter,
     ApprovedRequestWriter,
     DeliveryCheck,
     DeliveryCheckInput,
-    DeliveryVerifier,
-    FailureKind,
     SendAttempt
 } from './types';
 export { isPastSendWindow, isUnverified } from './types';

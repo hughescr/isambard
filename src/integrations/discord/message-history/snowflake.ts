@@ -51,5 +51,3 @@ export function timestampToSnowflake(date: Date): string {
 
     return snowflake.toString();
 }
-
-export { InvalidSnowflakeError } from '@/errors';

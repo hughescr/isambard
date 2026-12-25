@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from 'bun:test';
-import { DEFAULT_VENDOR_REPORT_URL, fetchVendorSnapshot, parseVendorSnapshot } from '@/integrations/utraque';
+import { DEFAULT_VENDOR_REPORT_URL, fetchVendorSnapshot, parseVendorSnapshot } from '@/integrations/utraque/provider-capacity';
 import type { QuotaFetch } from '@/utils';
 
 describe('utraque provider capacity adapter', () => {

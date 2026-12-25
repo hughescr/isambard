@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import path from 'node:path';
-import { buildChildEnvironment, buildSdkEnvironment, SECRET_ENV_VAR_NAMES } from '../../../src/config';
+import { buildChildEnvironment, buildSdkEnvironment } from '../../../src/config';
+import { SECRET_ENV_VAR_NAMES } from '../../../src/config/loader';
 
 /** The committed files, read once at import time from the repository root (never from the working directory). */
 const REPOSITORY_ROOT = path.join(import.meta.dir, '..', '..', '..');

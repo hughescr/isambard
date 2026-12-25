@@ -6,7 +6,7 @@ import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundE
 import { ContactBackend } from '@/storage/contacts/backend';
 import { type Contact, type PersonId, createPersonId } from '@/storage/contacts/types';
 import { contactFingerprint } from '@/storage/contacts/utils';
-import { immediateTransaction } from '@/storage/sqlite';
+import { immediateTransaction } from '@/storage/sqlite/transaction';
 
 const ALICE_ID = createPersonId('alice-smith');
 const BOB_ID   = createPersonId('bob-jones');

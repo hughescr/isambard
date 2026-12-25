@@ -21,11 +21,6 @@ export {
 // Perch driver (conductor mode): decides when a slot may run, and owns its turn and time limit
 export {
     type PerchDriver,
-    type PerchDriverDeps,
     type PerchSlotHooks,
-    type RunSlotOutcome,
     createPerchDriver
 } from './perch-driver';
-
-// computeSlotEndsAt: pure helper shared with anything else that needs a slot's endsAt
-export { computeSlotEndsAt } from './envelope';

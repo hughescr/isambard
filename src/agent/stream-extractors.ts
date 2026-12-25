@@ -4,7 +4,7 @@ import { isPlainObject } from 'lodash-es';
 /** Assistant frame emitted by the Claude Agent SDK. */
 export type AssistantFrame = Extract<SDKMessage, { type: 'assistant' }>;
 /** Content block from an SDK assistant frame. */
-export type AssistantContentBlock = AssistantFrame['message']['content'][number];
+type AssistantContentBlock = AssistantFrame['message']['content'][number];
 /** Text content block from an SDK assistant frame. */
 export type TextBlock = Extract<AssistantContentBlock, { type: 'text' }>;
 /** Thinking content block from an SDK assistant frame. */

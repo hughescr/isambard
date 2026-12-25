@@ -7,7 +7,7 @@ import {
     DRAFT_GONE_GREY,
     type EmailApprovalCard
 } from '@/integrations/discord/approvals/email-approval-card';
-import { DRAFT_SNIPPET_MAX_CODE_POINTS, type DraftSummary } from '@/integrations/email';
+import { DRAFT_SNIPPET_MAX_CODE_POINTS, type DraftSummary } from '@/integrations/email/draft-summary';
 
 const PREVIEW = 'https://mac.ts.net/d/42/tok';
 

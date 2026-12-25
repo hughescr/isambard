@@ -32,4 +32,4 @@ export const ToolStatusMap: Record<string, string> = {
 // Configuration
 // ============================================================================
 
-export { PresenceConfigSchema, type PresenceConfig } from '@/config';
+export type { PresenceConfig } from '@/config';

@@ -17,7 +17,9 @@ import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-a
 import { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert } from '@/integrations/discord/approvals/email-embeds';
 import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
-import { EmailProcessor, EmailClassifier, type EmailMetadata, type ClassifierVerdict, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
+import { EmailProcessor, EmailClassifier, type EmailMetadata, type ClassifierVerdict, WildDuckClient, EmailFolder  } from '@/integrations/email';
+import { ClassifierVerdictType } from '@/integrations/email/types';
+import type { WildDuckEmailMetadata } from '@/integrations/email/wildduck-client';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 

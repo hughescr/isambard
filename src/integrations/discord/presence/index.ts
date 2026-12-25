@@ -6,24 +6,15 @@
  * produced by the session core (`src/agent/session/turn-synopsis.ts`), not here.
  */
 
-export {
-    type PresencePhase,
-    ToolStatusMap,
-    PresenceConfigSchema,
-    type PresenceConfig
-} from './types.js';
-
 export { createActiveStatusGenerator } from './status-generator-active.js';
-export { createIdleStatusGenerator, type IdlePhrase, type IdleStatusGeneratorDeps } from './status-generator-idle.js';
-export { PresenceManager, type PresenceManagerDeps } from './manager.js';
+export { createIdleStatusGenerator } from './status-generator-idle.js';
+export { PresenceManager } from './manager.js';
 
 // P11: presence composed from the conversation and perch ledgers
 export {
     composePresence,
-    renderPresenceText,
     createPresenceThrottle,
     planPresenceUpdate,
     type PresenceView,
-    type PresenceThrottle,
-    type PresencePlan
+    type PresenceThrottle
 } from './presence-view.js';

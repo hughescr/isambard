@@ -4,18 +4,9 @@
  */
 
 export { ZOTERO_MAX_PAGE_BYTES, fetchUnderHostPolicy, type UrlFetchOptions, type UrlFetchResult } from './url-fetch';
-export { addItems, isNamed, type AddItemsDeps, type AddItemsOptions, type ItemInput, type ItemResult } from './add-items';
-export { addPapers, type AddPapersDeps, type AddPapersOptions, type PaperInput, type PaperResult } from './add-papers';
-export {
-    attachPdfs,
-    downloadAttachments,
-    storePdfs,
-    type AttachPdfInput,
-    type DownloadedFile,
-    type SkippedDownload,
-    type StoredPdf,
-    type ZoteroFileDeps
-} from './files';
+export { addItems, isNamed } from './add-items';
+export { addPapers } from './add-papers';
+export { attachPdfs, downloadAttachments, type ZoteroFileDeps } from './files';
 export {
     UNTRUSTED_NOTICE,
     collectionRows,

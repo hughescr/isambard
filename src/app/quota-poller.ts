@@ -7,7 +7,7 @@ import type { Clock, TimerHandle, VendorSnapshot } from '@/agent';
 import { DEFAULT_VENDOR_REPORT_URL, fetchVendorSnapshot } from '@/integrations/utraque';
 import type { QuotaFetch } from '@/utils';
 
-export const DEFAULT_QUOTA_POLL_INTERVAL_MS = 300_000;
+const DEFAULT_QUOTA_POLL_INTERVAL_MS = 300_000;
 export const DEFAULT_QUOTA_RESULT_DEBOUNCE_MS = 30_000;
 export const DEFAULT_QUOTA_REQUEST_TIMEOUT_MS = 100_000;
 export interface CreateQuotaPollerParams {

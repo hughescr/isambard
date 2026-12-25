@@ -5,8 +5,6 @@ import { WildDuckError, WildDuckAuthError, withReaderText } from '@/errors';
 import { formatMailboxMessageRef, type EmailMetadata, type EmailAddress, type EmailHeaders, type SearchEmailAddress, type VerificationResults } from '@/integrations/email/types';
 import { createDeadline, discardBody, retryAfterDeadline } from '@/utils';
 
-export { WildDuckError, WildDuckAuthError } from '@/errors';
-
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /** WildDuck's own attachment id format, as its attachment route validates it (`^ATT\d+$`). */

@@ -1,14 +1,7 @@
 export {
     guildIdSchema,
-    PresenceConfigSchema,
-    inboxConfigSchema,
     DEFAULT_INBOX_CONFIG,
-    TaskBoardConfigSchema,
     DEFAULT_TASK_BOARD_CONFIG,
-    vectorIndexConfigSchema,
-    storageConfigSchema,
-    defaultStorageDbPath,
-    agentGatewayConfigSchema,
     type EmailConfig,
     type EmailPreviewConfig,
     type DiscordConfig,
@@ -21,18 +14,12 @@ export {
     type SessionConfig,
     type ZoteroConfig,
     type Config,
-    idleSignalsConfigSchema,
     type IdleSignalsConfig
 } from './schemas';
 
 export { channelIdSchema, discordSnowflakeSchema, userIdSchema, type ChannelId, type UserId } from './discord-ids';
 
-export {
-    loadConfig,
-    loadStorageDbPath,
-    SECRET_ENV_VAR_NAMES,
-    type EnvSource
-} from './loader';
+export { loadConfig, loadStorageDbPath, type EnvSource } from './loader';
 
 export {
     loadRetryConfig

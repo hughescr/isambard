@@ -6,26 +6,21 @@
 
 export { formatTimeHeader } from './time-header';
 export { processResponse } from './no-response';
-export { redactSensitiveArgs } from './stream-extractors';
-export type { AssistantContentBlock, AssistantFrame, TextBlock, ThinkingBlock, ToolUseBlock } from './stream-extractors';
-export { createStreamEventLogger, createRoleLogger, type StreamEventLogger, type FieldLogger } from './stream-event-logger';
-export { createCompactionHooks, type CompactionSink } from './hooks/compaction';
+export { createCompactionHooks } from './hooks/compaction';
 export { createBootBundleHooks } from './hooks/boot-bundle';
 export { createSessionLifecycleHooks } from './hooks/lifecycle';
-export { createTaskLaunchHooks, type CreateTaskLaunchHooksParams } from './hooks/task-launch';
-export { createAgentNamingHooks, type CreateAgentNamingHooksParams } from './hooks/agent-naming';
-export { createPeerMessageHooks, parsePeerMessage, type CreatePeerMessageHooksParams } from './hooks/peer-message';
+export { createTaskLaunchHooks } from './hooks/task-launch';
+export { createAgentNamingHooks } from './hooks/agent-naming';
+export { createPeerMessageHooks } from './hooks/peer-message';
 export { mergeHookMaps } from './hooks/index';
-export { createContextBuilder, type ContextBuilder, type EmailService, type BskyDMService, type CalendarService } from './context-builder';
+export { createContextBuilder, type ContextBuilder, type CalendarService } from './context-builder';
 export { createMemoryMCPServer } from './memory-mcp-server';
-export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
-export type { MemoryRevisionPorts } from './memory-revision-tools';
 export { createDiscordMCPServer } from './discord-mcp-server';
-export { buildSessionSystemPrompt, type BuildSessionSystemPromptOptions, buildSubagentSystemPrompt, type BuildSubagentSystemPromptOptions } from './prompts/index.js';
-export type { EnvelopeSourceMessage, ResolvedUser, UserResolveResult, PlatformImage, AgentStreamEvent, ChannelId } from './types';
-export type { DiscordMcpChannelRegistry, DiscordMcpChannelInfo, MCPMessageSearchService, MCPDMTracker, MCPOutboundMessageSender, MCPOutboundSendResult } from './discord-ports';
+export { buildSessionSystemPrompt, buildSubagentSystemPrompt } from './prompts/index.js';
+export type { ResolvedUser, UserResolveResult, PlatformImage } from './types';
+export type { MCPMessageSearchService } from './discord-ports';
 
-export { createTaskListReader, getTaskDirectoryPath } from './task-list-reader';
+export { createTaskListReader } from './task-list-reader';
 
 // Question Registry
 export { QuestionRegistry, type QuestionOption, type QuestionAnswer } from './question-registry';
@@ -79,13 +74,13 @@ export type { BrowserAdapter, BrowserHostPolicy } from './browser';
 export { createWebViewAdapter } from './browser';
 
 // Zotero MCP Server (shared group library)
-export { createZoteroMCPServer, type ZoteroMCPServerDeps } from './zotero-mcp-server';
+export { createZoteroMCPServer } from './zotero-mcp-server';
 
 // Identity Source
 export { createIdentitySource, type IdentitySource } from './identity-source';
 
 // Live Signals
-export { LiveSignals, type Signal, type RecentTool, type RecentChannel, type LiveSignalsDeps } from './live-signals';
+export { LiveSignals, type Signal, type RecentTool, type RecentChannel } from './live-signals';
 
 // Stream Tracker
 export { type StreamProgress } from './stream-tracker';
@@ -94,8 +89,8 @@ export { type StreamProgress } from './stream-tracker';
 export { type ContinuationContext, buildContinuationNote } from './continuation-prompt-builder';
 
 // Activity Logger
-export { createActivityLogger, type ActivityLogger, type AppActivityLogger, type ActivityType } from './activity-types';
+export { createActivityLogger, type ActivityLogger } from './activity-types';
 
 // History Providers
-export type { BskyHistoryQuery, DiscordHistoryScope, HistoryEntry, HistoryFailureCategory, HistoryFetchFailure, HistoryFetchParams, HistoryFetchResult, HistoryScope, KnownPlatform, PersonHistoryCoverage, PersonHistoryResult, PlatformHistoryProvider } from './history-providers';
+export type { HistoryEntry, HistoryFetchFailure, HistoryFetchParams, HistoryFetchResult, PlatformHistoryProvider } from './history-providers';
 export { PersonHistoryCoordinator } from './history-providers';

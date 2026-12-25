@@ -1,4 +1,4 @@
-import { immediateTransaction } from '../sqlite';
+import { immediateTransaction } from '../sqlite/transaction';
 import { PACKED_EMBEDDING_BYTES, type EmbedderLike } from './types';
 import type { VecDatabase } from './vec-tables';
 import { VectorIndexError } from '@/errors';

@@ -1,10 +1,9 @@
 export { serializedDiscordPayloadSchema } from './discord-payload';
-export { outboxServiceSchema } from './types';
-export type { OutboxItem, OutboxItemType, OutboxService, OutboxDiscardReason, DrainerDiscardReason, ReportedDiscardReason, OutboxDiscardReporter, OutboxCompletion } from './types';
+export type { OutboxItem, OutboxItemType, ReportedDiscardReason, OutboxDiscardReporter, OutboxCompletion } from './types';
 export { OutboxBackend } from './backend';
 export type { OutboxFailure, OutboxFailureClassification, OutboxFailureClassifier } from './failure-classifier';
 export { OUTBOX_FAILURE_FALLBACK } from './failure-classifier';
-export type { OutboxDeliverFn, OutboxDrainer, DrainResult } from './drainer';
-export { OutboxVerificationPendingError, OutboxDiscardRequestedError, OutboxSendRefusedError, OUTBOX_DEFERRED_RETRY_DELAY_MS } from './drainer';
+export type { OutboxDeliverFn, OutboxDrainer } from './drainer';
+export { OutboxVerificationPendingError, OutboxDiscardRequestedError, OutboxSendRefusedError } from './drainer';
 export { createOutboxDrainListener } from './health-listener';
 export { createOutboxDrainer } from './drainer';

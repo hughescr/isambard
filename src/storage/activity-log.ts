@@ -1,5 +1,6 @@
 import { expiresAt } from './expiry';
-import { createMemoryPath, createContentType, type MemoryToolBackend } from './memory-tool';
+import type { MemoryToolBackend } from './memory-tool/backend';
+import { createMemoryPath, createContentType } from './memory-tool/types';
 
 /**
  * An entry to be logged in the activity log.

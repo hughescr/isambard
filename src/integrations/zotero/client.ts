@@ -92,19 +92,19 @@ export interface ZoteroWriteResult<T> {
 /** The result of one update: written, unchanged, refused on a stale version, gone, or rejected by Zotero. */
 export type ModifyOutcome<T> = ModifyUpdated<T> | ModifyUnchanged | ModifyConflict | ModifyNotFound | ModifyFailed;
 
-export interface ModifyUpdated<T> {
+interface ModifyUpdated<T> {
     key:     string
     status:  'updated'
     version: number
     data:    T
 }
 
-export interface ModifyUnchanged {
+interface ModifyUnchanged {
     key:    string
     status: 'unchanged'
 }
 
-export interface ModifyConflict {
+interface ModifyConflict {
     key:             string
     status:          'conflict'
     expectedVersion: number
@@ -114,12 +114,12 @@ export interface ModifyConflict {
     dateModified?:   string
 }
 
-export interface ModifyNotFound {
+interface ModifyNotFound {
     key:    string
     status: 'not_found'
 }
 
-export interface ModifyFailed {
+interface ModifyFailed {
     key:     string
     status:  'failed'
     code:    number

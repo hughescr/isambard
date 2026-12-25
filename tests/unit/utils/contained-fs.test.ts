@@ -106,7 +106,6 @@ describe('platformSyscalls', () => {
     test('the utils barrel exports the helpers', () => {
         expect(utils.openContainedForRead).toBe(openContainedForRead);
         expect(utils.writeContainedAtomic).toBe(writeContainedAtomic);
-        expect(utils.platformSyscalls).toBe(platformSyscalls);
     });
 });
 

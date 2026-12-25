@@ -69,7 +69,7 @@ export interface PerchDriverDeps {
 /** What {@link PerchDriver.runSlot} returns: `'started'` when a fresh slot was submitted,
  * `'deferred'` when a slot was already submitted and this trigger was folded into the single
  * pending flag instead, `'refused'` when perch is paused or the driver has stopped. */
-export type RunSlotOutcome = 'started' | 'deferred' | 'refused';
+type RunSlotOutcome = 'started' | 'deferred' | 'refused';
 
 /** The perch driver returned by {@link createPerchDriver}. */
 export interface PerchDriver {

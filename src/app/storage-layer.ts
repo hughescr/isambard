@@ -21,7 +21,7 @@ export const EMBEDDING_BATCH_SIZE = 16;
 export type StorageEmbedder = EmbedderLike & Pick<Embedder, 'slug' | 'quant'>;
 
 /** The vector side of the store, present only when the feature is on, an embedder loaded and the extension loaded. */
-export interface StorageVectors {
+interface StorageVectors {
     /** The connection with sqlite-vec loaded; semantic search runs on it. */
     readonly db:          VecDatabase
     /** The model whose vectors count: `ggufFilename(embedder.slug, embedder.quant)`. */

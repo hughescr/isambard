@@ -7,7 +7,7 @@
  */
 
 /** Lifecycle state of an ingress gate. */
-export type IngressGateState = 'buffering' | 'open' | 'stopped';
+type IngressGateState = 'buffering' | 'open' | 'stopped';
 
 /** Result of admitting a message into the gate. */
 export type IngressGateAdmitResult = 'buffered' | 'pass' | 'dropped';

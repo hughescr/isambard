@@ -2,7 +2,7 @@ import { createFindingCap } from './limits';
 import type { Finding } from './types';
 
 /** Longest URL that is parsed, in UTF-16 units. A longer one is reported as too long to check, never skipped. */
-export const MAX_URL_UNITS = 2048;
+const MAX_URL_UNITS = 2048;
 /** How much of a URL that is too long is shown as evidence. */
 const LONG_URL_EVIDENCE_UNITS = 255;
 

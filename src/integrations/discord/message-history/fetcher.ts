@@ -323,5 +323,3 @@ export function createMessageFetcher(client: Client): MessageFetcher {
         fetchByIds,
     };
 }
-
-export { ChannelNotAccessibleError, MessageFetchError } from '@/errors';

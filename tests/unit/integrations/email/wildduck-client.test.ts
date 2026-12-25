@@ -2,8 +2,8 @@ import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:t
 import { printedError } from '../../../helpers/printed-log';
 import { stalledResponse } from '../../../helpers/stalled-response';
 import { mockLogger } from '../../../setup';
-import { readerText } from '@/errors';
-import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, WildDuckError, WildDuckAuthError, isWildDuckAttachmentId, type WildDuckSearchParams } from '@/integrations/email/wildduck-client';
+import { readerText, WildDuckAuthError, WildDuckError } from '@/errors';
+import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, isWildDuckAttachmentId, type WildDuckSearchParams } from '@/integrations/email/wildduck-client';
 
 // ---------------------------------------------------------------------------
 // Mock global fetch

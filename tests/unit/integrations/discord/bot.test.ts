@@ -12,6 +12,7 @@ import { printedError } from '../../../helpers/printed-log';
 import * as frames from '../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
 import { createNotificationBridge, systemClock, type Conductor, type ConversationSession, type LedgerStore, type PerchSession } from '@/agent';
+import type { LiveSignalsDeps } from '@/agent/live-signals';
 import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
 import { createProducerJoin, createSessionSupervisor, startSessions, stopSessions, type SessionSupervisor } from '@/app/runtime';
@@ -1394,7 +1395,7 @@ describe('createDiscordBot', () => {
 
             /** Spies on `agentModule.LiveSignals`'s constructor and captures the `getLastTool`/`getLastChannel` closures it was built with. */
             function captureLiveSignalsGetters() {
-                let captured: Partial<Pick<agentModule.LiveSignalsDeps, 'getLastTool' | 'getLastChannel'>> = {};
+                let captured: Partial<Pick<LiveSignalsDeps, 'getLastTool' | 'getLastChannel'>> = {};
                 spies.push(
                     // @ts-expect-error — Mocking constructor
                     spyOn(agentModule, 'LiveSignals').mockImplementation((params: typeof captured) => {

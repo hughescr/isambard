@@ -1,12 +1,8 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
 import type { Client, TextChannel, Message, Collection, User } from 'discord.js';
 import { mockWithDiscordRetry } from '../../../../setup';
-import { readerText } from '@/errors';
-import {
-    createMessageFetcher,
-    ChannelNotAccessibleError,
-    MessageFetchError
-} from '@/integrations/discord/message-history/fetcher';
+import { ChannelNotAccessibleError, MessageFetchError, readerText } from '@/errors';
+import { createMessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import { createChannelId, createGuildId } from '@/integrations/discord/types';
 

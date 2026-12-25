@@ -39,7 +39,7 @@ export interface EmailOutboundApprovalsDeps {
 }
 
 /** Why an admin decision was not taken. Nothing was recorded, persisted or announced. */
-export type EmailDecisionRefusalReason = 'gone' | 'decided' | 'unreadable' | 'unrecorded';
+type EmailDecisionRefusalReason = 'gone' | 'decided' | 'unreadable' | 'unrecorded';
 
 export interface EmailDecisionRefusal<R extends EmailDecisionRefusalReason = EmailDecisionRefusalReason> {
     status: 'refused'

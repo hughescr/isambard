@@ -366,7 +366,7 @@ async function handlePendingQuestion(
  * gate's `onDrain` callback (wired up where the gate is constructed) — share exactly one path
  * into the coordinator, rather than re-deriving the context independently.
  */
-export function dispatchToCoordinator(
+function dispatchToCoordinator(
     message: Message,
     botUserId: UserId,
     coordinator: MessageCoordinator,

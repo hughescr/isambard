@@ -29,7 +29,8 @@ import * as registerCommandsModule from '@/integrations/discord/register-command
 import { createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
 import { OutboxBackend } from '@/services';
 import * as storage from '@/storage';
-import { createSessionId, OperationalStateBackend, SessionJournalBackend, SessionResumeBackend } from '@/storage';
+import { OperationalStateBackend, SessionJournalBackend, SessionResumeBackend } from '@/storage';
+import { createSessionId } from '@/storage/session-resume/types';
 
 const BOT = '999999999999999999';
 const CRAIG = '423276934781468692';

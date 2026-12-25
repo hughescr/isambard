@@ -40,7 +40,7 @@ export type TranscriptionOutcome
       | { kind: 'empty' }
       | { kind: 'unavailable', reason: string };
 
-export type SubtitleOutcome
+type SubtitleOutcome
     = | { kind: 'extracted', text: string }
       | { kind: 'unavailable', reason: string };
 
@@ -57,7 +57,7 @@ export interface VideoProcessingResult {
     outputDir:        string
 }
 
-export interface SpawnResult {
+interface SpawnResult {
     stdout:   string
     stderr:   string
     exitCode: number
