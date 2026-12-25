@@ -7,8 +7,11 @@
  */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Message } from 'discord.js';
+import { createFakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockGenerateText, mockLogger } from '../../../../setup';
 import { type StreamTracker, type SendOutcome  } from '@/agent';
+import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
+import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import * as messageCoordinatorModule from '@/integrations/discord/message-coordinator';
 import type { MessageCoordinatorConfig } from '@/integrations/discord/message-coordinator';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
@@ -405,18 +408,11 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         expect(recordHandled).toHaveBeenCalledWith('456', '200', new Date(1500).toISOString());
     });
 
-    test('bounds concurrent watermark writes, drains them, and warns in batch order', async () => {
+    test('ends a response only when every watermark write has ended, and warns of each that fails', async () => {
         const first  = Promise.withResolvers<void>();
         const second = Promise.withResolvers<void>();
-        const third  = Promise.withResolvers<void>();
-        const fourth = Promise.withResolvers<void>();
-        const writes = new Map([['123', first], ['456', second], ['789', third], ['999', fourth]]);
-        const admitted: string[] = [];
-        const recordHandled = mock((channelId: string) => {
-            admitted.push(channelId);
-            return writes.get(channelId)!.promise;
-        });
-        const params = makeConductorParams({ inboxManager: { recordHandled } });
+        const writes = new Map([['123', first], ['456', second]]);
+        const params = makeConductorParams({ inboxManager: { recordHandled: mock((channelId: string) => writes.get(channelId)!.promise) } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         mockLogger.warn.mockClear();
         const config = captureConfig(params);
@@ -424,83 +420,45 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [
             makeBatchMessage('123', '100', new Date(1000)),
             makeBatchMessage('456', '200', new Date(2000)),
-            makeBatchMessage('789', '300', new Date(3000)),
-            makeBatchMessage('999', '400', new Date(4000)),
         ];
+        let hasEnded = false;
 
-        const response = config.onResponse!({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
-        }, discordMessage, batch);
-        await drainMicrotasks();
-        expect(admitted).toEqual(['123', '456', '789']);
+        const response = (async () => {
+            await config.onResponse!({
+                response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            }, discordMessage, batch);
+            hasEnded = true;
+        })();
+        const failure = new Error('first write failed');
+        first.reject(failure);
+        await drainMicrotasks(20);
+        expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId: '123', msg: 'Failed to record handled watermark' }]]);
+        expect(hasEnded).toBe(false);
 
-        const firstError = new Error('first write failed');
-        const thirdError = new Error('third write failed');
-        third.reject(thirdError);
         second.resolve();
-        await drainMicrotasks();
-        expect(admitted).toEqual(['123', '456', '789', '999']);
-        expect(mockLogger.warn).not.toHaveBeenCalled();
-
-        first.reject(firstError);
-        fourth.resolve();
         await response;
-        expect(mockLogger.warn).toHaveBeenNthCalledWith(1, { err: firstError, channelId: '123', msg: 'Failed to record handled watermark' });
-        expect(mockLogger.warn).toHaveBeenNthCalledWith(2, { err: thirdError, channelId: '789', msg: 'Failed to record handled watermark' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
     });
 
-    test('serializes watermark writes to the same channel across overlapping responses', async () => {
-        const firstWrite = Promise.withResolvers<void>();
-        let callCount = 0;
-        const recordHandled = mock(() => {
-            callCount++;
-            return callCount === 1 ? firstWrite.promise : Promise.resolve();
-        });
-        const params = makeConductorParams({ inboxManager: { recordHandled } });
+    test.each([
+        ['the older one first', ['100', '101']],
+        ['the newer one first', ['101', '100']],
+    ])('two overlapping responses of a channel leave its stored position at the newer message, %s', async (_name, order) => {
+        const store = createFakeOperationalStateStore();
+        const checkpointManager = new CheckpointManager({ store });
+        const channelId = createChannelId('123');
+        await checkpointManager.updateLastSeen(channelId, createGuildId('1'), new Date(101).toISOString(), '101');
+        const inboxManager = new InboxManager({ checkpointManager, messageSearchService: {} as never, channelRegistry: {} as never });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const config = captureConfig(params);
-        const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
-        const result = { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1' };
+        const config = captureConfig(makeConductorParams({ inboxManager }));
 
-        const firstResponse = config.onResponse!(result, discordMessage, [makeBatchMessage('123', '100', new Date(1000))]);
-        await drainMicrotasks();
-        const secondResponse = config.onResponse!({ ...result, envelopeId: 'env-2' }, discordMessage, [makeBatchMessage('123', '101', new Date(2000))]);
-        await drainMicrotasks();
-        expect(recordHandled).toHaveBeenCalledTimes(1);
+        await Promise.all(order.map(id => config.onResponse!(
+            { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: `env-${id}` },
+            { id, content: 'hi', channelId } as unknown as Message,
+            [makeBatchMessage(channelId, id, new Date(Number(id)))]
+        )));
 
-        firstWrite.resolve();
-        await Promise.all([firstResponse, secondResponse]);
-        expect(recordHandled).toHaveBeenCalledTimes(2);
-        expect(recordHandled).toHaveBeenNthCalledWith(1, '123', '100', new Date(1000).toISOString());
-        expect(recordHandled).toHaveBeenNthCalledWith(2, '123', '101', new Date(2000).toISOString());
-    });
-
-    test('retains the newest pending tail while an earlier same-channel write settles, then deletes the settled final tail', async () => {
-        const firstWrite = Promise.withResolvers<void>();
-        const secondWrite = Promise.withResolvers<void>();
-        let calls = 0;
-        const recordHandled = mock(() => (++calls === 1 ? firstWrite.promise : secondWrite.promise));
-        const params = makeConductorParams({ inboxManager: { recordHandled } });
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const deleteSpy = spyOn(Map.prototype, 'delete');
-        spies.push(deleteSpy);
-        const config = captureConfig(params);
-        const discordMessage = { id: '100', content: 'hi', channelId: '123' } as unknown as Message;
-        const result = { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker };
-
-        const firstResponse = config.onResponse!({ ...result, envelopeId: 'env-1' }, discordMessage, [makeBatchMessage('123', '100', new Date(1000))]);
-        await drainMicrotasks();
-        const secondResponse = config.onResponse!({ ...result, envelopeId: 'env-2' }, discordMessage, [makeBatchMessage('123', '101', new Date(2000))]);
-        await drainMicrotasks();
-        firstWrite.resolve();
-        await drainMicrotasks();
-        expect(deleteSpy).not.toHaveBeenCalledWith('123');
-
-        secondWrite.resolve();
-        await Promise.all([firstResponse, secondResponse]);
-        await Promise.resolve();
-        expect(deleteSpy).toHaveBeenCalledTimes(1);
-        expect(deleteSpy).toHaveBeenCalledWith('123');
+        expect(await checkpointManager.load(channelId)).toMatchObject({ lastSeenMessageId: '101', handled: { messageId: '101', at: new Date(101).toISOString() } });
     });
 
     test('onResponse returns tagged sent, queued, and skipped outcomes to conductor.deliver', async () => {

@@ -27,17 +27,6 @@ import { isDmScope, type ChannelId, type ChannelScope } from '@/integrations/dis
 import { mapBounded } from '@/utils';
 
 /**
- * Channel metadata cache entry.
- * Optional metadata stored when available from Discord events.
- */
-interface ChannelMetadata {
-    /** Human-readable channel name for display */
-    channelName: string
-    /** Channel scope where the channel exists. */
-    guildId:     ChannelScope
-}
-
-/**
  * Options for creating an InboxManager.
  */
 interface InboxManagerOptions {
@@ -116,13 +105,6 @@ function newestMessage(messages: readonly UnreadMessage[]): UnreadMessage | unde
  *   config: { maxCatchUpMessages: 50 },
  * });
  *
- * // Optionally update channel metadata for better display names
- * inboxManager.updateChannelMetadata(
- *   createChannelId('123456789'),
- *   'general',
- *   createGuildId('987654321')
- * );
- *
  * // Load unread messages on startup (automatically initializes checkpoints)
  * const unreadCount = await inboxManager.loadUnread();
  * console.log(`Loaded ${unreadCount} unread messages`);
@@ -148,9 +130,6 @@ export class InboxManager {
 
     /** In-memory storage of unread messages by channel */
     private readonly unreadMessages = new Map<ChannelId, UnreadMessage[]>();
-
-    /** Optional channel metadata cache for name lookups (populated from Discord events) */
-    private readonly channelMetadata = new Map<ChannelId, ChannelMetadata>();
 
     /** The messages that Izzy gets by another way than the unread mail: see {@link noteSeen}. */
     private readonly seen: SeenMessages;
@@ -214,32 +193,19 @@ export class InboxManager {
     }
 
     /**
-     * Updates channel metadata cache with channel name and guild ID.
-     * This is optional metadata used for display purposes.
-     * Should be called when channel information becomes available (e.g., from Discord events).
-     *
-     * @param channelId - Discord channel ID
-     * @param channelName - Human-readable channel name
-     * @param guildId - Channel scope where the channel exists
-     *
-     * @example
-     * ```typescript
-     * inboxManager.updateChannelMetadata(
-     *   createChannelId('123456789'),
-     *   'general',
-     *   createGuildId('987654321')
-     * );
-     * ```
+     * The name of a channel that was just searched, or its ID when the registry does not know it or
+     * cannot be read: a name is only for display, so its failure must not lose the messages found.
+     * Call it only after the search: that made the channel known to the Discord client, so the registry has
+     * its real name by then, without a request of its own, also while it still loads its channels.
      */
-    updateChannelMetadata(channelId: ChannelId, channelName: string, guildId: ChannelScope): void {
-        this.channelMetadata.set(channelId, { channelName, guildId });
-
-        logger.debug({
-            channelId,
-            channelName,
-            guildId,
-            msg: 'Channel metadata updated',
-        });
+    private async channelName(channelId: ChannelId): Promise<string> {
+        try {
+            const channel = await this.channelRegistry.getChannel(channelId);
+            return channel?.channelName ?? channelId;
+        } catch (err) {
+            logger.warn({ err, channelId, msg: 'Cannot read the name of a channel: showing its ID' });
+            return channelId;
+        }
     }
 
     /**
@@ -379,26 +345,27 @@ export class InboxManager {
                 }
 
                 const foundMessages = await withinSearchLimit(channelId, this.searchStretches(channelId, stretches, 'catch-up'));
-                // filter and map preserve the empty-result contract without a separate branch.
+                if(foundMessages.length === 0) {
+                    return { status: 'success' as const, channelId, messages: [] as UnreadMessage[] };
+                }
+                const channelName = await this.channelName(channelId);
                 const unreadMessages = foundMessages.map(msg => ({
-                    id:          msg.id,
+                    id:        msg.id,
                     channelId,
-                    channelName: channel.channelName,
-                    guildId:     channel.guildId,
-                    author:      msg.author.displayName,
-                    content:     msg.content,
-                    timestamp:   msg.timestamp,
-                    isRead:      false,
+                    channelName,
+                    guildId:   channel.guildId,
+                    author:    msg.author.displayName,
+                    content:   msg.content,
+                    timestamp: msg.timestamp,
+                    isRead:    false,
                 }));
 
-                if(unreadMessages.length > 0) {
-                    logger.info({
-                        channelId,
-                        channelName:  channel.channelName,
-                        messageCount: unreadMessages.length,
-                        msg:          `Loaded ${unreadMessages.length} unread messages for channel`,
-                    });
-                }
+                logger.info({
+                    channelId,
+                    channelName,
+                    messageCount: unreadMessages.length,
+                    msg:          `Loaded ${unreadMessages.length} unread messages for channel`,
+                });
                 return { status: 'success' as const, channelId, messages: unreadMessages };
             } catch (error) {
                 logger.warn({
@@ -506,16 +473,15 @@ export class InboxManager {
         const channels: UnreadOverview['channels'] = [];
 
         for(const [channelId, messages] of this.unreadMessages) {
-            // Stryker disable next-line llm: unread count = length - read count is an identity because `!m.isRead` and `m.isRead` partition the array; no input distinguishes the two forms
-            const unreadCount = messages.filter(m => !m.isRead).length;
-            if(unreadCount > 0) {
-                const metadata = this.channelMetadata.get(channelId);
+            const unread = messages.filter(m => !m.isRead);
+            const newest = unread.at(-1);
+            if(newest) {
                 channels.push({
                     channelId,
-                    channelName:  metadata?.channelName ?? channelId,
-                    messageCount: unreadCount,
+                    channelName:  newest.channelName,
+                    messageCount: unread.length,
                 });
-                totalUnread += unreadCount;
+                totalUnread += unread.length;
             }
         }
 
@@ -849,7 +815,7 @@ export class InboxManager {
      */
     private async findUnhandled({ channelId, guildId }: DiscordChannelCheckpoint, stretches: readonly SearchedStretch[]): Promise<UnreadMessage[]> {
         const unhandled = await this.searchStretches(channelId, stretches, 'replay');
-        const channelName = this.channelMetadata.get(channelId)?.channelName ?? channelId;
+        const channelName = await this.channelName(channelId);
         const processed = await this.withoutMuted(channelId, guildId, unhandled);
         return processed
             .toSorted(bySnowflake)

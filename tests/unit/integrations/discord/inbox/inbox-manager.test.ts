@@ -5,7 +5,7 @@ import type { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import type { DiscordChannelCheckpoint } from '@/integrations/discord/inbox/types';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
-import { createChannelId, createGuildId, createUserId } from '@/integrations/discord/types';
+import { createChannelId, createGuildId, createUserId, type ChannelId } from '@/integrations/discord/types';
 
 describe('InboxManager', () => {
     let mockCheckpointManager: CheckpointManager;
@@ -16,8 +16,13 @@ describe('InboxManager', () => {
     const channelId = createChannelId('123456789');
     const guildId = createGuildId('987654321');
     const nowIso = '2025-01-25T12:00:00.000Z';
+    /** The registry's lookup of one channel, by which the inbox names it. */
+    const getChannel = mock(async (_channelId: ChannelId): Promise<{ channelName: string } | null> => null);
 
     beforeEach(() => {
+        getChannel.mockReset();
+        getChannel.mockResolvedValue({ channelName: 'general' });
+
         // Use fake timers with a fixed system time for deterministic tests
         jest.useFakeTimers();
         jest.setSystemTime(new Date('2025-01-25T12:00:00.000Z'));
@@ -76,6 +81,7 @@ describe('InboxManager', () => {
         } as unknown as MessageSearchService;
 
         mockChannelRegistry = {
+            getChannel,
             getUnmutedChannels:        mock(async () => []),  // Empty by default, tests will populate as needed
             processesOrdinaryMessages: mock(async () => true),
         } as unknown as ChannelRegistryManager;
@@ -116,6 +122,7 @@ describe('InboxManager', () => {
 
     function managerForLoadedMessages(messages: ReturnType<typeof makeSearchMessage>[]) {
         const registry = {
+            getChannel,
             getUnmutedChannels: mock(async () => [{ channelId, channelName: '#test-channel', guildId, isMuted: false }]),
         } as unknown as ChannelRegistryManager;
         const loadedManager = new InboxManager({
@@ -137,19 +144,6 @@ describe('InboxManager', () => {
         return loadedManager;
     }
 
-    describe('updateChannelMetadata', () => {
-        test('should log the new channel metadata', () => {
-            manager.updateChannelMetadata(channelId, 'general', guildId);
-
-            expect(mockLogger.debug).toHaveBeenCalledWith({
-                channelId,
-                channelName: 'general',
-                guildId,
-                msg:         'Channel metadata updated',
-            });
-        });
-    });
-
     describe('loadUnread', () => {
         test('should return zero when no unmuted channels', async () => {
             // Manager has empty channelRegistry from beforeEach
@@ -160,6 +154,7 @@ describe('InboxManager', () => {
 
         test('should warn when checkpoint initialization does not produce a checkpoint', async () => {
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -188,6 +183,7 @@ describe('InboxManager', () => {
         test('should load messages for channels with sufficient gap', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -254,6 +250,7 @@ describe('InboxManager', () => {
         test('should limit catch-up age to maxCatchUpAgeDays', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -303,6 +300,7 @@ describe('InboxManager', () => {
         test('should respect maxCatchUpMessages limit', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -333,12 +331,13 @@ describe('InboxManager', () => {
             expect(call.limit).toBe(100); // Default maxCatchUpMessages
         });
 
-        test('should use channel name from registry', async () => {
-            // Create mock registry with one unmuted channel
+        test('should use the channel name that the registry has after the search', async () => {
+            // Before the search, a channel that Discord did not send yet has a placeholder name
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
-                    channelName: 'general',
+                    channelName: 'Unknown',
                     guildId,
                     isMuted:     false,
                 }]),
@@ -388,11 +387,35 @@ describe('InboxManager', () => {
 
             const messages = managerWithChannel.getChannelMessages(channelId);
             expect(messages[0].channelName).toBe('general');
+            expect(getChannel.mock.calls).toEqual([[channelId]]);
+            expect(getChannel.mock.invocationCallOrder[0]).toBeGreaterThan((mockMessageSearchService.searchMessages as ReturnType<typeof mock>).mock.invocationCallOrder[0]);
+            expect(mockLogger.info).toHaveBeenCalledWith({ channelId, channelName: 'general', messageCount: 1, msg: 'Loaded 1 unread messages for channel' });
         });
 
-        test('should use channel name from registry metadata', async () => {
-            // Create mock registry with channel metadata
+        test('should not look for the name of a channel without unread messages', async () => {
+            const loadedManager = managerForLoadedMessages([]);
+
+            expect(await loadedManager.loadUnread()).toBe(0);
+
+            expect(getChannel).not.toHaveBeenCalled();
+            expect(mockLogger.info).not.toHaveBeenCalledWith(expect.objectContaining({ msg: 'Loaded 0 unread messages for channel' }));
+        });
+
+        test('should list the messages under the channel ID when the name lookup fails', async () => {
+            const failure = new Error('database is locked');
+            getChannel.mockRejectedValue(failure);
+            const loadedManager = managerForLoadedMessages([makeSearchMessage('100', nowIso)]);
+
+            expect(await loadedManager.loadUnread()).toBe(1);
+
+            expect(loadedManager.getChannelMessages(channelId).map(({ id, channelName }) => [id, channelName])).toEqual([['100', channelId]]);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId, msg: 'Cannot read the name of a channel: showing its ID' }]]);
+        });
+
+        test('should use the channel ID when the registry does not know the channel', async () => {
+            getChannel.mockResolvedValue(null);
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#registered-channel',
@@ -444,7 +467,7 @@ describe('InboxManager', () => {
             await managerWithChannel.loadUnread();
 
             const messages = managerWithChannel.getChannelMessages(channelId);
-            expect(messages[0].channelName).toBe('#registered-channel');
+            expect(messages[0].channelName).toBe(channelId);
         });
 
         test('should continue processing channels despite errors', async () => {
@@ -453,6 +476,7 @@ describe('InboxManager', () => {
 
             // Create mock registry with two unmuted channels
             const mockRegistryWithChannels = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [
                     { channelId: channel1Id, channelName: '#channel-1', guildId, isMuted: false },
                     { channelId: channel2Id, channelName: '#channel-2', guildId, isMuted: false },
@@ -570,6 +594,7 @@ describe('InboxManager', () => {
 
             // Create mock registry with two unmuted channels
             const mockRegistryWithChannels = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [
                     { channelId: channel1Id, channelName: '#channel-1', guildId, isMuted: false },
                     { channelId: channel2Id, channelName: '#channel-2', guildId, isMuted: false },
@@ -650,6 +675,7 @@ describe('InboxManager', () => {
 
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -747,6 +773,7 @@ describe('InboxManager', () => {
         test('should not filter any messages when botUserId is not set', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -819,6 +846,7 @@ describe('InboxManager', () => {
             const channel3Id = createChannelId('333333333');
 
             const mockRegistryWithChannels = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [
                     { channelId: channel1Id, channelName: '#channel-1', guildId, isMuted: false },
                     { channelId: channel2Id, channelName: '#channel-2', guildId, isMuted: false },
@@ -854,6 +882,7 @@ describe('InboxManager', () => {
             const channel2Id = createChannelId('222222222');
 
             const mockRegistryWithChannels = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [
                     { channelId: channel1Id, channelName: '#channel-1', guildId, isMuted: false },
                     { channelId: channel2Id, channelName: '#channel-2', guildId, isMuted: false },
@@ -898,6 +927,7 @@ describe('InboxManager', () => {
             const channel1Id = createChannelId('111111111');
 
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [
                     { channelId: channel1Id, channelName: '#channel-1', guildId, isMuted: false },
                 ]),
@@ -940,6 +970,7 @@ describe('InboxManager', () => {
         test('should handle empty message results', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -988,9 +1019,21 @@ describe('InboxManager', () => {
             expect(overview.channels).toEqual([]);
         });
 
+        test('should show the latest name of a channel that was renamed between two searches', async () => {
+            const found = [makeSearchMessage('100', nowIso)];
+            const loadedManager = managerForLoadedMessages(found);
+            await loadedManager.loadUnread();
+            getChannel.mockResolvedValue({ channelName: 'renamed' });
+            found.push(makeSearchMessage('200', nowIso));
+            await loadedManager.loadUnread();
+
+            expect(loadedManager.getUnreadOverview()).toEqual({ totalUnread: 2, channels: [{ channelId, channelName: 'renamed', messageCount: 2 }] });
+        });
+
         test('should return correct overview with unread messages', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: 'general',
@@ -1004,9 +1047,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            // Update metadata cache with channel name for getUnreadOverview
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             // Load some messages
             const checkpoint: DiscordChannelCheckpoint = {
@@ -1057,6 +1097,7 @@ describe('InboxManager', () => {
         test('should exclude channels with all messages marked as read', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1125,6 +1166,7 @@ describe('InboxManager', () => {
         test('should return unread messages only', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1204,6 +1246,7 @@ describe('InboxManager', () => {
         test('should return undefined for unknown message', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1237,6 +1280,7 @@ describe('InboxManager', () => {
         test('should return message by ID', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1305,6 +1349,7 @@ describe('InboxManager', () => {
         test('should mark messages as read and update checkpoint', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1318,9 +1363,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            // Update metadata
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             const checkpoint: DiscordChannelCheckpoint = {
                 service:    'discord',
@@ -1379,6 +1421,7 @@ describe('InboxManager', () => {
         test('should update checkpoint to latest marked message', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1392,9 +1435,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            // Update metadata
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             const checkpoint: DiscordChannelCheckpoint = {
                 service:    'discord',
@@ -1458,6 +1498,7 @@ describe('InboxManager', () => {
             // With mutant → true, the LAST iterated message wins (second in array, earlier timestamp).
             // Messages here are in REVERSE order: newer first (222), older second (111).
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1471,8 +1512,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             const checkpoint: DiscordChannelCheckpoint = {
                 service:    'discord',
@@ -1555,6 +1594,7 @@ describe('InboxManager', () => {
         test('should do nothing for channel with no messages', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1588,6 +1628,7 @@ describe('InboxManager', () => {
         test('should mark all messages as read', async () => {
             // Create mock registry with one unmuted channel
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1601,9 +1642,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            // Update metadata
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             const checkpoint: DiscordChannelCheckpoint = {
                 service:    'discord',
@@ -1675,6 +1713,7 @@ describe('InboxManager', () => {
             // With mutant → true, the LAST iterated message wins (second in array, earlier timestamp).
             // Messages here are in REVERSE order: newer first (222), older second (111).
             const mockRegistryWithChannel = {
+                getChannel,
                 getUnmutedChannels: mock(async () => [{
                     channelId,
                     channelName: '#test-channel',
@@ -1688,8 +1727,6 @@ describe('InboxManager', () => {
                 messageSearchService: mockMessageSearchService,
                 channelRegistry:      mockRegistryWithChannel,
             });
-
-            managerWithChannel.updateChannelMetadata(channelId, 'general', guildId);
 
             const checkpoint: DiscordChannelCheckpoint = {
                 service:    'discord',
@@ -2145,6 +2182,35 @@ describe('InboxManager', () => {
 
             expect(result[0].authorId).toBe('snowflake-42');
             expect(result[0].author).toBe('Craig');
+        });
+
+        test('replays every channel when the name of one cannot be read, and shows the ID of that one', async () => {
+            const failure = new Error('database is locked');
+            const lastChannelId = createChannelId('777777777');
+            getChannel.mockImplementation(async (id) => {
+                if(id === otherChannelId) {
+                    throw failure;
+                }
+                return { channelName: `name-of-${id}` };
+            });
+            mockCheckpointManager.listAll = mock(async () => [channelId, otherChannelId, lastChannelId].map(id => makeCheckpoint({
+                channelId:  id,
+                lastSeenAt: '2025-01-25T13:00:00.000Z',
+                handled:    { messageId: '100', at: '2025-01-25T12:00:00.000Z' },
+            })));
+            mockMessageSearchService.searchMessages = mock(async () => ({
+                messages: [makeSearchMessage('200', nowIso)],
+                metadata: { coverage: 'complete' as const, fetched: 1, matchedInFetched: 1, timeRange: { start: nowIso, end: nowIso } },
+            }));
+
+            const replayed = await manager.replayUnhandled();
+
+            expect(replayed.map(message => [message.channelId, message.id, message.channelName])).toEqual([
+                [channelId, '200', `name-of-${channelId}`],
+                [otherChannelId, '200', otherChannelId],
+                [lastChannelId, '200', `name-of-${lastChannelId}`],
+            ]);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, channelId: otherChannelId, msg: 'Cannot read the name of a channel: showing its ID' }]]);
         });
 
         test('should never touch the unread map', async () => {

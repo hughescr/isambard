@@ -46,7 +46,10 @@ function dependencies(channelNames: string[]) {
             metadata: { coverage: 'complete' as const, fetched: 1, matchedInFetched: 1, timeRange: { start: lastSeenAt, end: '2025-01-02T00:00:00.000Z' } },
         })),
     } as unknown as MessageSearchService;
-    const channelRegistry = { getUnmutedChannels: mock(async () => channels) } as unknown as ChannelRegistryManager;
+    const channelRegistry = {
+        getUnmutedChannels: mock(async () => channels),
+        getChannel:         mock(async (channelId: ReturnType<typeof createChannelId>) => channels.find(channel => channel.channelId === channelId)),
+    } as unknown as ChannelRegistryManager;
     return { channels, checkpointManager, messageSearchService, channelRegistry };
 }
 
@@ -91,7 +94,6 @@ describe('InboxManager mutation gap contracts', () => {
 
     test('reports names and aggregates every unread channel', async () => {
         const { manager, channels } = makeManager(['first', 'second']);
-        manager.updateChannelMetadata(channels[0].channelId, 'renamed-first', guildId);
         await manager.loadUnread();
 
         // The getter sums unread across channels, matching the overview.
@@ -100,10 +102,10 @@ describe('InboxManager mutation gap contracts', () => {
         expect(overview.totalUnread).toBe(2);
         expect(overview.channels).toHaveLength(2);
         expect(overview.channels.find(channel => channel.channelId === channels[0].channelId)).toEqual({
-            channelId: channels[0].channelId, channelName: 'renamed-first', messageCount: 1,
+            channelId: channels[0].channelId, channelName: 'first', messageCount: 1,
         });
         expect(overview.channels.find(channel => channel.channelId === channels[1].channelId)).toEqual({
-            channelId: channels[1].channelId, channelName: channels[1].channelId, messageCount: 1,
+            channelId: channels[1].channelId, channelName: 'second', messageCount: 1,
         });
     });
 
