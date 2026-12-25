@@ -130,11 +130,13 @@ Delivery is at least once. The reply is sent first and recorded after, so a cras
 
 The session chain is `startSessions` in `src/app/runtime.ts`:
 
-1. Open the conversation session. If this fails or takes too long, the process exits with code 1, and its supervisor starts it again. There is no fallback agent.
+1. Open the conversation session. If this fails or takes too long, the process exits with code 1. There is no fallback agent, and nothing starts Izzy again but a person.
 2. Replay the pending notices.
 3. Open the perch session. If this fails, Izzy runs without perch.
 4. Connect presence, task board, perch and message handling to the sessions.
 5. Recover: read the journal, answer the messages that were received but not handled, then open the gate for live messages. The gate holds those back until then, so that old messages are answered first. `src/agent/session/boot-sequence.ts` owns this order.
+
+A session that is lost later and cannot be opened again has the same result: without the conversation Izzy tells the admin, stops in the order below and exits with code 1; without perch the rest goes on (`sessionLost` in `src/app/runtime.ts`).
 
 `App.stop()` is a list of steps in `src/index.ts`. Each step settles before the next begins, and a failure does not skip the rest. One rule gives the order: **stop what starts work, then finish the work, then close what the work needs.**
 
@@ -170,7 +172,7 @@ Three questions separate the rows: does it survive a crash, who approves it, and
 
 A message for Discord is one row, whatever its length. The parts of a long message go out in order, and the row records how far it got. Each part carries a code in its text (`src/utils/delivery-code.ts`), so after a lost answer the sender can look in the channel instead of guessing. `src/services/outbox/drainer.ts` owns retry and the attempt limit, and `backend.ts` beside it owns expiry. `src/integrations/discord/outbox-replay.ts` owns how to look.
 
-Two limits are open issues. The attempt limit needs a database that can be written: when the writes of a full batch fail, those rows hold up the ones behind them (#271). And a discarded row is reported to Izzy only when it held Izzy's own words or a reply whose target is gone. A discarded approval card leaves only a line in the log (#266).
+Izzy gets a notice about a discarded row, except when it held a mail notification for the admin (`src/integrations/discord/outbox-discard-notice.ts`). One limit is an open issue: the attempt limit needs a database that can be written. When the writes of a full batch fail, those rows hold up the ones behind them (#271).
 
 ### Approval pattern
 
@@ -182,7 +184,7 @@ The admin decides in Discord, and the decision is recorded as a row that is born
 - **Prompts** (`src/agent/prompts/`): text only, tested without a call to a model.
 - **Tools** (`src/agent/*-mcp-server.ts`): one file per tool set. A tool returns its failure as a result that Izzy can read, and does not throw (`src/agent/mcp-helpers.ts`). A tool whose service is offline in the health registry is refused with the reason.
 - **Text without a session** (`src/agent/text-generator.ts`): one short query without tools, for classifiers, status lines and summaries.
-- **Perch** (`src/agent/perch/`): the time that Izzy has alone. [Its README](../src/agent/perch/README.md) describes the schedule.
+- **Perch** (`src/agent/perch/`): the time that Izzy has alone. The table of the slots is in `src/config/perch-slots.ts`.
 - **Files** (`src/utils/path-validator.ts`, `src/utils/contained-fs.ts`, `src/utils/media/`): a path that comes from Izzy or from outside is checked against the folder that it must stay in.
 
 ## Platform Integrations
@@ -203,11 +205,20 @@ The platforms:
 
 Contacts join the platforms. A person has identifiers on each of them, and an identifier can belong to more than one contact, so a lookup can give several. The ids that only code needs are under `_internal`, and are removed before Izzy sees a contact.
 
-## Configuration and Errors
+## Configuration
 
 `src/config/loader.ts` reads every setting from the environment. Each variable is on one of two lists there, plain or secret, and `src/config/sdk-environment.ts` keeps the secret ones out of child processes. Other modules take their settings as arguments. A relative path resolves inside `scratch/`, because that is the working directory of the running process.
 
-Code throws a class of `src/errors/`, with the context as data; lint refuses `throw new Error()`. Code that catches an error and goes on must log it or return it.
+## Error policy
+
+Choose by asking two questions: is this an MCP tool handler, and can the caller continue without the result?
+
+- **Return a tool error** in an MCP tool handler: `return mcpErrorResult(...)`, with a message that the agent can act on. Do not let the handler throw.
+- **Log and degrade** when the caller can safely continue without the result (an optional context section, for example): `logger.warn` with the error, then return `undefined`.
+- **Throw** when continuing would be unsafe: authentication, configuration, broken invariants, data integrity.
+- Throw a class from `@/errors`, never a plain `Error` (lint refuses it). Extend the nearest domain class (`StorageError`, `EmailError`, ...).
+- Add a new class only for a failure that needs its own handling or its own context data; otherwise reuse one.
+- Keep credentials and tokens out of an error's `context`.
 
 ## Testing
 
@@ -252,7 +263,7 @@ The files are in `src/agent/session/` unless the table says otherwise.
 | Delivery guard | `delivery-guard.ts` | A reply that is recorded as delivered is not sent again. |
 | Compaction | `compaction-guard.ts`, `compaction-tuner.ts` | The application asks for a compaction between turns, before the SDK would do it in the middle of one. |
 | Cost ceiling | `cost-ceiling.ts` | Pauses perch when the cost of the day passes the limit. The conversation goes on. |
-| Perch driver | `src/agent/perch/perch-driver.ts` | A slot is never suspended and resumed: it finishes, is asked to wrap up, or is interrupted. The catch-up at start is an ordinary turn too. |
+| Perch driver | `src/agent/perch/perch-driver.ts` | A slot is never suspended and resumed: it finishes, is interrupted at its time limit, or is withdrawn before its turn starts. The catch-up at start is an ordinary turn too. |
 
 The application does not start every turn. When a background task ends, or the other session writes, the SDK starts a turn itself. The conductor adopts it, so that its reply has a channel and its end is recorded.
 
@@ -266,7 +277,7 @@ The SDK sends nothing, not even the session id, before it has read a first messa
 |---|---|---|---|
 | `fresh` | no session to resume, or the resume failed | state, events of the last 24 hours, task list, channels, recent people, running tasks | task list, the full perch context, lost tasks, undelivered replies |
 | `restart_resume` | the process was down and the transcript is there | running tasks; normally nothing | lost tasks, undelivered replies, running tasks |
-| `compact` | a summary has just replaced the transcript | state, events since the last mark, task list, running tasks | task list, the full perch context |
+| `compact` | a summary has just replaced the transcript | state, events since the last mark, task list, running tasks | task list, the full perch context, running tasks |
 | `reopen` | the session was replaced while the process ran | nothing; `[BOOT]` names the cause and the lost tasks | the same |
 
 - The lost tasks and undelivered replies of the conversation come with the catch-up turn from Discord, because that turn can answer them.
@@ -275,4 +286,4 @@ The SDK sends nothing, not even the session id, before it has read a first messa
 - Identity is never in this table. It is in the system prompt, which the SDK fixes when a session opens. A change to it closes and resumes the session (`Conductor.requestReopen`).
 - The system prompt is passed with `snapshot: false`. Otherwise a resumed session would keep the prompt and tools that it was first opened with (`src/agent/session/query-options.ts`).
 
-After the start, a turn of the conversation carries only what changed: what is known about the person, new events, the state, the calendar and the health of the services. `src/agent/session/context-policy.ts` keeps the marks. A compaction clears them, except the mark for events.
+After the start, a turn of the conversation carries only what changed: what is known about the person, new events, the state, the calendar and the health of the services. `src/agent/session/context-policy.ts` keeps the marks. A compaction clears them, except the mark for events and the state that its own start text showed.
