@@ -37,8 +37,10 @@ export interface QuestionAnswer extends ConversationLocation {
     messageId:       string
 }
 
-export type QuestionResult = ConversationLocation & { questionId: string } & (
-  | { state: Extract<TerminalQuestionState, 'answered'>, answer: QuestionAnswer }
-  | { state: Extract<TerminalQuestionState, 'timed_out'> }
-  | { state: Extract<TerminalQuestionState, 'cancelled'>, reason: 'interrupted' | 'replaced' | 'shutdown' }
-);
+/** How a question ended. */
+export type QuestionOutcome
+    = | { state: Extract<TerminalQuestionState, 'answered'>, answer: QuestionAnswer }
+      | { state: Extract<TerminalQuestionState, 'timed_out'> }
+      | { state: Extract<TerminalQuestionState, 'cancelled'>, reason: 'interrupted' | 'replaced' | 'shutdown' };
+
+export type QuestionResult = ConversationLocation & { questionId: string } & QuestionOutcome;

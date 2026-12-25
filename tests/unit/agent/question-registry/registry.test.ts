@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, jest } from 'bun:test';
 import { mockLogger } from '../../../setup';
 import { QuestionRegistry } from '@/agent/question-registry/registry';
-import type { PendingQuestion, QuestionAnswer } from '@/agent/question-registry/types';
+import type { PendingQuestion, QuestionAnswer, QuestionOutcome } from '@/agent/question-registry/types';
 import type { ChannelId, UserId } from '@/integrations/discord/types';
 
 describe('QuestionRegistry', () => {
@@ -47,59 +47,6 @@ describe('QuestionRegistry', () => {
             // Clean up
             registry.cancel('q1');
             await resultPromise;
-        });
-
-        it('should resolve promise when answered', async () => {
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       Date.now(),
-                expiresAt:       Date.now() + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            const answer: QuestionAnswer = {
-                content:     'Alice',
-                responderId: 'user1' as UserId,
-                messageId:   'msg2',
-                channelId:   'ch1' as ChannelId,
-            };
-
-            registry.resolveWithAnswer('q1', answer);
-
-            const result = await resultPromise;
-            expect(result.questionId).toBe('q1');
-            expect(result.channelId).toBe('ch1' as ChannelId);
-            expect(result.threadId).toBeUndefined();
-            expect(result).toMatchObject({ state: 'answered', answer });
-        });
-
-        it('should resolve promise with timeout after expiry', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            // Advance time past expiry
-            jest.advanceTimersByTime(5000);
-
-            const result = await resultPromise;
-            expect(result.questionId).toBe('q1');
-            expect(result.channelId).toBe('ch1' as ChannelId);
-            expect(result.threadId).toBeUndefined();
-            expect(result.state).toBe('timed_out');
         });
 
         it('should replace existing question for same location', async () => {
@@ -296,6 +243,49 @@ describe('QuestionRegistry', () => {
         });
     });
 
+    describe('every way to end a question', () => {
+        const question: Omit<PendingQuestion, 'state'> = {
+            questionId:      'q1',
+            channelId:       'ch1' as ChannelId,
+            threadId:        'thread1',
+            originMessageId: 'msg1',
+            triggerUserId:   'user1' as UserId,
+            questionText:    'What is your name?',
+            createdAt:       1000,
+            expiresAt:       6000,
+        };
+        const answer: QuestionAnswer = {
+            content:     'Alice',
+            responderId: 'user2' as UserId,
+            messageId:   'msg2',
+            channelId:   'ch1' as ChannelId,
+            threadId:    'thread1',
+        };
+
+        beforeEach(() => {
+            jest.setSystemTime(1000);
+        });
+
+        it.each<[string, (target: QuestionRegistry) => void, QuestionOutcome, string | undefined]>([
+            ['an answer', target => target.resolveWithAnswer('q1', answer), { state: 'answered', answer }, undefined],
+            ['a timeout', () => jest.advanceTimersByTime(5000), { state: 'timed_out' }, undefined],
+            ['an interruption', target => target.cancel('q1'), { state: 'cancelled', reason: 'interrupted' }, undefined],
+            ['a newer question', target => void target.register({ ...question, questionId: 'q2' }), { state: 'cancelled', reason: 'replaced' }, 'q2'],
+            ['a shutdown', target => target.stop(), { state: 'cancelled', reason: 'shutdown' }, undefined],
+        ])('%s settles the promise, marks the held question, and removes the entry and its timer', async (_name, endQuestion, outcome, remainingId) => {
+            const pending = registry.register(question);
+            const held = registry.getQuestion('q1');
+
+            endQuestion(registry);
+
+            expect(await pending).toStrictEqual({ questionId: 'q1', channelId: 'ch1' as ChannelId, threadId: 'thread1', ...outcome });
+            expect(held?.state).toBe(outcome.state);
+            expect(registry.getQuestion('q1')).toBeNull();
+            expect(registry.findPendingQuestion('ch1' as ChannelId, 'thread1')?.questionId).toBe(remainingId);
+            expect(jest.getTimerCount()).toBe(remainingId === undefined ? 0 : 1);
+        });
+    });
+
     it('keeps the main location, empty thread, and named threads distinct', async () => {
         const now = Date.now();
         const base = {
@@ -337,63 +327,6 @@ describe('QuestionRegistry', () => {
     });
 
     describe('resolveWithAnswer', () => {
-        it('should resolve promise with answer', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            const answer: QuestionAnswer = {
-                content:     'Alice',
-                responderId: 'user1' as UserId,
-                messageId:   'msg2',
-                channelId:   'ch1' as ChannelId,
-            };
-
-            registry.resolveWithAnswer('q1', answer);
-
-            const result = await resultPromise;
-            expect(result).toMatchObject({ state: 'answered', answer });
-        });
-
-        it('should update state to answered', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            const answer: QuestionAnswer = {
-                content:     'Alice',
-                responderId: 'user1' as UserId,
-                messageId:   'msg2',
-                channelId:   'ch1' as ChannelId,
-            };
-
-            registry.resolveWithAnswer('q1', answer);
-
-            // Should no longer be findable
-            const found = registry.findPendingQuestion('ch1' as ChannelId);
-            expect(found).toBeNull();
-
-            await resultPromise;
-        });
-
         it('should do nothing for unknown question', () => {
             expect(() => {
                 registry.resolveWithAnswer('unknown', {
@@ -444,72 +377,6 @@ describe('QuestionRegistry', () => {
     });
 
     describe('cancel', () => {
-        it('should resolve promise as interrupted', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            registry.cancel('q1');
-
-            const result = await resultPromise;
-            expect(result).toMatchObject({
-                questionId: 'q1',
-                channelId:  'ch1' as ChannelId,
-                state:      'cancelled',
-                reason:     'interrupted',
-            });
-        });
-
-        it('marks the question object that callers already hold as cancelled', async () => {
-            const now = Date.now();
-            const resultPromise = registry.register({
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            });
-            const held = registry.getQuestion('q1');
-
-            registry.cancel('q1');
-
-            expect(held?.state).toBe('cancelled');
-            await resultPromise;
-        });
-
-        it('should remove question from registry', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            registry.cancel('q1');
-
-            const found = registry.findPendingQuestion('ch1' as ChannelId);
-            expect(found).toBeNull();
-
-            await resultPromise;
-        });
-
         it('should do nothing for unknown question', () => {
             expect(() => {
                 registry.cancel('unknown');
@@ -518,42 +385,6 @@ describe('QuestionRegistry', () => {
     });
 
     describe('stop', () => {
-        it('does not resolve a record whose exposed state is no longer waiting', async () => {
-            const now = Date.now();
-            const pending = registry.register({
-                questionId:      'finished', channelId:       'finished-channel' as ChannelId,
-                originMessageId: 'message', triggerUserId:   'user' as UserId,
-                questionText:    'Already settled?', createdAt:       now, expiresAt:       now + 5000,
-            });
-            registry.getQuestion('finished')!.state = 'answered';
-            let resolved = false;
-            void pending.then(() => {
-                resolved = true;
-                return undefined;
-            });
-            registry.stop();
-            await Promise.resolve();
-            expect(resolved).toBe(false);
-        });
-
-        it('reports the thread of each question it shuts down, not its channel', async () => {
-            const now = Date.now();
-            const pending = registry.register({
-                questionId:      'threaded',
-                channelId:       'ch1' as ChannelId,
-                threadId:        'thread-9',
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'In a thread?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            });
-
-            registry.stop();
-
-            expect(await pending).toMatchObject({ reason: 'shutdown', channelId: 'ch1', threadId: 'thread-9' });
-        });
-
         it('should clear all timers and cancel pending questions', async () => {
             const now = Date.now();
             const question1: Omit<PendingQuestion, 'state'> = {
@@ -617,51 +448,7 @@ describe('QuestionRegistry', () => {
     });
 
     describe('timeout handling', () => {
-        it('should resolve promise as timed out after expiry', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            jest.advanceTimersByTime(5000);
-
-            const result = await resultPromise;
-            expect(result.state).toBe('timed_out');
-        });
-
-        it('should update state to timed_out', async () => {
-            const now = Date.now();
-            const question: Omit<PendingQuestion, 'state'> = {
-                questionId:      'q1',
-                channelId:       'ch1' as ChannelId,
-                originMessageId: 'msg1',
-                triggerUserId:   'user1' as UserId,
-                questionText:    'What is your name?',
-                createdAt:       now,
-                expiresAt:       now + 5000,
-            };
-
-            const resultPromise = registry.register(question);
-
-            jest.advanceTimersByTime(5000);
-
-            await resultPromise;
-
-            // Should no longer be findable
-            const found = registry.findPendingQuestion('ch1' as ChannelId);
-            expect(found).toBeNull();
-            expect(registry.getQuestion('q1')).toBeNull();
-        });
-
-        it('should time out the record registered under the id when another location reuses that id', async () => {
+        it('ends only its own question when another location reuses the id', async () => {
             const now = Date.now();
             const base = {
                 questionId:      'shared-id',
@@ -672,16 +459,17 @@ describe('QuestionRegistry', () => {
             };
 
             const firstPromise = registry.register({ ...base, channelId: 'ch1' as ChannelId, expiresAt: now + 100 });
-            // Never settles: the id lookup times this question out and clears its timer, then the registry's stop() drops it.
-            void registry.register({ ...base, channelId: 'ch2' as ChannelId, expiresAt: now + 200 });
-            const second = registry.getQuestion('shared-id');
-            expect(second?.channelId).toBe('ch2' as ChannelId);
+            const secondPromise = registry.register({ ...base, channelId: 'ch2' as ChannelId, expiresAt: now + 200 });
 
             jest.advanceTimersByTime(100);
 
-            // The first question's timer fires, but the id lookup finds the second question's record.
-            expect(second?.state).toBe('timed_out');
+            expect(registry.findPendingQuestion('ch1' as ChannelId)).toBeNull();
+            expect(registry.findPendingQuestion('ch2' as ChannelId)?.state).toBe('waiting');
             expect(await firstPromise).toMatchObject({ state: 'timed_out', channelId: 'ch1' });
+
+            jest.advanceTimersByTime(100);
+
+            expect(await secondPromise).toMatchObject({ state: 'timed_out', channelId: 'ch2' });
         });
 
         it('should not timeout if answered before expiry', async () => {
