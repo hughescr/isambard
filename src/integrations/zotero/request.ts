@@ -14,8 +14,8 @@
  *   concurrent requests included; if the remaining wait exceeds `maxWaitMs` the call fails fast with
  *   `ZoteroRateLimitError({ overBudget: true })` instead of sleeping.
  * - **Retry.** `retryAsync` with its default policy (3 attempts, 1 s base, 30 s cap). Within-budget
- *   rate limits are retried for every method (the server did not process the request) with no
- *   `retryAfterMs` hint, so the gate does the waiting. Server errors, timeouts and network failures
+ *   rate limits are retried for every method (the server did not process the request) after the
+ *   usual backoff, because the gate waits for the rest. Server errors, timeouts and network failures
  *   are retried only for idempotent requests: a retried write after an unseen success would fail or
  *   show a false conflict.
  */
@@ -35,7 +35,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { clearDeadlineWhenBodySettles, createDeadline, discardBody, retryAsync, tryParseJson, type ErrorClassification } from '@/utils';
+import { AFTER_BACKOFF, clearDeadlineWhenBodySettles, createDeadline, discardBody, retryAsync, tryParseJson } from '@/utils';
 
 export interface ZoteroRequestDeps {
     apiKey:            string
@@ -247,23 +247,13 @@ export class ZoteroRequester {
 
     async #send(url: string, init: RequestInit, meta: SendMeta): Promise<Response> {
         return retryAsync(() => this.#attempt(url, init, meta), {
-            classifier: error => this.#classify(error, meta.idempotent),
-            deps:       { sleep: this.#sleep },
+            repeatAfter: error => (this.#mayRepeat(error, meta.idempotent) ? AFTER_BACKOFF : undefined),
+            deps:        { sleep: this.#sleep },
         });
     }
 
-    #classify(error: unknown, idempotent: boolean): ErrorClassification {
-        // The shared classification type requires a message; retryAsync does not read it.
-        // Stryker disable next-line LlmMethod: retryAsync never reads message, so its string value is unobservable. Errors produced by this code and fetch can all be converted to strings.
-        const message = String(error);
-        if(error instanceof ZoteroRateLimitError) {
-            // Stryker disable next-line LlmString: retryAsync treats 'transient' and 'rate_limited' identically; only 'permanent' stops retries.
-            return { category: error.overBudget ? 'permanent' : 'rate_limited', message };
-        }
-        if(error instanceof ZoteroServerError && idempotent) {
-            return { category: 'transient', message };
-        }
-        return { category: 'permanent', message };
+    #mayRepeat(error: unknown, idempotent: boolean): boolean {
+        return error instanceof ZoteroRateLimitError ? !error.overBudget : idempotent && error instanceof ZoteroServerError;
     }
 
     /** Extends the shared deadline to at least `now + ms`; never shortens it. */

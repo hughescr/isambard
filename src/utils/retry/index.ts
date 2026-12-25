@@ -4,15 +4,14 @@ export { setupRetryContext } from './defaults';
 export { calculateDelay } from './delay';
 export { retryAfterDeadline } from './retry-after';
 
-// Shared classifier primitives
-export { defaultClassifier, classifyNetworkError, classifyHttpStatus } from './classifier';
+// Signs of a failure that can pass by itself
+export { isNetworkError, isTemporaryHttpStatus } from './classifier';
 
 // Types
 export type {
     ErrorClassification,
-    ErrorClassifier,
     RetryDeps,
     RetryPolicy
 } from './types';
 
-export { retryPolicySchema } from './types';
+export { AFTER_BACKOFF, retryPolicySchema } from './types';

@@ -14,7 +14,7 @@
  */
 import { logger } from '@hughescr/logger';
 import type { BrowserAdapter, ClickOptions, ConsoleLogEntry } from './types';
-import { BrowserError, BrowserNavigateTimeoutError } from '@/errors';
+import { BrowserError, BrowserNavigateTimeoutError, readerText } from '@/errors';
 
 // ============================================================================
 // Config
@@ -171,10 +171,8 @@ export function createWebViewAdapter(
         try {
             return { promise: v.reload(), view: v };
         } catch (error) {
-            // Stryker disable next-line llm: the empty-string fallback cannot change the /pending/i outcome, and the original error is what gets rethrown
-            const msg = error instanceof Error ? error.message : String(error);
             // Stryker disable next-line llm: test() and exec() have identical truthiness here and the match result is not otherwise observed
-            if(/pending/i.test(msg)) {
+            if(/pending/i.test(readerText(error))) {
                 // Bun.WebView pending-slot conflict: reload() threw synchronously.
                 // Close the stuck view, reinit, and fall back to navigate(url).
                 logger.warn('reload() failed with pending-slot conflict; closing view and retrying navigate');

@@ -1,7 +1,7 @@
 import { AtpAgent, RichText, type AppBskyFeedDefs, type AppBskyActorDefs, type AppBskyFeedPost, AppBskyEmbedRecord, AppBskyEmbedImages, AppBskyEmbedVideo, AppBskyEmbedExternal, AppBskyEmbedRecordWithMedia, type AppBskyRichtextFacet, ChatBskyConvoDefs, type ChatBskyActorDefs, XRPCError } from '@atproto/api';
 import { logger } from '@hughescr/logger';
 import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError, InvariantViolationError, withCause } from '@/errors';
-import { createBskyClassifier } from '@/integrations/bsky/classifier';
+import { repeatBskyRead } from '@/integrations/bsky/classifier';
 import { type BskyEmbeddedRecord, type BskyPostEmbed, type BskyFacet, type BskyFacetFeature } from '@/integrations/bsky/embeds';
 import { type BskyAuthor, type BskyPost, type BskyFeedItem, type BskyNotification, type BskyViewerState, type BskyConversationMember, type BskyDirectMessage, type BskyConversation, type BskyStrongRef, type BskyReplyInput, createAtUri, createCid } from '@/integrations/bsky/types';
 import type { ServiceHealthRegistry } from '@/services';
@@ -186,9 +186,9 @@ export class BlueskyClient {
      */
     private async read<T>(message: string, operation: () => Promise<T>): Promise<T> {
         return retryAsync(() => this.call(message, operation), {
-            classifier: createBskyClassifier(),
-            policy:     BSKY_READ_RETRY_POLICY,
-            deps:       this.retryDeps,
+            repeatAfter: repeatBskyRead,
+            policy:      BSKY_READ_RETRY_POLICY,
+            deps:        this.retryDeps,
         });
     }
 
