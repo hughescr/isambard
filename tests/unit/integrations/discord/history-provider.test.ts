@@ -199,6 +199,28 @@ describe('DiscordHistoryProvider', () => {
             expect(summarizeMessageBatch).not.toHaveBeenCalled();
         });
 
+        test('leaves direct messages without text or a file out before the limit, and keeps the person\'s bare attachment', async () => {
+            const at = '2026-01-01T10:00:00.000Z';
+            const embedOnly = { attachments: [], embeds: [{ title: 'Background tasks' }] };
+            const written = [
+                { ...makeMessage('1', 'user-123', 'alice', 'hello Izzy', at), attachments: [] },
+                { ...makeMessage('2', 'user-123', 'alice', '', at), attachments: [{ url: 'https://example.com/cat.png', filename: 'cat.png' }] },
+                { ...makeMessage('3', BOT_USER_ID, 'Izzy', '', at), ...embedOnly },
+                { ...makeMessage('4', BOT_USER_ID, 'Izzy', '', at), ...embedOnly },
+            ];
+            const realSearch = createMessageSearchService({
+                fetcher:    { fetchMessages: async () => ({ messages: written, limitReached: false }) },
+                summarizer: { summarizeMessageBatch: async () => [] },
+            } as unknown as Parameters<typeof createMessageSearchService>[0]);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
+
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry, () => BOT_USER_ID)
+                .fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE, maxMessages: 2 });
+
+            expect(result.entries.map(entry => entry.summary)).toEqual(['alice: hello Izzy', 'alice: ']);
+            expect(result.truncated).toBe(false);
+        });
+
         test('keeps the newest messages of the person when a channel has more than the limit', async () => {
             const written = Array.from({ length: 21 }, (_, i) => makeMessage(String(101 + i), 'user-123', 'alice', `message ${i + 1}`, '2026-01-01T10:00:00.000Z'));
             const summarizeMessageBatch = mock(async () => []);
@@ -242,7 +264,7 @@ describe('DiscordHistoryProvider', () => {
             const common = { startTime: undefined, endTime: undefined, limit: 7, keep: 'newest' };
             expect(channelRegistry.getChannelsByScope.mock.calls).toEqual([[DM_SCOPE]]);
             expect(searchService.searchMessages.mock.calls).toEqual([
-                [{ channelId: DM_CHANNEL_ID, author: { ids: ['user-123', BOT_USER_ID] }, ...common }],
+                [{ channelId: DM_CHANNEL_ID, author: { ids: ['user-123', BOT_USER_ID] }, skipEmpty: true, ...common }],
                 [{ channelId: CHANNEL_1_ID, author: { username: ' Alice' }, ...common }],
             ]);
         });
@@ -265,6 +287,7 @@ describe('DiscordHistoryProvider', () => {
                 truncated: false,
                 failures:  [{ source: 'dm', category: 'transient', error: new Error('Discord DM participant ID is unavailable') }],
             });
+            expect(mockLogger.warn.mock.calls).toEqual([[{ channelId: DM_CHANNEL_ID }, 'DiscordHistoryProvider: DM participant ID is unavailable']]);
         });
 
         test('adds the Discord user id to the author when the scope has it', async () => {

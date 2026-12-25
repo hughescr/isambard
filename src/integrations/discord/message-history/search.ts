@@ -188,7 +188,7 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
      * Main search implementation.
      */
     async function searchMessages(params: SearchParamsInput, searchOptions?: SearchOptions): Promise<SearchResponse> {
-        const { channelId: channelIdInput, query, author, startTime, endTime, limit = defaultLimit, keep, summarizeOverflow = true } = params;
+        const { channelId: channelIdInput, query, author, skipEmpty, startTime, endTime, limit = defaultLimit, keep, summarizeOverflow = true } = params;
 
         // Parse channelId to ensure it's a valid ChannelId
         const channelId = createChannelId(channelIdInput);
@@ -217,6 +217,9 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
         }
         if(author) {
             allMessages = allMessages.filter(msg => isWrittenBy(msg, author));
+        }
+        if(skipEmpty) {
+            allMessages = allMessages.filter(msg => msg.content !== '' || msg.attachments.length > 0);
         }
 
         // 5. Apply limit and handle overflow from the fetched, filtered set.

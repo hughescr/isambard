@@ -196,6 +196,8 @@ export const searchParamsSchema = z
             z.object({ username: z.string(), id: z.string().optional() }),
             z.object({ ids: z.array(z.string()) }),
         ]).optional(),
+        /** True to leave out messages with neither text nor a file, such as a card that is only an embed (default: false) */
+        skipEmpty:         z.boolean().optional(),
         /** Start time for the search range (optional) */
         startTime:         z.date().optional(),
         /** End time for the search range (optional) */

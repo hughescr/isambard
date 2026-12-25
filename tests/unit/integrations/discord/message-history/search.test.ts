@@ -419,6 +419,14 @@ describe('createMessageSearchService', () => {
                 expect(result.messages.map(message => message.id)).toEqual(['100000000000000001']);
             });
 
+            test('keeps a message without text or a file unless the caller skips those', async () => {
+                fetched(createMockSearchResult({ id: '100000000000000001', content: '' }));
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId) });
+
+                expect(result.messages).toHaveLength(1);
+            });
+
             test('goes by the id alone when it has one: finds a renamed author, not the new owner of the old name', async () => {
                 fetched(
                     createMockSearchResult({ id: '100000000000000001', authorId: aliceId, authorUsername: 'alice.new', content: 'renamed' }),
