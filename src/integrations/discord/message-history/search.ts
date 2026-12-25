@@ -45,10 +45,13 @@ interface SearchOptions {
 }
 
 /**
- * Whether `message` was written by `author`. The user name counts only when no id is known,
+ * Whether the message matches the author filter. The user name counts only when no ID is known,
  * because it can change and pass to another account.
  */
 function isWrittenBy(message: DiscordSearchResult, author: NonNullable<SearchParamsInput['author']>): boolean {
+    if('ids' in author) {
+        return author.ids.includes(message.author.id);
+    }
     return author.id === undefined
         ? normalizeIdentifierValue(message.author.username) === normalizeIdentifierValue(author.username)
         : message.author.id === author.id;
