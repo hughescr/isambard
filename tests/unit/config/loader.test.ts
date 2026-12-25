@@ -380,8 +380,19 @@ describe('loadConfig', () => {
 });
 
 describe('loadConfig - email preview', () => {
-    test('a login list without any login counts as unset', () => {
-        expect(loadConfig(emailEnv({ EMAIL_PREVIEW_ALLOWED_LOGINS: ',' })).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
+    test.each([',', '  ', ' , , '])('rejects a nonempty login list without any login (%j)', (value) => {
+        const source = emailEnv({ EMAIL_PREVIEW_ALLOWED_LOGINS: value });
+
+        expect(() => loadConfig(source)).toThrow(ConfigValidationError);
+        expect(thrownMessage(source)).toBe('Config validation failed: [{"path":"EMAIL_PREVIEW_ALLOWED_LOGINS","message":"Expected at least one login in a comma-separated list"}]');
+    });
+
+    test('rejects an unusable login list even when email is not configured', () => {
+        expect(() => loadConfig(makeEnv({ EMAIL_PREVIEW_ALLOWED_LOGINS: ',' }))).toThrow(ConfigValidationError);
+    });
+
+    test('an empty login setting counts as unset', () => {
+        expect(loadConfig(emailEnv({ EMAIL_PREVIEW_ALLOWED_LOGINS: '' })).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
     });
 
     test('sets the preview up automatically on port 8787 when nothing is configured', () => {
