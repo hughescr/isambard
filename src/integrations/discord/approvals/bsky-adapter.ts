@@ -90,6 +90,7 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
             return true;
         });
 
+        // Stryker disable next-line StringMethodArgSwap: handleButton lets only BSKY_BUTTON_PREFIXES through, and each of them that contains `-approveallowlist` ends with it, so `includes` and `endsWith` agree. The "Approve + Allowlist" cases of approval-cards.test.ts notice `startsWith`.
         if(prefix.endsWith('-approveallowlist')) {
             for(const handle of handles) {
                 // eslint-disable-next-line no-await-in-loop -- sequential: each saga start depends on the prior completing before the next followUp
