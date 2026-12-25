@@ -93,6 +93,10 @@ function handledAfterRead(existing: DiscordChannelCheckpoint | undefined, read: 
  * - Last seen message ID (optional - the most recent message processed)
  * - Channel and guild identifiers
  *
+ * Each write reads the row, changes it and stores it without an `await` in between, so that no
+ * other write can come in and the writes of a channel take effect in call order. The methods are
+ * `async` only so that a failure of the store rejects instead of throwing at the call.
+ *
  * @example
  * ```ts
  * const manager = new CheckpointManager({ store });
@@ -113,16 +117,6 @@ function handledAfterRead(existing: DiscordChannelCheckpoint | undefined, read: 
 export class CheckpointManager {
     private readonly store: OperationalStateStore;
 
-    /**
-     * Per-channel write serialisation. Each entry is a promise chain (settled, never rejects)
-     * that the next write for that channel is appended to, so an initialisation, a receipt
-     * (updateLastSeen), a read mark (recordRead) and a handled write (updateHandled) for the same
-     * channel can never interleave their read/put cycles — each write's full read-modify-write
-     * completes before the next starts.
-     * A store read always sees every completed put, so each cycle sees the previous cycle's put.
-     */
-    private readonly channelWriteChains = new Map<ChannelId, Promise<unknown>>();
-
     /** The channels whose checkpoint already holds a live message of this process. */
     private readonly receivedLive = new Set<ChannelId>();
 
@@ -141,22 +135,8 @@ export class CheckpointManager {
         return { owner: 'discord', name: `channels/${channelId}/checkpoint` };
     }
 
-    /**
-     * Runs `fn` after every previously-queued write for `channelId` has settled (resolved or
-     * rejected), and queues `fn`'s own (swallowed) completion as the new tail so the next call
-     * waits for this one. The promise returned to the caller carries `fn`'s real outcome.
-     */
-    private serializeChannelWrites<T>(channelId: ChannelId, fn: () => Promise<T>): Promise<T> {
-        const previous = this.channelWriteChains.get(channelId) ?? Promise.resolve();
-        // The stored tail below always resolves, including when its caller's write rejects.
-        const result = previous.then(fn);
-        // ast-grep-ignore: no-silent-catch-undefined -- sequencing only: stored purely as a tail marker so the NEXT write for this channel waits for this one; this write's real outcome is returned to its own caller via `result`, not swallowed
-        this.channelWriteChains.set(channelId, result.catch(() => undefined));
-        return result;
-    }
-
-    /** Reads a channel's checkpoint from the store. */
-    private async readCheckpoint(channelId: ChannelId): Promise<OperationalStateRead<DiscordChannelCheckpoint>> {
+    /** Reads a channel's row from the store. */
+    private readCheckpoint(channelId: ChannelId): OperationalStateRead<DiscordChannelCheckpoint> {
         return this.store.read(this.checkpointKey(channelId), discordChannelCheckpointSchema);
     }
 
@@ -177,6 +157,16 @@ export class CheckpointManager {
         return read.value;
     }
 
+    /** The stored checkpoint of a channel; undefined for an absent or corrupt row. */
+    private stored(channelId: ChannelId): DiscordChannelCheckpoint | undefined {
+        return this.checkpointFrom(channelId, this.readCheckpoint(channelId));
+    }
+
+    /** Stores a checkpoint under its channel's key. */
+    private save(checkpoint: DiscordChannelCheckpoint): void {
+        this.store.put(this.checkpointKey(checkpoint.channelId), checkpoint);
+    }
+
     /**
      * Loads the checkpoint for a channel.
      *
@@ -193,36 +183,12 @@ export class CheckpointManager {
      * ```
      */
     async load(channelId: ChannelId): Promise<DiscordChannelCheckpoint | undefined> {
-        return this.checkpointFrom(channelId, await this.readCheckpoint(channelId));
-    }
-
-    /**
-     * Saves a checkpoint for a channel (an idempotent upsert — no pre-read).
-     *
-     * @param checkpoint - The checkpoint data to save
-     *
-     * @example
-     * ```ts
-     * const checkpoint: DiscordChannelCheckpoint = {
-     *   service: 'discord',
-     *   channelId,
-     *   guildId,
-     *   lastSeenAt: new Date().toISOString(),
-     *   lastSeenMessageId: messageId,
-     *   updatedAt: new Date().toISOString(),
-     * };
-     * await manager.save(checkpoint);
-     * ```
-     */
-    async save(checkpoint: DiscordChannelCheckpoint): Promise<void> {
-        await this.store.put(this.checkpointKey(checkpoint.channelId), checkpoint);
+        return this.stored(channelId);
     }
 
     /**
      * Initializes a checkpoint if one doesn't exist.
      * Sets lastSeenAt to current time (no catchup needed for new channels), or to `missingSince`.
-     * Serialised with the channel's other writes, so that it cannot overwrite the first receipt of
-     * the channel.
      *
      * @param channelId - Discord channel ID
      * @param guildId - channel scope where the channel exists
@@ -241,61 +207,57 @@ export class CheckpointManager {
         guildId: ChannelScope,
         missingSince?: string
     ): Promise<DiscordChannelCheckpoint> {
-        return this.serializeChannelWrites(channelId, async () => {
-            const existing = await this.load(channelId);
-            if(existing) {
-                return existing;
-            }
+        const existing = this.stored(channelId);
+        if(existing) {
+            return existing;
+        }
 
-            const now = new Date().toISOString();
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: missingSince ?? now,
-                updatedAt:  now,
-            };
+        const now = new Date().toISOString();
+        const checkpoint: DiscordChannelCheckpoint = {
+            service:    'discord',
+            channelId,
+            guildId,
+            lastSeenAt: missingSince ?? now,
+            updatedAt:  now,
+        };
 
-            await this.save(checkpoint);
-            return checkpoint;
-        });
+        this.save(checkpoint);
+        return checkpoint;
     }
 
     /**
      * Moves lastSeen to a message and stores the other fields that `derive` makes from the stored
      * row, all in one put. Returns the existing checkpoint without a put when the stored message is
-     * newer. `onStored` runs before any later write of the channel.
+     * newer. `onStored` runs only after a put.
      */
-    private async moveLastSeen(
+    private moveLastSeen(
         channelId: ChannelId,
         guildId: ChannelScope,
         { messageId, at }: ChannelPosition,
         derive: (existing: DiscordChannelCheckpoint | undefined) => Pick<DiscordChannelCheckpoint, 'handled' | 'unrecovered'>,
         onStored?: () => void
-    ): Promise<DiscordChannelCheckpoint> {
-        return this.serializeChannelWrites(channelId, async () => {
-            const existing = await this.load(channelId);
+    ): DiscordChannelCheckpoint {
+        const existing = this.stored(channelId);
 
-            if(existing?.lastSeenMessageId !== undefined
-              && messageId !== undefined
-              && BigInt(existing.lastSeenMessageId) > BigInt(messageId)) {
-                return existing;
-            }
+        if(existing?.lastSeenMessageId !== undefined
+          && messageId !== undefined
+          && BigInt(existing.lastSeenMessageId) > BigInt(messageId)) {
+            return existing;
+        }
 
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:           'discord',
-                channelId,
-                guildId,
-                lastSeenAt:        at,
-                lastSeenMessageId: messageId,
-                updatedAt:         new Date().toISOString(),
-                ...derive(existing),
-            };
+        const checkpoint: DiscordChannelCheckpoint = {
+            service:           'discord',
+            channelId,
+            guildId,
+            lastSeenAt:        at,
+            lastSeenMessageId: messageId,
+            updatedAt:         new Date().toISOString(),
+            ...derive(existing),
+        };
 
-            await this.save(checkpoint);
-            onStored?.();
-            return checkpoint;
-        });
+        this.save(checkpoint);
+        onStored?.();
+        return checkpoint;
     }
 
     /**
@@ -330,9 +292,7 @@ export class CheckpointManager {
      *
      * Read-modify-write: reads the existing checkpoint first so an in-flight `handled` watermark
      * (see {@link updateHandled}) is preserved across a receipt-time lastSeen update rather than
-     * being clobbered by a checkpoint object that doesn't carry it. Serialised per channel with
-     * {@link serializeChannelWrites} so this cannot interleave with a concurrent updateHandled
-     * for the same channel.
+     * being clobbered by a checkpoint object that doesn't carry it.
      *
      * Does not move back from one message to an older one: when two receipts are recorded out of
      * order it returns the existing checkpoint unchanged, so the newer message still counts as
@@ -409,30 +369,28 @@ export class CheckpointManager {
      * @returns The updated (or, on no-op, existing) checkpoint
      */
     async updateHandled(channelId: ChannelId, messageId: string, at: string): Promise<DiscordChannelCheckpoint> {
-        return this.serializeChannelWrites(channelId, async () => {
-            const read = await this.readCheckpoint(channelId);
-            if(read.status === 'absent') {
-                throw new InvariantViolationError('updateHandled', `no checkpoint exists for channel ${channelId}; receipt must initialise it first`);
-            }
+        const read = this.readCheckpoint(channelId);
+        if(read.status === 'absent') {
+            throw new InvariantViolationError('updateHandled', `no checkpoint exists for channel ${channelId}; receipt must initialise it first`);
+        }
 
-            const existingCheckpoint = this.checkpointFrom(channelId, read);
-            if(!existingCheckpoint) {
-                throw new InvariantViolationError('updateHandled', `checkpoint for channel ${channelId} is corrupt`);
-            }
+        const existingCheckpoint = this.checkpointFrom(channelId, read);
+        if(!existingCheckpoint) {
+            throw new InvariantViolationError('updateHandled', `checkpoint for channel ${channelId} is corrupt`);
+        }
 
-            if(existingCheckpoint.handled && covers(existingCheckpoint.handled, messageId)) {
-                return existingCheckpoint;
-            }
+        if(existingCheckpoint.handled && covers(existingCheckpoint.handled, messageId)) {
+            return existingCheckpoint;
+        }
 
-            const checkpoint: DiscordChannelCheckpoint = {
-                ...existingCheckpoint,
-                handled:   { messageId, at },
-                updatedAt: new Date().toISOString(),
-            };
+        const checkpoint: DiscordChannelCheckpoint = {
+            ...existingCheckpoint,
+            handled:   { messageId, at },
+            updatedAt: new Date().toISOString(),
+        };
 
-            await this.save(checkpoint);
-            return checkpoint;
-        });
+        this.save(checkpoint);
+        return checkpoint;
     }
 
     /**
@@ -447,23 +405,21 @@ export class CheckpointManager {
     async recordReplayed(channelId: ChannelId, messageId: string, at: string): Promise<void> {
         // The watermark first: a first live message between the two writes keeps what is after it.
         await this.updateHandled(channelId, messageId, at);
-        await this.keepUnrecovered(channelId, stretch => afterReplay(stretch, { messageId, at }));
+        this.keepUnrecovered(channelId, stretch => afterReplay(stretch, { messageId, at }));
     }
 
     /** Records that Izzy knows of the unread mail in the channel's unrecovered stretches. */
     async recordUnreadReported(channelId: ChannelId): Promise<void> {
-        await this.keepUnrecovered(channelId, stretch => (stretch.kind === 'unread' ? [] : [stretch]));
+        this.keepUnrecovered(channelId, stretch => (stretch.kind === 'unread' ? [] : [stretch]));
     }
 
     /** Replaces each unrecovered stretch by what `keep` returns for it; does nothing for a channel without any. */
-    private async keepUnrecovered(channelId: ChannelId, keep: (stretch: UnrecoveredStretch) => UnrecoveredStretch[]): Promise<void> {
-        await this.serializeChannelWrites(channelId, async () => {
-            const existing = await this.load(channelId);
-            if(existing?.unrecovered) {
-                const kept = existing.unrecovered.flatMap(stretch => keep(stretch));
-                await this.save({ ...existing, unrecovered: kept.length > 0 ? kept : undefined, updatedAt: new Date().toISOString() });
-            }
-        });
+    private keepUnrecovered(channelId: ChannelId, keep: (stretch: UnrecoveredStretch) => UnrecoveredStretch[]): void {
+        const existing = this.stored(channelId);
+        if(existing?.unrecovered) {
+            const kept = existing.unrecovered.flatMap(stretch => keep(stretch));
+            this.save({ ...existing, unrecovered: kept.length > 0 ? kept : undefined, updatedAt: new Date().toISOString() });
+        }
     }
 
     /**

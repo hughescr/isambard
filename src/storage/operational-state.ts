@@ -63,20 +63,20 @@ interface OperationalStateInvalid {
 }
 
 /**
- * Durable key/value store for operational (non-memory) state. A `read` or `listByOwner` issued
- * after a completed `put` always observes that put, which the per-channel read-modify-write in the
- * Discord checkpoint manager depends on.
+ * Durable key/value store for operational (non-memory) state. It is synchronous, so that a caller
+ * can read a value, change it and put it back without an `await` in between: then no other write
+ * can come in. Each method throws the database's error when it fails.
  */
 export interface OperationalStateStore {
     /** Reads and decodes one key. */
-    read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): Promise<OperationalStateRead<T>>
+    read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): OperationalStateRead<T>
     /** Idempotent upsert of `value` (JSON-encoded) under `key`. */
-    put(key: OperationalStateKey, value: unknown): Promise<void>
+    put(key: OperationalStateKey, value: unknown): void
     /**
      * Every decodable value of `owner`, in name order. Undecodable rows are skipped (and logged),
      * never thrown.
      */
-    listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): Promise<T[]>
+    listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): T[]
 }
 
 /**
@@ -109,7 +109,7 @@ export function decodeOperationalState<T>(content: string, schema: OperationalSt
 export class OperationalStateBackend implements OperationalStateStore {
     constructor(private readonly db: Database, private readonly now: () => Date = () => new Date()) {}
 
-    async read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): Promise<OperationalStateRead<T>> {
+    read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): OperationalStateRead<T> {
         const row = this.db.query<{ content: string }, { owner: string, name: string }>(
             'SELECT content FROM operational_state WHERE owner = $owner AND name = $name'
         ).get({ owner: key.owner, name: key.name });
@@ -119,14 +119,14 @@ export class OperationalStateBackend implements OperationalStateStore {
         return decodeOperationalState(row.content, schema);
     }
 
-    async put(key: OperationalStateKey, value: unknown): Promise<void> {
+    put(key: OperationalStateKey, value: unknown): void {
         this.db.query<unknown, { owner: string, name: string, content: string, updatedAt: string }>(
             `INSERT INTO operational_state (owner, name, content, updated_at) VALUES ($owner, $name, $content, $updatedAt)
              ON CONFLICT (owner, name) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`
         ).run({ owner: key.owner, name: key.name, content: JSON.stringify(value), updatedAt: this.now().toISOString() });
     }
 
-    async listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): Promise<T[]> {
+    listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): T[] {
         const rows = this.db.query<{ name: string, content: string }, { owner: string }>(
             'SELECT name, content FROM operational_state WHERE owner = $owner ORDER BY name'
         ).all({ owner });
