@@ -383,14 +383,15 @@ describe('AllowlistCommandHandler - list rendering', () => {
     ] as const)('renders pagination and headers for %i entries', async (count, fieldsPerEmbed, description, footer) => {
         const entries = Array.from({ length: count }, (_, index) => ({ ...entry, personId: createPersonId(`person-${index}`) }));
         const allowlist = createMockPersonAllowlist({ list: mock(async () => entries) });
-        const { backend } = createMockContactBackend(makeContact());
+        const getContact = async (personId: PersonId) => makeContact({ personId, displayName: personId });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
 
-        await new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID).handle(asChatInput);
+        await new AllowlistCommandHandler(allowlist, { getContact } as unknown as ContactBackend, ADMIN_USER_ID).handle(asChatInput);
 
         const reply = editReply.mock.calls[0]?.[0] as { embeds: EmbedBuilder[] };
         const embeds = reply.embeds.map(embed => embed.data);
         expect(embeds.map(embed => embed.fields?.length)).toEqual([...fieldsPerEmbed]);
+        expect(embeds.flatMap(embed => embed.fields?.map(field => field.name))).toEqual(entries.slice(0, 250).map(({ personId }) => personId));
         expect(embeds[0]).toMatchObject({ title: 'Allowlist', description, color: GREEN });
         expect(embeds.slice(1).map(embed => [embed.title, embed.description])).toEqual(fieldsPerEmbed.slice(1).map(() => [undefined, undefined]));
         expect(embeds.at(-1)?.footer?.text).toBe(footer);
