@@ -40,12 +40,16 @@ function makeInterruptedTurnResult(envelopeId: string): TurnResult {
     };
 }
 
-function deliveryDeps(overrides: Record<string, unknown> = {}): Pick<SetupParams, 'responseRouter' | 'discordCapability'> {
+type DeliveryDeps = Pick<SetupParams, 'responseRouter' | 'discordCapability' | 'timeHeader' | 'slotHooks'>;
+
+/** What the wrapper needs to deliver a response, and the two parts that the driver only gets passed on. */
+function deliveryDeps(): DeliveryDeps {
     return {
         responseRouter:    { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget },
         discordCapability: {},
-        ...overrides,
-    } as unknown as Pick<SetupParams, 'responseRouter' | 'discordCapability'>;
+        timeHeader:        () => '',
+        slotHooks:         { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+    } as unknown as DeliveryDeps;
 }
 
 describe('setupPerchDriverAndScheduler', () => {
@@ -108,7 +112,7 @@ describe('setupPerchDriverAndScheduler', () => {
         const timeHeader = (): string => 'AMBIENT-HEADER';
 
         setupPerchDriverAndScheduler({
-            conductor, perchConfig: PERCH_CONFIG, clock, timeHeader, ...deliveryDeps(),
+            conductor, perchConfig: PERCH_CONFIG, clock, ...deliveryDeps(), timeHeader,
         });
 
         expect(createPerchDriverSpy.mock.calls[0][0].timeHeader).toBe(timeHeader);
@@ -124,40 +128,10 @@ describe('setupPerchDriverAndScheduler', () => {
         const slotHooks = { onSlotStart: mock(), onSlotEnd: mock() };
 
         setupPerchDriverAndScheduler({
-            conductor, perchConfig: PERCH_CONFIG, clock, slotHooks, ...deliveryDeps(),
+            conductor, perchConfig: PERCH_CONFIG, clock, ...deliveryDeps(), slotHooks,
         });
 
         expect(createPerchDriverSpy.mock.calls[0][0].slotHooks).toBe(slotHooks);
-    });
-
-    it('leaves the driver\'s slot hooks undefined when none are wired', () => {
-        const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock() };
-        const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
-        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
-        const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
-
-        setupPerchDriverAndScheduler({
-            conductor, perchConfig: PERCH_CONFIG, clock, ...deliveryDeps(),
-        });
-
-        expect(createPerchDriverSpy.mock.calls[0][0].slotHooks).toBeUndefined();
-    });
-
-    it('leaves the driver\'s time-header provider undefined when none is wired', () => {
-        const fakeDriver = { runSlot: mock(), stop: mock() };
-        const fakeScheduler = { start: mock(), stop: mock() };
-        const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
-        jest.spyOn(agentModule, 'createPerchScheduler').mockReturnValue(fakeScheduler);
-        const conductor = { submit: mock(async () => makeTurnResult()), deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })) };
-        const clock = { now: () => 0, setTimer: mock(), clearTimer: mock() };
-
-        setupPerchDriverAndScheduler({
-            conductor, perchConfig: PERCH_CONFIG, clock, ...deliveryDeps(),
-        });
-
-        expect(createPerchDriverSpy.mock.calls[0][0].timeHeader).toBeUndefined();
     });
 
     it('gives the driver the hour in the perch timezone', () => {
