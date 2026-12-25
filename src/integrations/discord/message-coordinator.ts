@@ -12,11 +12,11 @@
  * 1. Add message to pending queue
  * 2. Start/reset debounce timer (don't interrupt yet)
  * 3. After debounce expires -> interrupt the active query
- * 4. Wait for interrupted query to complete
- * 5. Process all batched messages with continuation context
+ * 4. Wait for interrupted query to complete, and put its messages back at the front of the queue
+ * 5. Process the queued messages with continuation context, in batches, oldest first
  *
  * This ensures the agent isn't idle during the debounce window and
- * batches all rapid messages before interrupting.
+ * batches all rapid messages before interrupting. No waiting message is ever dropped.
  */
 
 import { logger } from '@hughescr/logger';
@@ -24,7 +24,8 @@ import type { Message } from 'discord.js';
 import type { DiscordMessageContext, ChannelId } from './types';
 import type { StreamTracker, StreamProgress, ContinuationContext } from '@/agent';
 
-const MAX_PENDING_MESSAGES = 50;
+/** The most messages that one turn gets. The others wait for the next turn. */
+const MAX_BATCH_MESSAGES = 50;
 
 /** Result from processing messages */
 export interface ProcessResult {
@@ -54,11 +55,10 @@ export interface MessageCoordinatorConfig {
     debounceMs?: number  // Default: 2000ms
     /**
      * Optional callback invoked when processing completes (not on interruption). `batch` is the
-     * non-null Discord `Message` of every context in the completed batch (originals + continued),
-     * in arrival order — a re-queued original message's `Message` reference is null (only its
-     * context survives interruption) and is therefore excluded.
+     * Discord `Message` of every context in the completed batch (those of an interrupted run too),
+     * in arrival order, and `discordMessage` the first of them.
      */
-    onResponse?: (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>
+    onResponse?: (result: ProcessResult, discordMessage: Message, batch: Message[]) => Promise<void>
 }
 
 /** Discord channel interface for typing indicator */
@@ -69,31 +69,29 @@ export interface TypingChannel {
 /** Internal queued message type */
 interface QueuedMessage {
     context:        DiscordMessageContext
-    discordMessage: Message | null  // null for re-queued original messages
+    discordMessage: Message
+    /** Whether an interrupted run already had this message. */
+    isRequeued?:    boolean
 }
 
 /** Internal state per channel */
 interface ChannelState {
     // Active processing
     activeQuery?: {
-        abortController:       AbortController
-        originalContexts:      DiscordMessageContext[]
-        processingPromise:     Promise<void>
-        firstDiscordMessage:   Message | null  // First message in the batch for response
-        continuationScheduled: boolean
-        resultCompleted:       boolean
+        abortController:   AbortController
+        messages:          QueuedMessage[]
+        processingPromise: Promise<void>
+        resultCompleted:   boolean
     }
-    // Messages received during processing
-    pendingMessages:          QueuedMessage[]
-    // Debounce timer after interrupt
-    debounceTimer?:           ReturnType<typeof setTimeout>
+    // Messages that no run has yet; while there are any, a run or the debounce timer is active
+    pendingMessages: QueuedMessage[]
+    // Debounce timer: its expiry interrupts the active run, or starts the next one
+    debounceTimer?:  ReturnType<typeof setTimeout>
     // Partial work from interrupted query
-    partialWork?:             StreamProgress
-    // First Discord message from interrupted query (for onResponse callback)
-    interruptedFirstMessage?: Message | null
+    partialWork?:    StreamProgress
     // Typing indicator support
-    typingChannel?:           TypingChannel
-    typingInterval?:          ReturnType<typeof setInterval>
+    typingChannel?:  TypingChannel
+    typingInterval?: ReturnType<typeof setInterval>
 }
 
 /**
@@ -118,7 +116,7 @@ interface ChannelState {
 export class MessageCoordinator {
     private readonly processor:   MessageProcessor;
     private readonly debounceMs:  number;
-    private readonly onResponse?: (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>;
+    private readonly onResponse?: MessageCoordinatorConfig['onResponse'];
     private readonly channelStates = new Map<ChannelId, ChannelState>();
 
     constructor(config: MessageCoordinatorConfig) {
@@ -139,6 +137,15 @@ export class MessageCoordinator {
             this.channelStates.set(channelId, state);
         }
         return state;
+    }
+
+    /** Sends the typing indicator. Never rejects or throws: it must not cost a message its run. */
+    private async sendTyping(state: ChannelState, failure: string): Promise<void> {
+        try {
+            await state.typingChannel?.sendTyping();
+        } catch (err) {
+            logger.warn({ err, msg: `MessageCoordinator: ${failure}` });
+        }
     }
 
     /**
@@ -163,15 +170,11 @@ export class MessageCoordinator {
         });
 
         // Send initial typing indicator
-        void state.typingChannel.sendTyping().catch((err: unknown) => {
-            logger.warn({ err, msg: 'MessageCoordinator: initial typing indicator failed' });
-        });
+        void this.sendTyping(state, 'initial typing indicator failed');
 
         // Set up refresh interval (Discord typing lasts ~10 seconds, refresh every 8s)
         state.typingInterval = setInterval(() => {
-            void state.typingChannel?.sendTyping().catch((err: unknown) => {
-                logger.warn({ err, msg: 'MessageCoordinator: typing indicator refresh failed' });
-            });
+            void this.sendTyping(state, 'typing indicator refresh failed');
         }, 8000);
     }
 
@@ -186,17 +189,13 @@ export class MessageCoordinator {
     }
 
     /**
-     * Shared post-processing logic for both startProcessing and processWithContinuation.
      * Handles interrupted vs completed result, captures partial work, and invokes onResponse.
      * Returns the onResponse Promise when there is work to await, or void otherwise.
      * This avoids extra microtask hops in the interrupted/no-callback paths.
-     * Callers are responsible for cleanup (stopTypingIndicator, activeQuery) in their own finally blocks.
      */
-
     private handleProcessingResult(
         result: ProcessResult,
         state: ChannelState,
-        firstDiscordMessage: Message | null,
         batch: Message[]
     ): Promise<void> | void {
         // If interrupted, capture partial work for continuation context (human-readable summary only)
@@ -210,80 +209,13 @@ export class MessageCoordinator {
         // Completed - invoke callback
         // Return the onResponse Promise directly so callers can await it without an extra tick,
         // or void if there is no callback (no extra tick needed)
-        return this.onResponse?.(result, firstDiscordMessage, batch);
+        return this.onResponse?.(result, batch[0]!, batch);
     }
 
     /**
-     * Start processing messages immediately.
-     */
-    private startProcessing(
-        channelId: ChannelId,
-        contexts: DiscordMessageContext[],
-        firstDiscordMessage: Message | null
-    ): void {
-        const state = this.getOrCreateState(channelId);
-
-        // Fresh (non-continuation) path: contexts is always the single triggering message, so the
-        // batch is just that message's Message object (never null — the only call site passes
-        // the real discord.js Message that triggered this processing run).
-        const batch: Message[] = firstDiscordMessage ? [firstDiscordMessage] : [];
-
-        // Start typing indicator
-        this.startTypingIndicator(state);
-
-        // Create abort controller for this query
-        const abortController = new AbortController();
-
-        // Install ownership before invoking user code. A synchronous processor throw can run
-        // catch/finally before the IIFE returns; its finally must clear this same active run.
-        const activeQuery: NonNullable<ChannelState['activeQuery']> = {
-            abortController,
-            originalContexts:      contexts,
-            processingPromise:     Promise.resolve(),
-            firstDiscordMessage,
-            continuationScheduled: false,
-            resultCompleted:       false,
-        };
-        state.activeQuery = activeQuery;
-
-        // The coordinator does not retry a failed processor or delivery callback: the inbox
-        // checkpoint and conductor/outbox own replay, and a blind callback retry can send twice.
-        const processingPromise = (async () => {
-            let phase: 'processor' | 'onResponse' = 'processor';
-            try {
-                // Call processor
-                const result = await this.processor(
-                    contexts,
-                    null, // no continuation context for initial processing
-                    abortController.signal
-                );
-                if(!result.wasInterrupted && state.activeQuery?.abortController === abortController) {
-                    state.activeQuery.resultCompleted = true;
-                }
-                phase = 'onResponse';
-
-                // Conditionally await: handleProcessingResult returns a Promise only when onResponse
-                // is invoked (completed path). For interrupted/no-callback paths it returns void,
-                // avoiding an extra microtask hop that would delay state.activeQuery cleanup.
-                const postProcess = this.handleProcessingResult(result, state, firstDiscordMessage, batch);
-                if(postProcess) {
-                    await postProcess;
-                }
-            } catch (err) {
-                // Stryker disable next-line llm: startProcessing's only caller passes the single-element array [context], so contexts.map(...) has one entry and .slice(0, 1) of it is itself.
-                logger.error({ err, channelId, messageIds: contexts.map(context => context.messageId), phase, msg: 'MessageCoordinator: processing failed' });
-            } finally {
-                // Stop typing indicator
-                this.stopTypingIndicator(state);
-                // Clear active query
-                state.activeQuery = undefined;
-            }
-        })();
-        activeQuery.processingPromise = processingPromise;
-    }
-
-    /**
-     * Process with continuation context after debounce.
+     * Starts a run over the oldest waiting messages. Its end starts the next one: see
+     * {@link processPending}. The coordinator does not retry a failed processor or delivery callback:
+     * the inbox checkpoint and conductor/outbox own replay, and a blind callback retry can send twice.
      */
     private processWithContinuation(channelId: ChannelId): void {
         const state = this.getOrCreateState(channelId);
@@ -292,97 +224,61 @@ export class MessageCoordinator {
             return;
         }
 
-        // Get pending messages and clear the queue
-        const pendingMessages = [...state.pendingMessages];
-        state.pendingMessages = [];
-
-        // Separate original messages (discordMessage === null) from new ones
-        const originalMessages = pendingMessages.filter(msg => msg.discordMessage === null);
-        const newMessages = pendingMessages.filter(msg => msg.discordMessage !== null);
-
-        // Build contexts array: original + new
-        const allContexts = [
-            ...originalMessages.map(msg => msg.context),
-            ...newMessages.map(msg => msg.context),
-        ];
-
-        // Get the first Discord message for this batch
-        // Priority: 1) interruptedFirstMessage (from original interrupted query)
-        //           2) First new message's Discord message
-        const firstDiscordMessage = state.interruptedFirstMessage ?? newMessages[0]?.discordMessage ?? null;
-
-        // The non-null Discord Message of every context in the batch (originals + continued), in
-        // arrival order. Re-queued original messages carry discordMessage: null (only their
-        // context survives interruption — see the debounce-timer handler in handleMessage), so
-        // they're excluded here; only messages we still hold a real Message object for appear.
-        // Stryker disable next-line llm: originalMessages (discordMessage === null) are all removed by the following .filter, so the spread order of the two non-overlapping groups cannot affect batch
-        const batch: Message[] = [...originalMessages, ...newMessages]
-            .map(msg => msg.discordMessage)
-            .filter((message): message is Message => message !== null);
+        const messages = state.pendingMessages.splice(0, MAX_BATCH_MESSAGES);
+        const contexts = messages.map(({ context }) => context);
+        const batch = messages.map(({ discordMessage }) => discordMessage);
 
         // Build the continuation context up front — nothing below needs to resolve anything async.
         const continuationContext: ContinuationContext | null = state.partialWork
             ? {
                 partialWork: state.partialWork,
-                newMessages: newMessages.map(({ context }) => ({ messageId: context.messageId, content: context.content })),
+                newMessages: messages.filter(({ isRequeued }) => !isRequeued).map(({ context }) => ({ messageId: context.messageId, content: context.content })),
             }
             : null;
-
-        // Clear partial work and interrupted first message
         state.partialWork = undefined;
-        state.interruptedFirstMessage = undefined;
 
-        // Start typing indicator
         this.startTypingIndicator(state);
 
-        // Create abort controller for this query
+        // Install ownership before invoking user code. A synchronous processor throw can run
+        // catch/finally before the IIFE returns; its finally must clear this same active run.
         const abortController = new AbortController();
-
         const activeQuery: NonNullable<ChannelState['activeQuery']> = {
             abortController,
-            originalContexts:      allContexts,
-            processingPromise:     Promise.resolve(),
-            firstDiscordMessage,
-            continuationScheduled: false,
-            resultCompleted:       false,
+            messages,
+            processingPromise: Promise.resolve(),
+            resultCompleted:   false,
         };
         state.activeQuery = activeQuery;
 
-        // Delivery retries belong to the conductor/outbox, not this coordinator.
-        const processingPromise = (async () => {
+        activeQuery.processingPromise = (async () => {
             let phase: 'processor' | 'onResponse' = 'processor';
             try {
-                // Call processor with continuation context
-                const result = await this.processor(
-                    allContexts,
-                    continuationContext,
-                    abortController.signal
-                );
-                if(!result.wasInterrupted && state.activeQuery?.abortController === abortController) {
-                    state.activeQuery.resultCompleted = true;
-                }
+                const result = await this.processor(contexts, continuationContext, abortController.signal);
+                activeQuery.resultCompleted = !result.wasInterrupted;
                 phase = 'onResponse';
 
                 // Conditionally await: handleProcessingResult returns a Promise only when onResponse
                 // is invoked (completed path). For interrupted/no-callback paths it returns void,
                 // avoiding an extra microtask hop that would delay state.activeQuery cleanup.
-                const postProcess = this.handleProcessingResult(result, state, firstDiscordMessage, batch);
+                const postProcess = this.handleProcessingResult(result, state, batch);
                 if(postProcess) {
                     await postProcess;
                 }
             } catch (err) {
-                logger.error({ err, channelId, messageIds: allContexts.map(context => context.messageId), phase, msg: 'MessageCoordinator: processing failed' });
+                logger.error({ err, channelId, messageIds: contexts.map(context => context.messageId), phase, msg: 'MessageCoordinator: processing failed' });
             } finally {
-                // Stop typing indicator
                 this.stopTypingIndicator(state);
-                // Clear active query
+                if(abortController.signal.aborted && !activeQuery.resultCompleted) {
+                    // Izzy did not answer these: the next run gets them again, before the newer ones.
+                    state.pendingMessages.unshift(...messages.map(message => ({ ...message, isRequeued: true })));
+                }
                 state.activeQuery = undefined;
+                this.processPending(channelId, state);
             }
         })();
-        activeQuery.processingPromise = processingPromise;
     }
 
-    /** Start one continuation run after both the active run and the latest debounce have ended. */
+    /** Starts the next run once both the active run and the latest debounce have ended. */
     private processPending(channelId: ChannelId, state: ChannelState): void {
         if(this.channelStates.get(channelId) !== state || state.activeQuery || state.debounceTimer) {
             return;
@@ -391,115 +287,36 @@ export class MessageCoordinator {
     }
 
     /**
-     * Handle an incoming message.
+     * Handle an incoming message: process it at once, or, while others are processed or debounced,
+     * queue it behind them.
      */
     handleMessage(context: DiscordMessageContext, discordMessage: Message, channel?: TypingChannel): void {
-        const state = this.getOrCreateState(context.channelId);
+        const { channelId } = context;
+        const state = this.getOrCreateState(channelId);
 
         // Store the channel reference for typing indicator
         if(channel) {
             state.typingChannel = channel;
         }
 
-        // Case 1: Active query in progress
-        if(state.activeQuery) {
-            // Add new message to pending queue (DON'T interrupt yet)
-            state.pendingMessages.push({
-                context,
-                discordMessage,
-            });
-            if(state.pendingMessages.length > MAX_PENDING_MESSAGES) {
-                const evictCount = state.pendingMessages.length - MAX_PENDING_MESSAGES;
-                state.pendingMessages.splice(0, evictCount);
-                logger.debug({ evicted: evictCount, max: MAX_PENDING_MESSAGES, msg: 'MessageCoordinator: queue cap eviction (Case 1 push)' });
-            }
+        state.pendingMessages.push({ context, discordMessage });
 
-            // Start or reset debounce timer
-            clearTimeout(state.debounceTimer);
-
-            // Set debounce timer - when it expires, THEN interrupt
-            state.debounceTimer = setTimeout(() => {
-                state.debounceTimer = undefined;
-
-                const activeQuery = state.activeQuery;
-                if(activeQuery) {
-                    // Several debounce windows may expire while one aborted processor cleans up.
-                    // Only the first expiry owns its requeue and completion continuation.
-                    if(activeQuery.continuationScheduled) {
-                        return;
-                    }
-                    activeQuery.continuationScheduled = true;
-                    if(!activeQuery.resultCompleted) {
-                        activeQuery.abortController.abort();
-
-                        // Store the first message from interrupted query if we don't have one yet
-                        // Stryker disable next-line llm: the field is cleared before every activeQuery install and continuationScheduled makes this line reachable at most once per query, so it is always undefined here and `??=` equals `=`
-                        state.interruptedFirstMessage ??= activeQuery.firstDiscordMessage;
-
-                        // Re-queue original messages (with null discordMessage)
-                        const reQueuedOriginals = activeQuery.originalContexts.map(ctx => ({
-                            context:        ctx,
-                            discordMessage: null,
-                        }));
-                        state.pendingMessages.unshift(...reQueuedOriginals);
-                        state.pendingMessages.splice(MAX_PENDING_MESSAGES); // Keep re-queued originals at the front
-                    }
-
-                    // A newer debounce may still be running when cleanup finishes; the continuation
-                    // and timer both use processPending, which starts at most one nonempty batch.
-                    void activeQuery.processingPromise.then(() => this.processPending(context.channelId, state)).catch((err: unknown) => {
-                        logger.error({ err, channelId: context.channelId, msg: 'MessageCoordinator: failed to continue after interruption' });
-                    });
-                } else {
-                    // Active query finished before debounce expired, just process pending normally
-                    this.processPending(context.channelId, state);
-                }
-            }, this.debounceMs);
-
+        if(!state.activeQuery && !state.debounceTimer) {
+            // Left by a run that something else than a newer message interrupted.
+            state.partialWork = undefined;
+            this.processPending(channelId, state);
             return;
         }
 
-        // Case 2: Debounce timer active (but no active query)
-        if(state.debounceTimer) {
-            // Just add to pending queue
-            state.pendingMessages.push({
-                context,
-                discordMessage,
-            });
-            if(state.pendingMessages.length > MAX_PENDING_MESSAGES) {
-                state.pendingMessages.splice(0, state.pendingMessages.length - MAX_PENDING_MESSAGES);
-                logger.debug({ max: MAX_PENDING_MESSAGES, msg: 'MessageCoordinator: queue cap eviction (Case 2)' });
+        // Start or reset the debounce timer - when it expires, THEN interrupt
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = setTimeout(() => {
+            state.debounceTimer = undefined;
+            if(!state.activeQuery?.resultCompleted) {
+                state.activeQuery?.abortController.abort();
             }
-
-            // Reset debounce timer
-            clearTimeout(state.debounceTimer);
-            state.debounceTimer = setTimeout(() => {
-                state.debounceTimer = undefined;
-                this.processPending(context.channelId, state);
-            }, this.debounceMs);
-
-            return;
-        }
-
-        // A message handler can resume in the microtask between the clearing of activeQuery and
-        // the continuation that takes the pending batch. Keep the queued batch first.
-        if(state.pendingMessages.length > 0) {
-            state.pendingMessages.push({ context, discordMessage });
-            if(state.pendingMessages.length > MAX_PENDING_MESSAGES) {
-                // Re-queued originals have no response yet. Evict the oldest newer message,
-                // matching ordinary push eviction while retaining the interrupted original.
-                const oldestNewIndex = state.pendingMessages.findIndex(message => message.discordMessage !== null);
-                state.pendingMessages.splice(oldestNewIndex, 1);
-                logger.debug({ evicted: 1, max: MAX_PENDING_MESSAGES, msg: 'MessageCoordinator: queue cap eviction (reentrant push)' });
-            }
-            this.processPending(context.channelId, state);
-            return;
-        }
-
-        // Case 3: No active processing, no debounce or pending batch
-        state.partialWork = undefined;
-        state.interruptedFirstMessage = undefined;
-        this.startProcessing(context.channelId, [context], discordMessage);
+            this.processPending(channelId, state);
+        }, this.debounceMs);
     }
 
     /**

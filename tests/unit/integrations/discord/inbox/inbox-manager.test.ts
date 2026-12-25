@@ -5,7 +5,6 @@ import type { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import type { DiscordChannelCheckpoint } from '@/integrations/discord/inbox/types';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
-import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import { createChannelId, createGuildId, createUserId } from '@/integrations/discord/types';
 
 describe('InboxManager', () => {
@@ -1869,47 +1868,6 @@ describe('InboxManager', () => {
         });
     });
 
-    describe('forgetSeen', () => {
-        const failedAt = Date.parse(nowIso);
-        const justBefore = '2025-01-25T11:59:59.999Z';
-        const messageAt = (ms: number): string => timestampToSnowflake(new Date(ms));
-        const loseAt = (ms: number): void => {
-            jest.setSystemTime(new Date(ms));
-            manager.noteConnectionLost();
-        };
-        const earlier = failedAt - 60_000;
-
-        test.each([
-            ['the message, without a loss', () => undefined, justBefore],
-            ['the message, when the connection was lost later', () => loseAt(failedAt + 1000), justBefore],
-            ['the loss, when the connection was lost earlier', () => loseAt(earlier), new Date(earlier).toISOString()],
-            ['the first message that failed', () => manager.forgetSeen(channelId, guildId, messageAt(earlier)), new Date(earlier - 1).toISOString()],
-        ])('begins a channel without a checkpoint just before %s', async (_place, before, expected) => {
-            await before();
-            await manager.forgetSeen(channelId, guildId, messageAt(failedAt));
-
-            expect((mockCheckpointManager.initializeIfMissing as ReturnType<typeof mock>).mock.calls.at(-1)).toEqual([channelId, guildId, expected]);
-        });
-
-        test('logs that this could not be saved, and the next receipt of the channel, but of no other one, still tells it', async () => {
-            const failure = new Error('database is locked');
-            mockCheckpointManager.initializeIfMissing = mock(async () => {
-                throw failure;
-            });
-            const messageId = messageAt(failedAt);
-            await manager.forgetSeen(channelId, guildId, messageId);
-            expect(mockLogger.warn.mock.calls).toEqual([
-                [{ err: failure, channelId, messageId, msg: 'Cannot save where the search for a message that failed must begin: only this process can still find it' }],
-            ]);
-
-            const other = createChannelId('987654321098765432');
-            await manager.recordActivity(channelId, guildId, messageAt(failedAt + 1000), nowIso);
-            await manager.recordActivity(other, guildId, messageAt(failedAt + 1000), nowIso);
-            const receipts = (mockCheckpointManager.updateLastSeen as ReturnType<typeof mock>).mock.calls;
-            expect(receipts.map(call => [call[0], (call[4] as { missingSince?: string }).missingSince])).toEqual([[channelId, justBefore], [other, undefined]]);
-        });
-    });
-
     describe('recordUnreadReported', () => {
         const unrecovered = [{ kind: 'unread', after: { at: nowIso }, through: { at: nowIso } }];
         const failure = new Error('database is locked');
@@ -1941,7 +1899,7 @@ describe('InboxManager', () => {
         test.each([
             ['markAsRead', (inbox: InboxManager) => inbox.markAsRead(channelId, ['1'])],
             ['markChannelRead', (inbox: InboxManager) => inbox.markChannelRead(channelId)],
-        ])('is not to be processed live after %s; a message that came live before is not such mail, and can still fail', async (_tool, markRead) => {
+        ])('is not to be processed live after %s, and neither is one that came live before', async (_tool, markRead) => {
             const inbox = managerForLoadedMessages([makeSearchMessage('1', nowIso), makeSearchMessage('2', nowIso)]);
             await inbox.loadUnread();
             expect(inbox.listUnread().map(({ id }) => id)).toEqual(['1', '2']);
@@ -1950,19 +1908,18 @@ describe('InboxManager', () => {
             await markRead(inbox);
 
             expect(inbox.noteSeen(channelId, '1')).toBe(false);
-            expect(inbox.noteSeen(channelId, '2')).toBe(true);
+            expect(inbox.noteSeen(channelId, '2')).toBe(false);
             expect(inbox.noteSeen(channelId, '3')).toBe(true);
             expect(inbox.listUnread()).toEqual([]);
-            await inbox.forgetSeen(channelId, guildId, '2');
-            expect(inbox.listUnread().map(({ id }) => id)).toEqual(['2']);
         });
 
         test('is known once it was told, but not what became unread since', async () => {
-            const inbox = managerForLoadedMessages([makeSearchMessage('1', nowIso), makeSearchMessage('2', nowIso)]);
-            inbox.noteSeen(channelId, '2');
+            const found = [makeSearchMessage('1', nowIso)];
+            const inbox = managerForLoadedMessages(found);
             await inbox.loadUnread();
             const told = inbox.listUnread();
-            await inbox.forgetSeen(channelId, guildId, '2');
+            found.push(makeSearchMessage('2', nowIso));
+            await inbox.loadUnread();
             await inbox.recordUnreadReported(told);
             expect(inbox.hasUnreported).toBe(true);
 
@@ -2401,19 +2358,6 @@ describe('InboxManager', () => {
             mockCheckpointManager.listAll = mock(async () => [checkpoint]);
 
             const result = await manager.replayUnhandled();
-
-            expect(result).toEqual([]);
-            expect(mockMessageSearchService.searchMessages).not.toHaveBeenCalled();
-        });
-
-        test('should exclude channels listed in excludeChannelIds without querying them', async () => {
-            const checkpoint = makeCheckpoint({
-                lastSeenAt: '2025-01-25T13:00:00.000Z',
-                handled:    { messageId: '100', at: '2025-01-25T12:00:00.000Z' },
-            });
-            mockCheckpointManager.listAll = mock(async () => [checkpoint]);
-
-            const result = await manager.replayUnhandled({ excludeChannelIds: new Set([channelId]) });
 
             expect(result).toEqual([]);
             expect(mockMessageSearchService.searchMessages).not.toHaveBeenCalled();

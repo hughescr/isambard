@@ -483,8 +483,8 @@ export class ChannelRegistryManager {
      * - Replies to bot
      *
      * Otherwise, the mute setting in the database decides, so a muted channel is also quiet while the
-     * cache loads. A channel that is not stored is not muted. If the setting cannot be read, the
-     * message is skipped: it can be in a muted channel.
+     * cache loads. A channel that is not stored is not muted, and neither is one whose setting cannot
+     * be read: a message too many is better than a lost one.
      */
     async shouldProcess(channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean): Promise<boolean> {
         if(isDM || isMention || isReplyToBot) {
@@ -493,8 +493,8 @@ export class ChannelRegistryManager {
         try {
             return !await this.backend.isChannelMuted(channelId);
         } catch (err) {
-            logger.error({ err, channelId, msg: 'Cannot read the mute setting: skipping an ordinary channel message' });
-            return false;
+            logger.error({ err, channelId, msg: 'Cannot read the mute setting: processing the message as in a channel that is not muted' });
+            return true;
         }
     }
 

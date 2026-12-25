@@ -9,10 +9,11 @@ import type { InboxManager } from './inbox';
 import type { IngressGate } from './ingress-gate';
 import { mentionsUser } from './mentions';
 import type { MessageCoordinator } from './message-coordinator';
+import { isUnknownMessageError } from './outbox-replay';
 import { sendEnvelopeResponse } from './response-sender';
 import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
-import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type TimeHeaderProvider } from '@/agent';
+import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type DiscordQueryEnvelope, type TimeHeaderProvider, type TurnResult } from '@/agent';
 import { raceDeadline } from '@/services';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
@@ -175,7 +176,7 @@ interface MessageHandlerOptions {
  * delivery (see `createPerchConductor`'s own boot-bundle recovery, `src/app/sessions.ts`).
  */
 export interface PerchRoutingDeps {
-    conductor:         Pick<Conductor, 'submit' | 'deliver' | 'status'>
+    conductor:         Pick<Conductor, 'submit' | 'deliver'>
     responseRouter:    ResponseRouter
     discordCapability: DiscordCapability
     /**
@@ -260,20 +261,22 @@ function refreshInboxChannelMetadata(
 }
 
 /**
- * Helper function to update inbox checkpoint after message processing. The caller only runs it
- * for a message that warrants a response.
+ * Records the receipt of a message that warrants a response. Never rejects: Izzy gets a live message
+ * also when its receipt cannot be saved, and then only a crash before the answer loses it.
  */
 async function updateInboxCheckpoint(
     message: Message,
     inboxManager: InboxManager | undefined
 ): Promise<void> {
-    if(inboxManager) {
-        await inboxManager.recordActivity(
+    try {
+        await inboxManager?.recordActivity(
             createChannelId(message.channel.id),
             scopeOf(message),
             message.id,
             message.createdAt.toISOString()
         );
+    } catch (err) {
+        logger.error({ err, channelId: message.channel.id, messageId: message.id, msg: 'Cannot save the receipt of a message; Izzy gets it anyway' });
     }
 }
 
@@ -298,23 +301,26 @@ function shouldIgnoreMessage(message: Message, botUserId: UserId): boolean {
 /** How long the lookup of a reply's original message can hold back a channel: as long as discord.js waits for one request. */
 const REFERENCE_LOOKUP_LIMIT_SECONDS = 15;
 
-/** Whether a message is a reply to the bot. No if its original message cannot be fetched, or not in time. */
+/**
+ * Whether a message is a reply to the bot, or can be one: an original message that cannot be
+ * fetched, or not in time, counts as the bot's own, so that no reply to the bot is lost. One that
+ * was deleted does not.
+ */
 async function isReplyTo(message: Message, botUserId: UserId): Promise<boolean> {
     if(!message.reference?.messageId) {
         return false;
     }
     try {
         const fetched = await raceDeadline(message.fetchReference(), REFERENCE_LOOKUP_LIMIT_SECONDS * 1000, () => {
-            logger.warn({ channelId: message.channel.id, messageId: message.id, msg: `No original message for a reply after ${REFERENCE_LOOKUP_LIMIT_SECONDS} seconds: taking it as no reply to the bot` });
+            logger.warn({ channelId: message.channel.id, messageId: message.id, msg: `No original message for a reply after ${REFERENCE_LOOKUP_LIMIT_SECONDS} seconds: taking it as a reply to the bot` });
         });
-        return fetched?.value.author.id === botUserId;
-    } catch{
-        // Silent: fetchReference() throws when the referenced message was deleted or is
-        // in a channel the bot cannot read. The safe fallback is false,
-        // meaning the bot treats the message as not a reply to itself — a minor false
-        // negative that avoids responding to deleted-message replies. Logging every
-        // deleted-reference lookup would be very noisy in active channels.
-        return false;
+        return fetched === undefined || fetched.value.author.id === botUserId;
+    } catch (err) {
+        if(isUnknownMessageError(err)) {
+            return false;
+        }
+        logger.warn({ err, channelId: message.channel.id, messageId: message.id, msg: 'Cannot fetch the original message of a reply: taking it as a reply to the bot' });
+        return true;
     }
 }
 
@@ -464,7 +470,8 @@ async function handlePendingQuestion(
 export function dispatchToCoordinator(
     message: Message,
     botUserId: UserId,
-    coordinator: MessageCoordinator
+    coordinator: MessageCoordinator,
+    content = message.cleanContent
 ): void {
     // Stryker disable next-line llm: extractAttachmentMetadata always returns an array, so the || [] fallback is unreachable.
     const attachments = extractAttachmentMetadata(message);
@@ -475,7 +482,7 @@ export function dispatchToCoordinator(
         // Stryker disable next-line llm: User.username is a non-nullable string in discord.js 14, so the ?? '' fallback is unreachable.
         username:    message.author.username,
         messageId:   message.id,
-        content:     message.cleanContent,
+        content,
         timestamp:   message.createdAt.toISOString(),
         botUserId,
         attachments: attachments.length > 0 ? attachments : undefined,
@@ -485,24 +492,23 @@ export function dispatchToCoordinator(
     coordinator.handleMessage(context, message, channel);
 }
 
-/** Per perch conductor, the order of the submissions: live messages and those from the ingress gate share it. */
-const perchOrders = new WeakMap<PerchRoutingDeps['conductor'], ArrivalOrder>();
+/** Per perch conductor, the order of the submissions and that of their outcomes: live messages and those from the ingress gate share both. */
+const perchOrders = new WeakMap<PerchRoutingDeps['conductor'], { submitted: ArrivalOrder, settled: ArrivalOrder }>();
 
-/** Builds the envelope of a perch-channel message and submits it; undefined, with nothing submitted, when the perch session is lost for good. */
-async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
+/** Tells Izzy that the text after it is not all: the perch session can have done a part of the work already. */
+const PERCH_CUT_SHORT_NOTE = '[Note from the host, not from the author: Izzy-perch began to work on this message and was cut short. Check what is already done before you repeat it.]';
+
+/** The envelope of a perch-channel message. */
+async function buildPerchEnvelope(message: Message, perch: PerchRoutingDeps): Promise<DiscordQueryEnvelope> {
     const channelId = createChannelId(message.channel.id);
     const channel = message.channel as TextChannel;
     // Same `discord`-kind envelope convention conductor-processor.ts uses for the conversation
     // path: the author's own stored timezone, falling back to resolveTimezone()'s server-zone
     // default when nothing is stored (or no contextBuilder was supplied at all).
     const storedTimezone = await perch.contextBuilder?.loadUserTimezone(message.author.id);
-    // After the last lookup, because the session can be lost during one; there is no await from here to the submit.
-    if(perch.conductor.status().lifecycle === 'failed') {
-        return undefined;
-    }
     const timezone = resolveTimezone(storedTimezone);
 
-    const envelope = buildDiscordEnvelope({
+    return buildDiscordEnvelope({
         messages: [{
             messageId: message.id,
             content:   `${message.author.username}: ${message.cleanContent}`,
@@ -517,63 +523,51 @@ async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
         // Stryker disable next-line llm: timeHeader is a function or undefined, so ?? and || are identical.
         timeHeader:  (perch.timeHeader ?? formatTimeHeader)(timezone),
     });
-
-    // Not rethrown on a submit failure: this channel is entirely excluded from
-    // replayUnhandled (bot.ts's own excludeChannelIds, applied whenever `perch` is even
-    // constructed — see PerchRoutingDeps's own doc), so a submit rejection has no OTHER recovery
-    // path — leaving the watermark stuck "unhandled" would not enable a retry, only leave a
-    // permanent phantom entry. The caller's recordHandled always runs so the watermark reflects
-    // "this message's perch turn was attempted" regardless of outcome.
-    const submit = async (): Promise<{ response: string | null } | undefined> => {
-        try {
-            return await perch.conductor.submit(envelope, { priority: 'normal', requestingChannelId: channelId });
-        } catch (err) {
-            logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel envelope submission failed' });
-            return undefined;
-        }
-    };
-    // In an object, so that the next message does not wait for the turn.
-    return { envelopeId: envelope.id, turn: submit() };
 }
 
 /**
- * Submits `message` (already known to be in the well-known `perch-time` channel) to the perch
- * conductor as a `discord`-kind envelope: priority `'normal'` so it never interrupts a running
- * perch slot turn (see `perch-driver.ts`'s own overlap contract — this is a completely separate
- * queue from the slot envelopes it submits). On a settled turn with a response, delivers
- * it back to the originating channel through `perch.conductor.deliver` (the same idempotent,
- * journal-backed path `coordinator-setup.ts` uses for conversation turns) rather than a raw send,
- * so a crash between the turn settling and the send landing is recovered on the next boot instead
- * of silently lost or double-sent. Either way, the channel's HANDLED watermark advances via
- * `inboxManager.recordHandled` — a perch-channel batch (one message here; the coordinator's own
- * batching does not apply to this path) is "handled" once its turn has settled, whether or not it
- * produced a reply.
- * @returns `false`, with nothing submitted or recorded, when the perch session is lost for good
- *   (#282): it refuses every submit, so the caller must send the message elsewhere.
+ * Runs the perch turn of a message, submitted in the order of `inOrder`: priority `'normal'` so it
+ * never interrupts a running perch slot turn (see `perch-driver.ts`'s own overlap contract — this
+ * is a completely separate queue from the slot envelopes it submits). Undefined when the perch
+ * session refused the message, or was lost for good before its turn (#282). Never rejects.
  */
-async function submitPerchChannelMessage(
-    message: Message,
-    perch: PerchRoutingDeps,
-    inboxManager?: InboxManager
-): Promise<boolean> {
-    const channelId = createChannelId(message.channel.id);
-    const inPerchOrder = perchOrders.get(perch.conductor) ?? createArrivalOrder();
-    perchOrders.set(perch.conductor, inPerchOrder);
-    const submitted = await inPerchOrder(channelId, () => preparePerchTurn(message, perch));
-    if(!submitted) {
+async function runPerchTurn(message: Message, perch: PerchRoutingDeps, inOrder: ArrivalOrder): Promise<TurnResult | undefined> {
+    const requestingChannelId = createChannelId(message.channel.id);
+    try {
+        // In an object, so that the next message does not wait for the turn.
+        const { turn } = await inOrder(requestingChannelId, async () => ({
+            turn: perch.conductor.submit(await buildPerchEnvelope(message, perch), { priority: 'normal', requestingChannelId }),
+        }));
+        return await turn;
+    } catch (err) {
+        logger.error({ err, channelId: requestingChannelId, msg: 'Perch-channel envelope submission failed; the conversation gets the message' });
+        return undefined;
+    }
+}
+
+/**
+ * Ends the perch turn of a message. Only a completed turn handles the message, also when Izzy chose
+ * not to reply; the channel's HANDLED watermark then advances, and a response is delivered to the
+ * originating channel through `perch.conductor.deliver` (the same idempotent, journal-backed path
+ * `coordinator-setup.ts` uses for conversation turns) rather than a raw send, so a crash between
+ * the turn settling and the send landing is recovered on the next boot.
+ * @returns `false`, with nothing recorded, when the turn did not complete: the caller must send
+ *   the message elsewhere.
+ */
+async function settlePerchTurn(message: Message, result: TurnResult | undefined, perch: PerchRoutingDeps, inboxManager?: InboxManager): Promise<boolean> {
+    if(result?.status !== 'completed') {
         return false;
     }
-    const { envelopeId, turn } = submitted;
-    const result = await turn;
+    const { envelopeId, response } = result;
+    const channelId = createChannelId(message.channel.id);
 
-    if(result?.response) {
+    if(response) {
         try {
             await perch.conductor.deliver(envelopeId, () => sendEnvelopeResponse({
                 envelopeId,
                 kind:              'discord',
                 channelId,
-                // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
-                text:              result.response!,
+                text:              response,
                 responseRouter:    perch.responseRouter,
                 discordCapability: perch.discordCapability,
             }));
@@ -619,6 +613,7 @@ interface DispatchAdmittedMessageOptions {
  *
  * Before this function first waits, the message is with the coordinator, or has its place in the
  * order of the perch submissions, so messages that are dispatched one after another stay in order.
+ * The coordinator also gets, in that order, the messages whose perch turn did not complete.
  * The returned promise covers a whole perch turn.
  * @param message The admitted Discord message.
  * @param botUserId The bot's own user id, used for mention detection and coordinator routing.
@@ -635,17 +630,23 @@ export async function dispatchAdmittedMessage(
 
     if(perch) {
         // Guarded: a failed database read must not drop this message outright. Falling back to "not
-        // the perch channel" routes it to the (conversation) coordinator below instead — the same
-        // degrade bot.ts's own replay exclusion uses for the same failure — rather than losing it
-        // with no reply and no coordinator dispatch.
+        // the perch channel" routes it to the (conversation) coordinator below instead.
         let perchChannelId: ChannelId | undefined;
         try {
             perchChannelId = channelRegistry.wellKnownChannelId('perch-time');
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Failed to resolve the well-known perch-time channel; routing to the coordinator instead' });
         }
-        // When the perch session is lost, the coordinator gets the message, as when perch did not open at the start.
-        if(perchChannelId === message.channel.id && await submitPerchChannelMessage(message, perch, inboxManager)) {
+        if(perchChannelId === message.channel.id) {
+            const order = perchOrders.get(perch.conductor) ?? { submitted: createArrivalOrder(), settled: createArrivalOrder() };
+            perchOrders.set(perch.conductor, order);
+            const turn = runPerchTurn(message, perch, order.submitted);
+            await order.settled(perchChannelId, async () => {
+                const result = await turn;
+                if(!await settlePerchTurn(message, result, perch, inboxManager)) {
+                    dispatchToCoordinator(message, botUserId, coordinator, result && `${PERCH_CUT_SHORT_NOTE}\n${message.cleanContent}`);
+                }
+            });
             return;
         }
     }
@@ -671,10 +672,15 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
 
         // FIRST: Check for pending questions BEFORE shouldRespond filtering
         // This allows answers in unmonitored channels or without mentions
+        let isPossibleAnswer = false;
         if(questionRegistry && answerClassifier) {
-            const handled = await handlePendingQuestion(message, questionRegistry, answerClassifier, isMention);
-            if(handled) {
-                return {};
+            try {
+                if(await handlePendingQuestion(message, questionRegistry, answerClassifier, isMention)) {
+                    return {};
+                }
+            } catch (err) {
+                isPossibleAnswer = true;
+                logger.error({ err, channelId: message.channel.id, messageId: message.id, msg: 'Cannot tell whether a message answers a question; Izzy gets it as an ordinary message' });
             }
         }
 
@@ -687,7 +693,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
             msg: `Filtering: isDM=${isDM}, isMention=${isMention}, isReplyToBot=${isReplyToBot} → shouldRespond=${shouldRespond}`,
         });
 
-        if(!shouldRespond) {
+        if(!shouldRespond && !isPossibleAnswer) {
             return {};
         }
 
@@ -732,16 +738,6 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         };
     }
 
-    /** Runs {@link admitAndDispatch}. A failure before the dispatch takes back that Izzy saw the message, so that a search can list it. */
-    async function receive(message: Message): Promise<{ dispatched?: Promise<void> }> {
-        try {
-            return await admitAndDispatch(message);
-        } catch (err) {
-            await inboxManager?.forgetSeen(createChannelId(message.channel.id), scopeOf(message), message.id);
-            throw err;
-        }
-    }
-
     return async (message: Message) => {
         logger.debug({
             authorId:  message.author.id,
@@ -753,7 +749,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         // Before the first await, and also for a message that is ignored below: a catch-up search
         // that finds this message must not list it as missed.
         if(inboxManager?.noteSeen(createChannelId(message.channel.id), message.id) === false) {
-            logger.info({ channelId: message.channel.id, messageId: message.id, msg: 'Izzy already read this message as unread mail: not processing it again' });
+            logger.info({ channelId: message.channel.id, messageId: message.id, msg: 'Izzy already got this message: not processing it again' });
             return;
         }
 
@@ -765,7 +761,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         // The checks of one message can wait longer than those of the next one, for a reply's
         // original message for example. Out of order, a receipt could also be lost: the checkpoint
         // ignores one that is older than the last.
-        const { dispatched } = await inArrivalOrder(message.channel.id, () => receive(message));
+        const { dispatched } = await inArrivalOrder(message.channel.id, () => admitAndDispatch(message));
         await dispatched;
     };
 }

@@ -23,7 +23,6 @@ import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { mapBounded } from '@/integrations/discord/map-bounded';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
-import { snowflakeToTimestamp } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
 import { isDmScope, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
 
@@ -172,13 +171,10 @@ export class InboxManager {
     /** When the connection was first lost and then replaced. In a channel that no search has reached, messages can be missing since then. */
     private missedSince: Date | undefined;
 
-    /** Per channel, the time just before the first live message that Izzy did not get after all, in epoch milliseconds: see {@link forgetSeen}. */
-    private readonly failedSince = new Map<ChannelId, number>();
-
     /**
      * The channels whose search has begun since the start, or since the last new connection, and has
-     * not failed, without those in which a live message failed later. A channel that is not in the
-     * registry, because its lookup failed for example, is not searched.
+     * not failed. A channel that is not in the registry, because its lookup failed for example, is
+     * not searched.
      */
     private readonly searched = new Set<ChannelId>();
 
@@ -283,13 +279,14 @@ export class InboxManager {
      * Records a message that Izzy gets by another way than the unread mail (live, or in a replay),
      * so that no search lists it too, and takes it out of the unread mail if one already did.
      * Call it as soon as a live message arrives: it belongs to the connection of that moment.
-     * In memory only. {@link forgetSeen} undoes it.
+     * In memory only.
      *
-     * @returns False for a message that Izzy already read as unread mail: they must not get it again
+     * @returns False, and nothing changes, for a message that this process already noted, or that
+     * Izzy already read as unread mail: they must not get it again
      */
     noteSeen(channelId: ChannelId, messageId: string): boolean {
         const listed = this.getMessage(channelId, messageId);
-        if(listed && this.readAsMail.has(listed)) {
+        if(this.seen.has(messageId) || (listed && this.readAsMail.has(listed))) {
             return false;
         }
         this.seen.add(messageId, this.connection);
@@ -300,48 +297,17 @@ export class InboxManager {
     }
 
     /**
-     * Records that Izzy does not get a noted message after all. It is unread mail again if a search
-     * has found it already. Otherwise a later search can find it, also after the next message of the
-     * channel, which keeps it in the checkpoint as missing. A channel without a checkpoint gets one
-     * just before the message; it is the channel's first message, for example. Never rejects.
-     */
-    async forgetSeen(channelId: ChannelId, guildId: ChannelScope, messageId: string): Promise<void> {
-        this.seen.delete(messageId);
-        const listed = this.getMessage(channelId, messageId);
-        if(listed) {
-            listed.isRead = false;
-        }
-        this.receivedOn.delete(channelId);
-        this.searched.delete(channelId);
-        this.caughtUp.delete(channelId);
-        if(!this.failedSince.has(channelId)) {
-            this.failedSince.set(channelId, snowflakeToTimestamp(messageId).getTime() - 1);
-        }
-        try {
-            await this.checkpointManager.initializeIfMissing(channelId, guildId, this.missingSince(channelId));
-        } catch (err) {
-            logger.warn({ err, channelId, messageId, msg: 'Cannot save where the search for a message that failed must begin: only this process can still find it' });
-        }
-    }
-
-    /**
      * Adds the messages that a search found to the unread mail, without those that are already
-     * listed there. One that Izzy gets by another way is added as read, so that {@link forgetSeen}
-     * can still make it unread.
-     * @returns How many unread messages were added
+     * listed there and those that Izzy gets by another way.
+     * @returns How many messages were added
      */
     private addUnread(channelId: ChannelId, found: readonly UnreadMessage[]): number {
-        const added = found.filter(({ id }) => !this.getMessage(channelId, id));
+        const added = found.filter(({ id }) => !this.seen.has(id) && !this.getMessage(channelId, id));
         // Stryker disable next-line llm: `length > 0` and `length >= 1` are equivalent for an array length (a non-negative integer)
         if(added.length > 0) {
             this.unreadMessages.set(channelId, [...this.unreadMessages.get(channelId) ?? [], ...added]);
         }
-        for(const message of added) {
-            if(this.seen.has(message.id)) {
-                message.isRead = true;
-            }
-        }
-        return added.filter(message => !message.isRead).length;
+        return added.length;
     }
 
     /**
@@ -387,10 +353,10 @@ export class InboxManager {
                 channelName: channel.channelName,
                 msg:         'Loading channel...',
             });
-            // Before the search, so that a new connection or a failed receipt during it takes the channel out again.
+            // Before the search, so that a new connection during it takes the channel out again.
             this.searched.add(channelId);
             try {
-                await this.checkpointManager.initializeIfMissing(channelId, channel.guildId, this.missingSince(channelId));
+                await this.checkpointManager.initializeIfMissing(channelId, channel.guildId, this.missingSince());
 
                 // Load the checkpoint (now guaranteed to exist)
                 const checkpoint = await this.checkpointManager.load(channelId);
@@ -475,9 +441,8 @@ export class InboxManager {
     }
 
     /** Since when messages can be missing in a channel if it has no checkpoint; undefined when none can. */
-    private missingSince(channelId: ChannelId): string | undefined {
-        const sinceMs = Math.min((this.missedSince ?? this.lostAt)?.getTime() ?? Infinity, this.failedSince.get(channelId) ?? Infinity);
-        return Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : undefined;
+    private missingSince(): string | undefined {
+        return (this.missedSince ?? this.lostAt)?.toISOString();
     }
 
     /** Whether the last-seen message of a checkpoint came live to this process: what is unanswered up to there then came live too. */
@@ -595,7 +560,7 @@ export class InboxManager {
         return (this.unreadMessages.get(channelId) ?? []).find(msg => msg.id === messageId);
     }
 
-    /** Marks messages as read in memory. One that Izzy already gets by another way is not read as mail: its receipt can still fail. */
+    /** Marks messages as read in memory. */
     private setRead(messages: readonly UnreadMessage[]): void {
         for(const message of messages.filter(({ isRead }) => !isRead)) {
             message.isRead = true;
@@ -726,7 +691,7 @@ export class InboxManager {
                 at:        new Date(Date.parse(timestamp) - 1).toISOString(),
             },
             unreadPending: !isCaughtUp && this.receivedOn.get(channelId) !== connection,
-            missingSince:  this.missingSince(channelId),
+            missingSince:  this.missingSince(),
             oldestAt:      new Date(this.oldestCatchUpMs(Date.now())).toISOString(),
         });
         this.receivedOn.set(channelId, connection);
@@ -881,22 +846,17 @@ export class InboxManager {
      * and skipped, so that it cannot keep the others from being replayed; the next start tries it
      * again. Any other search failure ends the replay.
      *
-     * @param options.excludeChannelIds - Channels to skip entirely (e.g. a well-known channel
-     * routed to a different conductor, such as perch-time — P12 routes that channel's replay to
-     * the perch conductor instead).
      * @returns Unread messages for every unhandled channel, channel-major (grouped per channel,
      * each channel's messages in ascending snowflake/id order)
      *
      * @example
      * ```typescript
-     * const replayed = await inboxManager.replayUnhandled({ excludeChannelIds: new Set([perchTimeChannelId]) });
+     * const replayed = await inboxManager.replayUnhandled();
      * ```
      */
-    async replayUnhandled(options?: { excludeChannelIds?: ReadonlySet<ChannelId> }): Promise<UnreadMessage[]> {
-        const excludeChannelIds = options?.excludeChannelIds;
+    async replayUnhandled(): Promise<UnreadMessage[]> {
         const checkpoints = await this.checkpointManager.listAll();
         const eligible = checkpoints
-            .filter(({ channelId }) => !excludeChannelIds?.has(channelId))
             .map(checkpoint => ({ checkpoint, stretches: this.unansweredStretches(checkpoint) }))
             .filter(({ stretches }) => stretches.length > 0);
 
@@ -955,15 +915,26 @@ export class InboxManager {
     /**
      * Applies the rule for live messages (`determineResponseContext` in `handlers.ts`) to messages
      * from the history: in a muted channel, or a thread of one, only a mention of the bot and a
-     * reply to the bot are processed.
+     * reply to the bot are processed. An original message that cannot be fetched counts as the bot's
+     * own, unless Discord says that it does not exist.
      */
     private async withoutMuted(channelId: ChannelId, guildId: ChannelScope, messages: DiscordSearchResult[]): Promise<DiscordSearchResult[]> {
         const { botUserId } = this;
         if(botUserId === undefined || await this.channelRegistry.processesOrdinaryMessages(channelId, isDmScope(guildId))) {
             return messages;
         }
-        const repliedTo = await this.messageSearchService.getMessagesById(channelId, messages.flatMap(msg => msg.replyTo ?? []));
-        const ownIds = new Set<string | undefined>(repliedTo.filter(msg => msg.author.id === botUserId).map(msg => msg.id));
-        return messages.filter(msg => msg.mentionsBot ?? ownIds.has(msg.replyTo));
+        const areForBot = await mapBounded(messages, 5, async ({ id, mentionsBot, replyTo }) => {
+            if(mentionsBot || replyTo === undefined) {
+                return mentionsBot;
+            }
+            try {
+                const original = await this.messageSearchService.getMessageById(channelId, replyTo);
+                return original?.author.id === botUserId;
+            } catch (err) {
+                logger.warn({ err, channelId, messageId: id, msg: 'Cannot fetch the original message of an unanswered reply: taking it as a reply to the bot' });
+                return true;
+            }
+        });
+        return messages.filter((_msg, index) => areForBot[index]);
     }
 }

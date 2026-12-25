@@ -664,7 +664,7 @@ describe('Discord Event Handlers', () => {
         const botUserId = createUserId('bot-123');
         const monitoredChannelId = createChannelId('channel-456');
 
-        const createMockMessageForReply = (hasReference: boolean, referencedAuthorId: string | null, fetchFails: boolean): Message => {
+        const createMockMessageForReply = (hasReference: boolean, referencedAuthorId: string | null, failure?: Error): Message => {
             const message: Record<string, unknown> = {
                 id:     'msg-123',
                 author: {
@@ -691,10 +691,8 @@ describe('Discord Event Handlers', () => {
                     messageId: 'referenced-msg-id',
                 };
 
-                message.fetchReference = fetchFails
-                    ? mock(async () => {
-                        throw new Error('Failed to fetch reference');
-                    })
+                message.fetchReference = failure
+                    ? mock(() => Promise.reject(failure))
                     : mock(async () => ({
                         author: {
                             id: referencedAuthorId,
@@ -722,7 +720,7 @@ describe('Discord Event Handlers', () => {
                 ingressGate:     createPassingIngressGate(),
             });
 
-            const message = createMockMessageForReply(true, botUserId, false);
+            const message = createMockMessageForReply(true, botUserId);
             await handler(message);
 
             // shouldProcess(channelId, isDM, isMention, isReplyToBot)
@@ -745,7 +743,7 @@ describe('Discord Event Handlers', () => {
                 ingressGate:     createPassingIngressGate(),
             });
 
-            const message = createMockMessageForReply(false, null, false);
+            const message = createMockMessageForReply(false, null);
             const fetchReference = mock(async () => ({ author: { id: botUserId } }));
             Object.defineProperty(message, 'fetchReference', { value: fetchReference });
             await handler(message);
@@ -774,7 +772,7 @@ describe('Discord Event Handlers', () => {
                 ingressGate:     createPassingIngressGate(),
             });
 
-            const message = createMockMessageForReply(false, null, false);
+            const message = createMockMessageForReply(false, null);
             // A truthy reference object with no messageId (distinct from `reference: undefined`).
             (message as unknown as Record<string, unknown>).reference = {};
             const fetchReference = mock(async () => ({ author: { id: botUserId } }));
@@ -801,7 +799,7 @@ describe('Discord Event Handlers', () => {
                 ingressGate:     createPassingIngressGate(),
             });
 
-            const message = createMockMessageForReply(true, 'other-user-id', false);
+            const message = createMockMessageForReply(true, 'other-user-id');
             await handler(message);
 
             // shouldProcess(channelId, isDM, isMention, isReplyToBot)
@@ -809,27 +807,27 @@ describe('Discord Event Handlers', () => {
             expect(shouldProcessArgs[3]).toBe(false); // isReplyToBot should be false
         });
 
-        it('should pass isReplyToBot=false to shouldProcess when fetchReference throws', async () => {
-            // Capture shouldProcess arguments to verify isReplyToBot is false
-            let shouldProcessArgs: unknown[] = [];
-            const mockShouldProcess = mock((...args: unknown[]) => {
-                shouldProcessArgs = args;
-                return args[3] === true; // the channel is muted
-            });
-
+        it.each([
+            ['takes it as no reply to the bot when the original message was deleted', Object.assign(new Error('Unknown Message'), { code: 10_008 }), false],
+            ['takes it as a reply to the bot when the original message cannot be fetched', Object.assign(new Error('Missing Access'), { code: 50_001 }), true],
+        ])('%s', async (_name, failure, isForBot) => {
+            mockLogger.warn.mockClear();
+            const coordinator = createMockCoordinator();
             const handler = createMessageHandler({
-                channelRegistry: { shouldProcess: mockShouldProcess, getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                // The channel is muted: only a reply to the bot is processed.
+                channelRegistry: { shouldProcess: mock((_channelId: string, _isDM: boolean, _isMention: boolean, isReplyToBot: boolean) => isReplyToBot) } as unknown as ChannelRegistryManager,
                 botUserId,
-                coordinator:     createMockCoordinator(),
+                coordinator,
                 ingressGate:     createPassingIngressGate(),
             });
 
-            const message = createMockMessageForReply(true, botUserId, true);
+            const message = createMockMessageForReply(true, botUserId, failure);
             await handler(message);
 
-            // shouldProcess(channelId, isDM, isMention, isReplyToBot)
-            expect(mockShouldProcess).toHaveBeenCalled();
-            expect(shouldProcessArgs[3]).toBe(false); // isReplyToBot should be false after error
+            expect(coordinator.handleMessage).toHaveBeenCalledTimes(isForBot ? 1 : 0);
+            expect(mockLogger.warn.mock.calls).toEqual(isForBot
+                ? [[{ err: failure, channelId: message.channel.id, messageId: message.id, msg: 'Cannot fetch the original message of a reply: taking it as a reply to the bot' }]]
+                : []);
         });
     });
 });

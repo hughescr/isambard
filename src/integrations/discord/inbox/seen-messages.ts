@@ -30,10 +30,6 @@ export class SeenMessages {
         return this.added.get(messageId)?.connection;
     }
 
-    delete(messageId: string): void {
-        this.added.delete(messageId);
-    }
-
     /** How many ids are kept. */
     get size(): number {
         return this.added.size;

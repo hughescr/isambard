@@ -2841,65 +2841,6 @@ describe('createDiscordBot', () => {
                 expect(driverArgs?.isPerchPaused).toBeUndefined();
             });
 
-            test('a successfully-opened perch conductor excludes the well-known perch-time channel from the conversation replay boot sequence', async () => {
-                const client = makeMockClientForConductor();
-
-                stubCoordinator();
-                stubPerchSetup();
-
-                const setupInboxAndCatchUpSpy = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockResolvedValue(undefined);
-                spies.push(setupInboxAndCatchUpSpy);
-
-                const channelRegistryWithPerch = {
-                    ...mockChannelRegistry,
-                    wellKnownChannelId: mock((type: string) => (type === 'perch-time' ? 'perch-time-channel-id' : undefined)),
-                } as unknown as ChannelRegistryManager;
-
-                const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({
-                    perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) },
-                });
-
-                createDiscordBot({
-                    config:          mockConfig,
-                    client,
-                    channelRegistry: channelRegistryWithPerch,
-                    perchConfig:     minimalPerchConfig,
-                    inboxManager:    { getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
-                    ...deps,
-                });
-
-                await triggerReady(client);
-
-                expect(setupInboxAndCatchUpSpy).toHaveBeenCalledTimes(1);
-                const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { excludeChannelIds?: ReadonlySet<string> } | undefined;
-                expect(call?.excludeChannelIds).toEqual(new Set(['perch-time-channel-id']));
-            });
-
-            test('does not resolve a perch-time replay exclusion when no perch conductor opened', async () => {
-                const client = makeMockClientForConductor();
-
-                stubCoordinator();
-                const setupInboxAndCatchUpSpy = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockResolvedValue(undefined);
-                spies.push(setupInboxAndCatchUpSpy);
-                const wellKnownChannelId = mock(() => 'perch-time-channel-id');
-                const deps = conductorDeps();
-
-                createDiscordBot({
-                    config:          mockConfig,
-                    client,
-                    channelRegistry: { ...mockChannelRegistry, wellKnownChannelId } as unknown as ChannelRegistryManager,
-                    inboxManager:    { getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
-                    ...deps,
-                });
-                await triggerReady(client);
-
-                expect(wellKnownChannelId).not.toHaveBeenCalled();
-                expect(setupInboxAndCatchUpSpy).toHaveBeenCalledTimes(1);
-                const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { excludeChannelIds?: ReadonlySet<string> } | undefined;
-                expect(call?.excludeChannelIds).toBeUndefined();
-            });
-
             test('R1: forwards the same contextPolicy given to createDiscordBot, and bootEventsWindowMs, through to setupInboxAndCatchUp', async () => {
                 const client = makeMockClientForConductor();
 
@@ -2927,50 +2868,6 @@ describe('createDiscordBot', () => {
                 const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { contextPolicy?: unknown, bootEventsWindowMs?: number } | undefined;
                 expect(call?.contextPolicy).toBe(deps.contextPolicy);
                 expect(call?.bootEventsWindowMs).toBe(12_345);
-            });
-
-            test('a failed read of the perch-time channel id does not abort the rest of clientReady — setupInboxAndCatchUp still runs and the gate still opens', async () => {
-                const errorSpy = spyOn(loggerModule.logger, 'error');
-                spies.push(errorSpy);
-                const client = makeMockClientForConductor();
-
-                stubCoordinator();
-                stubPerchSetup();
-
-                const setupInboxAndCatchUpSpy = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockResolvedValue(undefined);
-                spies.push(setupInboxAndCatchUpSpy);
-
-                const channelRegistryRejecting = {
-                    ...mockChannelRegistry,
-                    wellKnownChannelId: mock(() => { throw new Error('database throttled'); }),
-                } as unknown as ChannelRegistryManager;
-
-                const perchConductor = makeFakeConductor();
-                const deps = conductorDeps({
-                    perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), readSince: mock(() => []) },
-                });
-
-                createDiscordBot({
-                    config:          mockConfig,
-                    client,
-                    channelRegistry: channelRegistryRejecting,
-                    perchConfig:     minimalPerchConfig,
-                    inboxManager:    { getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
-                    ...deps,
-                });
-
-                await expect(triggerReady(client)).resolves.toBeUndefined();
-
-                // The clientReady handler must still reach setupInboxAndCatchUp — a throw here
-                // would previously abort everything after it, leaving the ingress gate stuck
-                // 'buffering' forever with every Discord message silently unanswered.
-                expect(setupInboxAndCatchUpSpy).toHaveBeenCalledTimes(1);
-                const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { excludeChannelIds?: ReadonlySet<string> } | undefined;
-                expect(call?.excludeChannelIds).toBeUndefined();
-                expect(errorSpy).toHaveBeenCalledWith({
-                    err: expect.objectContaining({ message: 'database throttled' }),
-                    msg: 'Failed to resolve the well-known perch-time channel for replay exclusion — continuing without it',
-                });
             });
 
             test('a rejected perch conductor open() leaves perch disabled, without throwing', async () => {

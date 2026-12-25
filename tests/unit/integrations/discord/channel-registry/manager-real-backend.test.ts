@@ -290,11 +290,12 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             expect(mockLogger.error).not.toHaveBeenCalled();
         });
 
-        it('stays quiet and logs when the setting cannot be read', async () => {
+        it('processes an ordinary message and logs when the setting cannot be read, also in a muted channel', async () => {
+            await manager.muteChannel(channelId);
             const err = new Error('disk gone');
             spyOn(backend, 'isChannelMuted').mockRejectedValue(err);
-            expect(await ask()).toBe(false);
-            expect(mockLogger.error.mock.calls).toEqual([[{ err, channelId, msg: 'Cannot read the mute setting: skipping an ordinary channel message' }]]);
+            expect(await ask()).toBe(true);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err, channelId, msg: 'Cannot read the mute setting: processing the message as in a channel that is not muted' }]]);
         });
     });
 
@@ -323,9 +324,10 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             expect(await manager.processesOrdinaryMessages(channelId, isDM)).toBe(expected);
         });
 
-        it('is false when the setting cannot be read', async () => {
+        it('is true when the setting cannot be read, also for a muted channel', async () => {
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
             spyOn(backend, 'isChannelMuted').mockRejectedValue(new Error('disk gone'));
-            expect(await manager.processesOrdinaryMessages(channelId, false)).toBe(false);
+            expect(await manager.processesOrdinaryMessages(channelId, false)).toBe(true);
         });
     });
 

@@ -938,15 +938,6 @@ describe('runConductorInboxInit', () => {
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
     });
 
-    test('excludeChannelIds is forwarded to inboxManager.replayUnhandled', async () => {
-        const inboxManager = makeFakeInboxManager();
-        const excludeChannelIds = new Set(['perch-time-channel']) as never;
-
-        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, excludeChannelIds }));
-
-        expect(inboxManager.replayUnhandled).toHaveBeenCalledWith({ excludeChannelIds });
-    });
-
     // R1: the boot bundle and the Discord catch-up merge into ONE boot envelope, built after the
     // boot sequence — the four cases below (nothing / events only / unread / lost tasks).
     describe('R1: the merged boot envelope', () => {

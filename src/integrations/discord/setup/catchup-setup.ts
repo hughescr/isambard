@@ -171,14 +171,6 @@ export interface RunConductorInboxInitParams {
      */
     recoveryRuntime:       BootRecoveryRuntime
     responseRouter:        ResponseRouter
-    /**
-     * P10 hook for P12: channels whose replay is owned by a different conductor (the well-known
-     * `perch-time` channel routes to the perch conductor instead of this conversation conductor)
-     * are skipped entirely by {@link InboxManager.replayUnhandled}. Unused until P12 supplies a
-     * value; omitting it replays every channel, which is exactly today's (pre-P12) correct
-     * behaviour since no other conductor exists yet to own perch-time's replay.
-     */
-    excludeChannelIds?:    ReadonlySet<ChannelId>
     /** Forwarded to every {@link sendEnvelopeResponse} call this boot sequence makes. */
     discordCapability:     DiscordCapability
     /**
@@ -255,7 +247,7 @@ export interface RunConductorInboxInitParams {
 export async function runConductorInboxInit(params: RunConductorInboxInitParams): Promise<void> {
     const {
         inboxManager, readyClient, perchConfig, ingressGate,
-        conversationConductor, recoveryRuntime, responseRouter, excludeChannelIds, discordCapability,
+        conversationConductor, recoveryRuntime, responseRouter, discordCapability,
         contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader = formatTimeHeader,
     } = params;
 
@@ -488,7 +480,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         await recoveryRuntime.runBoot<ReplayableMessage>({
             recovery,
             deliver:         deliverUndelivered,
-            replayUnhandled: () => inboxManager.replayUnhandled({ excludeChannelIds }),
+            replayUnhandled: () => inboxManager.replayUnhandled(),
             submitReplay,
             // R1: the catch-up envelope is now built as ONE merged boot envelope after this
             // sequence resolves (see submitMergedBootEnvelope) — this callback is a deliberate
@@ -540,7 +532,6 @@ interface SetupInboxParams {
     recoveryRuntime:       BootRecoveryRuntime
     responseRouter:        ResponseRouter
     ingressGate:           IngressGate<Message>
-    excludeChannelIds?:    ReadonlySet<ChannelId>
     discordCapability:     DiscordCapability
     /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.contextPolicy` doc (R1). */
     contextPolicy?:        ContextPolicy
@@ -570,7 +561,6 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
         recoveryRuntime,
         responseRouter,
         ingressGate,
-        excludeChannelIds,
         discordCapability,
         contextPolicy,
         bootEventsWindowMs,
@@ -584,7 +574,7 @@ export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
 
             await runConductorInboxInit({
                 inboxManager, readyClient, perchConfig, ingressGate,
-                conversationConductor, recoveryRuntime, responseRouter, excludeChannelIds, discordCapability,
+                conversationConductor, recoveryRuntime, responseRouter, discordCapability,
                 contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader,
             });
         } catch (error) {

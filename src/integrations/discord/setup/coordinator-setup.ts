@@ -192,7 +192,7 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         }),
         debounceMs: 250,
         onResponse: async (result, discordMessage, batch) => {
-            if(result.response && discordMessage) {
+            if(result.response) {
                 params.addRecentMessage?.(result.response, 'izzy');
                 await deliverAndMark(result.response, result.envelopeId, discordMessage, batch);
                 logExchange(result.response, discordMessage);

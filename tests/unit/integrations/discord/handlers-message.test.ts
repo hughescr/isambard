@@ -987,29 +987,35 @@ describe('Discord Event Handlers', () => {
                 expect(reply.mock.calls[1]).toEqual(reply.mock.calls[0]);
             });
 
-            it('should propagate a withDiscordRetry rejection for the unrelated-message reply out of the handler', async () => {
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'unrelated' as ClassificationResult
-                );
-                mockWithDiscordRetry.mockRejectedValueOnce(new Error('retry exhausted'));
+            it.each([
+                ['the classifier fails', true, true],
+                ['the classifier fails, in a muted channel', true, false],
+                ['the answer to an unrelated message cannot be sent', false, true],
+            ])('should give a message to Izzy as an ordinary one, and keep the question, when %s', async (_reason, isClassifierDown, shouldProcess) => {
+                mockLogger.error.mockClear();
+                const failure = new Error('retry exhausted');
+                const classify = mockAnswerClassifier.classify as ReturnType<typeof mock>;
+                classify.mockImplementation(async () => 'unrelated' as ClassificationResult);
+                (isClassifierDown ? classify : mockWithDiscordRetry).mockRejectedValueOnce(failure);
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => shouldProcess), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
                     answerClassifier: mockAnswerClassifier,
                 });
 
-                // The polite-reply send is awaited: a retry that gives up must surface as a
-                // rejected handler, not be swallowed while the question is left looking answered.
-                await expect(handler(mockMessage)).rejects.toThrow('retry exhausted');
+                await handler(mockMessage);
 
                 expect(mockQuestionRegistry.cancel).not.toHaveBeenCalled();
                 expect(mockQuestionRegistry.resolveWithAnswer).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+                expect(mockLogger.error.mock.calls).toEqual([[
+                    { err: failure, channelId: '333333333333333333', messageId: mockMessage.id, msg: 'Cannot tell whether a message answers a question; Izzy gets it as an ordinary message' },
+                ]]);
             });
 
             it('should return early after sending polite reply for unrelated message', async () => {
@@ -1689,15 +1695,14 @@ describe('Discord Event Handlers', () => {
                 await expect(handler(mockMessage)).rejects.toThrow('registry unavailable');
             });
 
-            it('should propagate a recordActivity rejection out of the handler (the receipt-time checkpoint is awaited), and take back that Izzy saw the message', async () => {
-                const forgetSeen = mock(() => undefined);
+            it('should log a receipt that cannot be saved, and still give the message to Izzy', async () => {
+                mockLogger.error.mockClear();
+                const failure = new Error('inbox unavailable');
                 const mockInboxManager = {
                     noteSeen:              mock(() => undefined),
-                    forgetSeen,
                     updateChannelMetadata: mock(() => undefined),
-                    recordActivity:        mock(() => Promise.reject(new Error('inbox unavailable'))),
+                    recordActivity:        mock(() => Promise.reject(failure)),
                 } as unknown as InboxManager;
-
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
@@ -1707,14 +1712,14 @@ describe('Discord Event Handlers', () => {
                     inboxManager:    mockInboxManager,
                 });
 
-                // A dropped await here (inside updateInboxCheckpoint OR at its call site) would let
-                // the failure float as an unhandled rejection while the handler carried on to
-                // dispatch the message as if the checkpoint had landed.
-                await expect(handler(mockMessage)).rejects.toThrow('inbox unavailable');
+                await handler(mockMessage);
 
                 expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-                expect(forgetSeen.mock.calls as unknown[][]).toEqual([[createChannelId('333333333333333333'), '222222222222222222', mockMessage.id]]);
+                expect(mockInboxManager.updateChannelMetadata).toHaveBeenCalledTimes(1);
+                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+                expect(mockLogger.error.mock.calls).toEqual([[
+                    { err: failure, channelId: '333333333333333333', messageId: mockMessage.id, msg: 'Cannot save the receipt of a message; Izzy gets it anyway' },
+                ]]);
             });
         });
 
@@ -1926,10 +1931,9 @@ describe('Discord Event Handlers', () => {
             const botUserId = '999999999999999999' as UserId;
             const inboxManagerWith = (
                 recordActivity: (channelId: string, guildId: string, messageId: string) => Promise<void>,
-                noteSeen: () => boolean | undefined = mock(() => undefined),
-                forgetSeen: (channelId: string, guildId: string, messageId: string) => Promise<void> = mock(async () => undefined)
+                noteSeen: () => boolean | undefined = mock(() => undefined)
             ) => ({
-                noteSeen, forgetSeen, updateChannelMetadata: mock(() => undefined), recordActivity, recordHandled: mock(async () => undefined),
+                noteSeen, updateChannelMetadata: mock(() => undefined), recordActivity, recordHandled: mock(async () => undefined),
             } as unknown as InboxManager);
             const registry = { shouldProcess: mock(() => true), getChannel: mock(() => null), wellKnownChannelId: mock(() => '333333333333333333') } as unknown as ChannelRegistryManager;
             const say = (id: string, content = 'hello'): Message => ({ ...mockMessage, id, content } as unknown as Message);
@@ -2007,19 +2011,19 @@ describe('Discord Event Handlers', () => {
                 it.each([
                     ['resolves', (original: PromiseWithResolvers<Message>) => original.resolve(by(botUserId))],
                     ['rejects', (original: PromiseWithResolvers<Message>) => original.reject(new Error('Unknown Message'))],
-                ])('takes it as no reply to the bot after 15 seconds, and changes nothing when the lookup %s later', async (_end, end) => {
+                ])('takes it as a reply to the bot after 15 seconds, before the later mention, and changes nothing when the lookup %s later', async (_end, end) => {
                     const { original, coordinator, handled } = replyThenMention(muted);
                     await settle();
                     jest.advanceTimersByTime(15_000);
                     await handled;
-                    expect(dispatchedIds(coordinator)).toEqual(['2']);
+                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
                     expect(mockLogger.warn.mock.calls).toEqual([
-                        [{ channelId: '333333333333333333', messageId: '1', msg: 'No original message for a reply after 15 seconds: taking it as no reply to the bot' }],
+                        [{ channelId: '333333333333333333', messageId: '1', msg: 'No original message for a reply after 15 seconds: taking it as a reply to the bot' }],
                     ]);
 
                     end(original);
                     await settle();
-                    expect(dispatchedIds(coordinator)).toEqual(['2']);
+                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
                 });
 
                 it.each([
@@ -2034,44 +2038,19 @@ describe('Discord Event Handlers', () => {
                 });
             });
 
-            it('goes on with the next message after one that failed', async () => {
+            it('dispatches a message whose receipt failed before the next one', async () => {
                 const coordinator = createMockCoordinator();
-                const inboxManager = inboxManagerWith((_channelId, _guildId, messageId) => (
-                    messageId === '1' ? Promise.reject(new Error('database is locked')) : Promise.resolve()
-                ));
+                const receipt = Promise.withResolvers<void>();
+                const inboxManager = inboxManagerWith((_channelId, _guildId, messageId) => (messageId === '1' ? receipt.promise : Promise.resolve()));
                 const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator, inboxManager });
 
-                const first = handler(say('1'));
-                const second = handler(say('2'));
-
-                await expect(first).rejects.toThrow('database is locked');
-                await second;
-                expect(dispatchedIds(coordinator)).toEqual(['2']);
-            });
-
-            it('forgets a message whose receipt failed before it records the next one, so that the next one keeps it as missing', async () => {
-                const steps: string[] = [];
-                const forgotten = Promise.withResolvers<void>();
-                const inboxManager = inboxManagerWith(async (_channelId, _guildId, messageId) => {
-                    steps.push(`receipt ${messageId}`);
-                    if(messageId === '1') {
-                        throw new Error('database is locked');
-                    }
-                }, undefined, async (_channelId, _guildId, messageId) => {
-                    await forgotten.promise;
-                    steps.push(`forget ${messageId}`);
-                });
-                const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator: createMockCoordinator(), inboxManager });
-
-                const first = handler(say('1'));
-                const second = handler(say('2'));
+                const handled = [handler(say('1')), handler(say('2'))];
                 await settle();
-                expect(steps).toEqual(['receipt 1']);
-                forgotten.resolve();
+                expect(dispatchedIds(coordinator)).toEqual([]);
+                receipt.reject(new Error('database is locked'));
+                await Promise.all(handled);
 
-                await expect(first).rejects.toThrow('database is locked');
-                await second;
-                expect(steps).toEqual(['receipt 1', 'forget 1', 'receipt 2']);
+                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
             });
 
             it('does not hold a channel for the length of a perch turn', async () => {
@@ -2083,7 +2062,7 @@ describe('Discord Event Handlers', () => {
                     botUserId,
                     coordinator:     createMockCoordinator(),
                     perch:           {
-                        conductor:         { submit, status: () => ({ lifecycle: 'open' }), deliver: mock(async () => undefined) } as unknown as Conductor,
+                        conductor:         { submit, deliver: mock(async () => undefined) } as unknown as Conductor,
                         responseRouter:    {} as unknown as ResponseRouter,
                         discordCapability: {} as DiscordCapability,
                     },
@@ -2098,16 +2077,15 @@ describe('Discord Event Handlers', () => {
                 await Promise.all([first, second]);
             });
 
-            it('submits the perch messages in order, from the gate and live, although the first timezone lookup is slow; one that fails holds back nothing', async () => {
+            it('submits the perch messages in order, from the gate and live, although the first timezone lookup is slow; one that fails holds back nothing and goes to the coordinator', async () => {
                 const timezones = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
                 const submitted: string[] = [];
                 const perch = {
                     conductor: {
                         submit: mock(async (envelope: { text: string }) => {
                             submitted.push(/messageIds=\[(\d+)\]/.exec(envelope.text)![1]);
-                            return { response: null };
+                            return { status: 'completed', response: '' };
                         }),
-                        status: () => ({ lifecycle: 'open' }),
                     } as unknown as Conductor,
                     responseRouter:    {} as unknown as ResponseRouter,
                     discordCapability: {} as DiscordCapability,
@@ -2122,12 +2100,37 @@ describe('Discord Event Handlers', () => {
                 await settle();
                 expect(submitted).toEqual([]);
 
-                const failure = new Error('database is locked');
-                timezones[1].reject(failure);
+                timezones[1].reject(new Error('database is locked'));
                 timezones[0].resolve('Europe/London');
-                await expect(fromGate[1]).rejects.toBe(failure);
-                await Promise.all([fromGate[0], live]);
+                await Promise.all([...fromGate, live]);
                 expect(submitted).toEqual(['1', '3']);
+                expect(dispatchedIds(coordinator)).toEqual(['2']);
+            });
+
+            it('gives the coordinator the messages whose perch turns failed in the order in which they arrived, although the later turn fails first', async () => {
+                const turns = [Promise.withResolvers<TurnResult>(), Promise.withResolvers<TurnResult>()];
+                const coordinator = createMockCoordinator();
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: registry,
+                    botUserId,
+                    coordinator,
+                    perch:           {
+                        conductor:         { submit: mock().mockReturnValueOnce(turns[0].promise).mockReturnValueOnce(turns[1].promise) } as unknown as Conductor,
+                        responseRouter:    {} as unknown as ResponseRouter,
+                        discordCapability: {} as DiscordCapability,
+                    },
+                });
+
+                const handled = [handler(say('1')), handler(say('2'))];
+                await settle();
+                turns[1].reject(new Error('Conductor is not open'));
+                await settle();
+                expect(dispatchedIds(coordinator)).toEqual([]);
+                turns[0].reject(new Error('Conductor is not open'));
+                await Promise.all(handled);
+
+                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
             });
 
             it('gives the coordinator the messages of a lost perch session in the order in which they arrived, although the first timezone lookup is slow', async () => {
@@ -2139,7 +2142,7 @@ describe('Discord Event Handlers', () => {
                     botUserId,
                     coordinator,
                     perch:           {
-                        conductor:         { status: () => ({ lifecycle: 'failed' }) } as unknown as Conductor,
+                        conductor:         { submit: () => Promise.reject(new Error('Conductor is not open')) } as unknown as Conductor,
                         responseRouter:    {} as unknown as ResponseRouter,
                         discordCapability: {} as DiscordCapability,
                         contextBuilder:    { loadUserTimezone: mock(async () => 'UTC').mockReturnValueOnce(firstTimezone.promise) },
@@ -2167,7 +2170,7 @@ describe('Discord Event Handlers', () => {
             });
 
             it.each([
-                ['drops a message that Izzy already read as unread mail', false, []],
+                ['drops a message that Izzy already got', false, []],
                 ['processes a message that is new to Izzy', true, ['7']],
             ])('%s', async (_name, isNew, processed) => {
                 mockLogger.info.mockClear();
@@ -2181,7 +2184,7 @@ describe('Discord Event Handlers', () => {
 
                 expect(recordActivity.mock.calls.map(call => call[2])).toEqual(processed);
                 expect(dispatchedIds(coordinator)).toEqual(processed);
-                const logged = { channelId: '333333333333333333', messageId: '7', msg: 'Izzy already read this message as unread mail: not processing it again' };
+                const logged = { channelId: '333333333333333333', messageId: '7', msg: 'Izzy already got this message: not processing it again' };
                 expect(mockLogger.info.mock.calls.filter(([entry]) => (entry as { msg?: string }).msg === logged.msg)).toEqual(isNew ? [] : [[logged]]);
             });
 
@@ -2195,9 +2198,9 @@ describe('Discord Event Handlers', () => {
                 await handler(say('1'));
                 expect(dispatchedIds(coordinator)).toEqual(['1']);
 
-                const submit = mock(() => Promise.reject(new Error('turn over')));
+                const submit = mock(async () => ({ status: 'completed', response: '' }));
                 options.perch = {
-                    conductor:         { submit, status: () => ({ lifecycle: 'open' }) } as unknown as Conductor,
+                    conductor:         { submit } as unknown as Conductor,
                     responseRouter:    {} as unknown as ResponseRouter,
                     discordCapability: {} as DiscordCapability,
                 };
@@ -2239,12 +2242,10 @@ describe('Discord Event Handlers', () => {
                 const deliveredPayloads: SendOutcome[] = [];
                 const deliveryErrors: Error[] = [];
                 return {
-                    submit: mock(async (_envelope: { kind: string, authorId?: string }, _options: { priority: string, requestingChannelId?: string }): Promise<TurnResult> => {
-                        const base = { envelopeId: 'env-perch-1', sessionId: 'perch-sess-1', contextUsagePercent: 0 };
-                        return turnResult.response === null
-                            ? { ...base, status: 'failed', response: null, error: new Error('no reply') }
-                            : { ...base, status: 'completed', response: turnResult.response };
-                    }),
+                    // Without a response the turn completes with an empty one, as when Izzy says nothing.
+                    submit: mock(async (envelope: { id: string, kind: string, authorId?: string }, _options: { priority: string, requestingChannelId?: string }): Promise<TurnResult> => ({
+                        envelopeId: envelope.id, sessionId: 'perch-sess-1', contextUsagePercent: 0, status: 'completed', response: turnResult.response ?? '',
+                    })),
                     deliver: mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
                         try {
                             const payload = await send();
@@ -2255,20 +2256,25 @@ describe('Discord Event Handlers', () => {
                             throw error;
                         }
                     }),
-                    status: mock((): ReturnType<Conductor['status']> => ({ role: 'perch', sessionId: 'perch-sess-1', lifecycle: 'open', queueLength: 0, turn: null })),
                     deliveredPayloads,
                     deliveryErrors,
                 };
             }
 
-            it('hands a perch-channel message to the coordinator, not yet handled, when the perch session is lost, even during the timezone lookup (#282)', async () => {
+            it.each([
+                ['the perch session refuses the message, because it is lost (#282)', () => Promise.reject(new Error('Conductor is not open')), false],
+                ['the lookup of the timezone fails', undefined, false],
+                ['the turn fails', () => Promise.resolve({ status: 'failed', response: null, error: new Error('API error') }), true],
+                ['the turn is interrupted', () => Promise.resolve({ status: 'interrupted', response: null, cancellationSource: 'shutdown' }), true],
+            ])('hands a perch-channel message to the coordinator, not yet handled, when %s', async (_reason, submitted, isCutShort) => {
+                mockLogger.error.mockClear();
                 const mockCoordinator = createMockCoordinator();
                 const mockInboxManager = createMockInboxManager();
                 const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const loadUserTimezone = mock(async () => {
-                    perchConductor.status.mockReturnValue({ role: 'perch', sessionId: 'perch-sess-1', lifecycle: 'failed', queueLength: 0, turn: null });
-                    return 'UTC';
-                });
+                if(submitted) {
+                    perchConductor.submit.mockImplementation(submitted as unknown as typeof perchConductor.submit); // boundary cast: only the fields of a turn result that the handler reads
+                }
+                const loadUserTimezone = mock(() => (submitted ? Promise.resolve('UTC') : Promise.reject(new Error('database is locked'))));
 
                 await createMessageHandler({
                     channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
@@ -2284,10 +2290,14 @@ describe('Discord Event Handlers', () => {
                     },
                 })(mockMessage);
 
-                expect(loadUserTimezone).toHaveBeenCalledTimes(1);
-                expect(perchConductor.submit).not.toHaveBeenCalled();
+                expect(perchConductor.submit).toHaveBeenCalledTimes(submitted ? 1 : 0);
+                expect(perchConductor.deliver).not.toHaveBeenCalled();
                 expect(mockInboxManager.recordHandled).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+                expect((mockCoordinator.handleMessage.mock.calls as unknown as [{ content: string }][]).map(([{ content }]) => content)).toEqual([
+                    isCutShort ? '[Note from the host, not from the author: Izzy-perch began to work on this message and was cut short. Check what is already done before you repeat it.]\nTest message' : 'Test message',
+                ]);
+                const refusal = { err: expect.any(Error), channelId: PERCH_CHANNEL_ID, msg: 'Perch-channel envelope submission failed; the conversation gets the message' };
+                expect(mockLogger.error.mock.calls).toEqual(isCutShort ? [] : [[refusal]]);
             });
 
             it('submits an admitted perch-channel message to the perch conductor with priority \'other\', never touching the coordinator', async () => {
@@ -2692,37 +2702,6 @@ describe('Discord Event Handlers', () => {
                 expect(loadUserTimezone).toHaveBeenCalledWith('111111111111111111');
                 const [envelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
                 expect(envelope.text).toContain('GMT'); // Europe/London: GMT in winter, GMT+1 in summer
-            });
-
-            it('a perch conductor submit() failure still advances the HANDLED watermark (this channel has no other recovery path)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const ingressGate = createMockIngressGate(() => 'pass');
-                const perchConductor = createFakePerchConductor({ response: null });
-                perchConductor.submit.mockRejectedValue(new Error('perch conductor is shutting down'));
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(perchConductor.deliver).not.toHaveBeenCalled();
-                expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                    channelId: PERCH_CHANNEL_ID,
-                    msg:       'Perch-channel envelope submission failed',
-                }));
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledWith(PERCH_CHANNEL_ID, mockMessage.id, mockMessage.createdAt.toISOString());
             });
 
             it('a skipped perch response produces no delivery error and still advances the watermark', async () => {

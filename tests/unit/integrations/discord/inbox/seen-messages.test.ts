@@ -11,7 +11,7 @@ describe('SeenMessages', () => {
         jest.useRealTimers();
     });
 
-    test('holds an id, with the connection on which it arrived, until it is deleted', () => {
+    test('holds an id, with the connection on which it arrived', () => {
         const seen = new SeenMessages(1000);
         expect(seen.has('a')).toBe(false);
         expect(seen.connectionOf('a')).toBeUndefined();
@@ -20,9 +20,6 @@ describe('SeenMessages', () => {
         expect(seen.has('a')).toBe(true);
         expect(seen.connectionOf('a')).toBe(0);
         expect(seen.connectionOf('b')).toBe(3);
-        seen.delete('a');
-        expect(seen.has('a')).toBe(false);
-        expect(seen.connectionOf('a')).toBeUndefined();
     });
 
     test('drops every id that is older than the limit when it adds one, and keeps the others', () => {

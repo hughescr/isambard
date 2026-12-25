@@ -30,6 +30,9 @@ const other = createChannelId('200000000000000002');
 const T0 = Date.parse('2026-01-10T12:00:00.000Z');
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
+/** The id of a message that Discord cannot give at the moment. */
+const UNREACHABLE = '456';
+const unreachable = Object.assign(new Error('Service Unavailable'), { status: 503 });
 
 interface PostedMessage {
     id:        string
@@ -118,7 +121,7 @@ describe('messages found again after a restart', () => {
                                     if(typeof request === 'string') {
                                         const found = discord.find(posted => posted.channelId === channelId && posted.id === request);
                                         if(!found) {
-                                            throw new Error('Unknown Message');
+                                            throw request === UNREACHABLE ? unreachable : Object.assign(new Error('Unknown Message'), { code: 10_008 });
                                         }
                                         return found.message;
                                     }
@@ -277,16 +280,6 @@ describe('messages found again after a restart', () => {
         expect(await replayedIds()).toEqual([interrupted.id]);
     });
 
-    test('an excluded channel (perch-time) is not replayed', async () => {
-        const inbox = start();
-        const [perch, interrupted] = [post(0, { channelId: other }), post(0)];
-        await receive(inbox, perch, interrupted);
-
-        const replayed = await start().replayUnhandled({ excludeChannelIds: new Set([other]) });
-
-        expect(replayed.map(message => message.id)).toEqual([interrupted.id]);
-    });
-
     test('a channel that is no longer accessible is skipped, and stays unhandled', async () => {
         const [gone, interrupted] = [post(0), post(0, { channelId: other })];
         await receive(start(), gone, interrupted);
@@ -342,23 +335,28 @@ describe('messages found again after a restart', () => {
             muted.add(general);
         });
 
-        test('only mentions of Izzy and replies to Izzy are replayed', async () => {
+        test('only mentions of Izzy, replies to Izzy and replies to a message that cannot be fetched are replayed', async () => {
             const [own, craigs] = [post(0, { authorId: IZZY }), post(1000)];
             const ordinary = post(2000);
             const mention = post(3000, { content: `<@${IZZY}> hello` });
             const reply = post(4000, { replyTo: own.id });
             const replyToOther = post(5000, { replyTo: craigs.id });
             const replyToDeleted = post(6000, { replyTo: '123' });
+            const replyToUnknown = post(6500, { replyTo: UNREACHABLE });
             const last = post(7000, { content: `<@!${IZZY}> hello again` });
+            const inbox = start();
             discord.push(own);
-            await receive(start(), craigs);
-            await answer(start(), craigs);
+            await receive(inbox, craigs);
+            await answer(inbox, craigs);
             discord.push(ordinary);
-            await receive(start(), mention, reply);
-            discord.push(replyToOther, replyToDeleted);
-            await receive(start(), last);
+            await receive(inbox, mention, reply);
+            discord.push(replyToOther, replyToDeleted, replyToUnknown);
+            await receive(inbox, last);
 
-            expect(await replayedIds()).toEqual([mention.id, reply.id, last.id]);
+            expect(await replayedIds()).toEqual([mention.id, reply.id, replyToUnknown.id, last.id]);
+            expect(mockLogger.warn.mock.calls).toEqual([[
+                { err: expect.objectContaining({ cause: unreachable }), channelId: general, messageId: replyToUnknown.id, msg: 'Cannot fetch the original message of an unanswered reply: taking it as a reply to the bot' },
+            ]]);
         });
 
         test('direct messages are replayed', async () => {
@@ -1055,86 +1053,6 @@ describe('messages found again after a restart', () => {
 
             expect(await catchUp(inbox)).toBe(0);
             expect(channelRequests).toEqual([general]);
-        });
-
-        test.each(['before', 'after'])('a live message whose receipt fails %s the search found it is unread mail', async (when) => {
-            const inbox = start();
-            lose(inbox, 5);
-            const [live, failing] = [ago(4), ago(3)];
-            await receiveLive(inbox, live);
-            discord.push(failing);
-            inbox.noteSeen(general, failing.id);
-            if(when === 'before') {
-                await inbox.forgetSeen(general, guildId, failing.id);
-            }
-            expect(await catchUp(inbox)).toBe(when === 'before' ? 1 : 0);
-            if(when === 'after') {
-                expect(unreadIds(inbox)).toEqual([]);
-                expect(inbox.hasUnreported).toBe(false);
-                await inbox.forgetSeen(general, guildId, failing.id);
-            }
-
-            expect(unreadIds(inbox)).toEqual([failing.id]);
-            expect(inbox.hasUnreported).toBe(true);
-        });
-
-        test.each([['the next catch-up', true], ['the next start', false]])('a live message whose receipt fails without any loss is found by %s, although a later message was answered', async (_name, isCatchUp) => {
-            const inbox = await connected();
-            const [failing, live] = [ago(50), ago(40)];
-            discord.push(failing);
-            inbox.noteSeen(general, failing.id);
-            await inbox.forgetSeen(general, guildId, failing.id);
-            await receiveLive(inbox, live);
-            await answer(inbox, live);
-
-            if(isCatchUp) {
-                expect(await catchUp(inbox)).toBe(1);
-                expect(unreadIds(inbox)).toEqual([failing.id]);
-                await inbox.recordUnreadReported(inbox.listUnread());
-            }
-            expect(await nextStart()).toEqual(isCatchUp ? [] : [failing.id]);
-        });
-
-        test.each([
-            ['the next start', false, false], ['the next start, after an answered message', false, true],
-            ['the next catch-up', true, false], ['the next catch-up, after an answered message', true, true],
-        ])('the first message ever of a channel is found by %s when its receipt fails, but nothing before it', async (_name, isCatchUp, isFollowed) => {
-            const inbox = start();
-            const failing = ago(50);
-            discord.push(ago(51), failing);
-            inbox.noteSeen(general, failing.id);
-            await inbox.forgetSeen(general, guildId, failing.id);
-            if(isFollowed) {
-                const live = ago(40);
-                await receiveLive(inbox, live);
-                await answer(inbox, live);
-            }
-
-            if(isCatchUp) {
-                expect(await catchUp(inbox)).toBe(1);
-                expect(unreadIds(inbox)).toEqual([failing.id]);
-            } else {
-                expect(await nextStart()).toEqual([failing.id]);
-            }
-        });
-
-        test('a receipt that fails while the catch-up searches is kept for the next one', async () => {
-            const inbox = await connected();
-            const failing = ago(50);
-            lose(inbox, 55);
-            const searching = catchUp(inbox);
-            while(channelRequests.length === 0) {
-                // eslint-disable-next-line no-await-in-loop -- drains one promise step at a time until the search has begun
-                await Promise.resolve();
-            }
-            inbox.noteSeen(general, failing.id);
-            await inbox.forgetSeen(general, guildId, failing.id);
-            expect(await searching).toBe(0);
-            discord.push(failing);
-            await inbox.recordUnreadReported(inbox.listUnread());
-            await receiveLive(inbox, ago(40));
-
-            expect(await nextStart()).toEqual([failing.id]);
         });
     });
 

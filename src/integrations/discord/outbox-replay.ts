@@ -100,7 +100,8 @@ function hasDiscordCode(error: unknown, code: RESTJSONErrorCodes): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
-function isUnknownMessageError(error: unknown): boolean {
+/** Whether Discord says that the message does not exist: it was deleted, for example. */
+export function isUnknownMessageError(error: unknown): boolean {
     return hasDiscordCode(error, RESTJSONErrorCodes.UnknownMessage);
 }
 

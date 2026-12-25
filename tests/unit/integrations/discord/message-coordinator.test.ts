@@ -1219,7 +1219,7 @@ describe('MessageCoordinator', () => {
             expect(batch).toEqual([mockMessage]);
         });
 
-        it('should invoke onResponse with the batch of non-null Discord messages in arrival order on the resumed path', async () => {
+        it('should invoke onResponse with the batch of all Discord messages in arrival order on the resumed path', async () => {
             const onResponseMock = mock(async () => undefined);
             coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
                 onResponse: onResponseMock });
@@ -1238,7 +1238,7 @@ describe('MessageCoordinator', () => {
             processorMock.mockImplementation(slowProcessor);
             currentProcessor = processorMock;
 
-            // First (original) message — will be re-queued with discordMessage: null on interrupt
+            // First (original) message — will be re-queued on interrupt
             coordinator.handleMessage(mockContext, mockMessage);
             await jest.advanceTimersByTimeAsync(10);
 
@@ -1261,12 +1261,11 @@ describe('MessageCoordinator', () => {
             expect(onResponseMock).toHaveBeenCalledTimes(1);
             const callArgs = onResponseMock.mock.calls[0] as unknown[];
             const batch = callArgs[2] as Message[];
-            // Original message (msg-001) was re-queued with discordMessage: null and is excluded;
-            // only the two new messages carry a real Message object, in arrival order.
-            expect(batch.map(m => m.id)).toEqual(['msg-002', 'msg-003']);
+            // The re-queued message is in the batch too: its answer is the one of this run.
+            expect(batch.map(m => m.id)).toEqual(['msg-001', 'msg-002', 'msg-003']);
         });
 
-        it('should invoke onResponse with null message for re-queued messages', async () => {
+        it('should invoke onResponse with the re-queued message as the first one', async () => {
             const onResponseMock = mock(async () => undefined);
             coordinator = new MessageCoordinator({ processor:  runProcessor, debounceMs: 100,
                 onResponse: onResponseMock });
@@ -3362,8 +3361,8 @@ describe('MessageCoordinator', () => {
             await check(true);
         });
 
-        it('logs a synchronous typing failure when a continuation starts the resumed run', async () => {
-            mockLogger.error.mockClear();
+        it('logs a synchronous typing failure when a continuation starts the resumed run, and the run goes on', async () => {
+            mockLogger.warn.mockClear();
             const typingError = new Error('resumed typing failed');
             let typingCalls = 0;
             const channel = { sendTyping: mock((): Promise<void> => {
@@ -3392,11 +3391,8 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             await Promise.resolve();
             expect(typingCalls).toBe(2);
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                err:       typingError,
-                channelId: mockContext.channelId,
-                msg:       'MessageCoordinator: failed to continue after interruption',
-            });
+            expect(mockLogger.warn).toHaveBeenCalledWith({ err: typingError, msg: 'MessageCoordinator: initial typing indicator failed' });
+            expect(processor.mock.calls.map(([contexts]) => contexts.length)).toEqual([1, 2]);
         });
 
         it('starts fresh after unqueued partial work and does not leak it into a later batch', async () => {
@@ -3471,11 +3467,11 @@ describe('MessageCoordinator', () => {
             state.pendingMessages.push({ context: second, discordMessage: mockMessage });
             coordinator['processPending'](mockContext.channelId, state);
             expect(processor).toHaveBeenCalledTimes(1);
-            finishActive?.();
-            await Promise.resolve();
-            await Promise.resolve();
-
             state.debounceTimer = setTimeout(() => {}, 1000);
+            finishActive?.();
+            await activeRun();
+            expect(activeRun()).toBeUndefined();
+
             coordinator['processPending'](mockContext.channelId, state);
             expect(processor).toHaveBeenCalledTimes(1);
             expect(state.pendingMessages).toHaveLength(1);
@@ -3492,19 +3488,22 @@ describe('MessageCoordinator', () => {
             expect(coordinator['channelStates'].has(mockContext.channelId)).toBe(false);
         });
 
-        it('accepts a requeued context without a Discord message object', async () => {
-            const onResponse = mock(async (_result: ProcessResult, _firstMessage: Message | null, _batch: Message[]): Promise<void> => {});
-            coordinator = new MessageCoordinator({ processor: runProcessor, onResponse });
-            currentProcessor = processorMock;
-            const state = coordinator['getOrCreateState'](mockContext.channelId);
-            state.pendingMessages.push({ context: mockContext, discordMessage: null });
+        it('goes on with the messages behind a full batch when the run over that batch fails', async () => {
+            const processor = mock(async (contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
+                if(contexts.length === 50) {
+                    throw new Error('the run failed');
+                }
+                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
+            });
+            coordinator = new MessageCoordinator({ processor: runProcessor });
+            currentProcessor = processor;
+            const waiting = Array.from({ length: 51 }, () => ({ context: mockContext, discordMessage: mockMessage }));
+            coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push(...waiting);
             coordinator['processWithContinuation'](mockContext.channelId);
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(processorMock.mock.calls[0]?.[0]).toEqual([mockContext]);
-            expect(onResponse).toHaveBeenCalledTimes(1);
-            expect(onResponse.mock.calls[0]?.[1]).toBeNull();
-            expect(onResponse.mock.calls[0]?.[2]).toEqual([]);
+            await activeRun();
+            await activeRun();
+
+            expect(processor.mock.calls.map(([contexts]) => contexts.length)).toEqual([50, 1]);
         });
 
         it('holds the active run until response delivery resolves', async () => {
@@ -3581,7 +3580,7 @@ describe('MessageCoordinator', () => {
             coordinator = new MessageCoordinator({ processor: () => Promise.reject(processorError) });
             const secondContext = { ...mockContext, messageId: 'msg-002' };
             coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push(
-                { context: mockContext, discordMessage: null },
+                { context: mockContext, discordMessage: mockMessage },
                 { context: secondContext, discordMessage: { ...mockMessage, id: 'msg-002' } as Message }
             );
             coordinator['processWithContinuation'](mockContext.channelId);
@@ -3670,92 +3669,44 @@ describe('MessageCoordinator', () => {
             expect(succeedingProcessor.mock.calls[0]?.[0]).toEqual([nextContext]);
         });
 
-        it('keeps a queued batch ahead of a message that arrives between the interrupted run and its continuation', async () => {
-            const thirdContext = { ...mockContext, messageId: 'msg-003', content: 'Third' };
-            const thirdMessage = { ...mockMessage, id: 'msg-003' } as Message;
-            const onResponse = mock(async (): Promise<void> => undefined);
+        it('starts the next run in the same step in which the interrupted one ends, so that no new message can come between', async () => {
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(contexts.length === 1) {
                     await new Promise<void>((resolve) => {
                         signal.addEventListener('abort', () => resolve(), { once: true });
                     });
-                    return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
                 }
-                return { response: 'combined', wasInterrupted: false, streamTracker: new StreamTracker() };
-            });
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
-            currentProcessor = processor;
-            coordinator.handleMessage(mockContext, mockMessage);
-            // Registered before the debounce registers the continuation, so it runs first.
-            const submittedThird = activeRun()?.then(() => {
-                expect(activeRun()).toBeUndefined();
-                coordinator.handleMessage(thirdContext, thirdMessage);
-                return true;
-            });
-            const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
-            const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
-            coordinator.handleMessage(secondContext, secondMessage);
-            await jest.advanceTimersByTimeAsync(100);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(await submittedThird).toBe(true);
-            expect(processor).toHaveBeenCalledTimes(2);
-            expect(processor.mock.calls[1]?.[0].map(context => context.messageId)).toEqual(['msg-001', 'msg-002', 'msg-003']);
-            expect(onResponse).toHaveBeenCalledTimes(1);
-        });
-
-        it('evicts the oldest newer message when a reentrant push reaches the queue cap', async () => {
-            const newestContext = { ...mockContext, messageId: 'msg-052', content: 'Newest' };
-            const newestMessage = { ...mockMessage, id: 'msg-052' } as Message;
-            const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
-                if(contexts.length === 1) {
-                    await new Promise<void>((resolve) => {
-                        signal.addEventListener('abort', () => resolve(), { once: true });
-                    });
-                    return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
-                }
-                return { response: 'combined', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
             currentProcessor = processor;
             coordinator.handleMessage(mockContext, mockMessage);
-            // Registered before the debounce registers the continuation, so it runs first.
-            const submittedNewest = activeRun()?.then(() => {
-                expect(activeRun()).toBeUndefined();
-                coordinator.handleMessage(newestContext, newestMessage);
-                return true;
-            });
-            for(let i = 2; i <= 51; i++) {
-                const id = `msg-${String(i).padStart(3, '0')}`;
-                const context = { ...mockContext, messageId: id, content: `Message ${i}` };
-                const message = { ...mockMessage, id } as Message;
-                coordinator.handleMessage(context, message);
-            }
+            const callsAtEnd = activeRun()!.then(() => processor.mock.calls.length);
+            coordinator.handleMessage({ ...mockContext, messageId: 'msg-002' }, { ...mockMessage, id: 'msg-002' } as Message);
             await jest.advanceTimersByTimeAsync(100);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
 
-            expect(await submittedNewest).toBe(true);
-            expect(processor).toHaveBeenCalledTimes(2);
-            const resumedIds = processor.mock.calls[1]?.[0].map(context => context.messageId);
-            expect(resumedIds).toHaveLength(50);
-            expect(resumedIds).toEqual([
-                'msg-001',
-                ...Array.from({ length: 48 }, (_unused, index) => `msg-${String(index + 3).padStart(3, '0')}`),
-                'msg-052',
-            ]);
-            expect(mockLogger.debug).toHaveBeenCalledWith({
-                evicted: 1,
-                max:     50,
-                msg:     'MessageCoordinator: queue cap eviction (reentrant push)',
+            expect(await callsAtEnd).toBe(2);
+            expect(processor.mock.calls[1]?.[0].map(context => context.messageId)).toEqual(['msg-001', 'msg-002']);
+        });
+
+        it('does not repeat a run that completes although a newer message was to interrupt it', async () => {
+            const finish = Promise.withResolvers<void>();
+            const onResponse = mock(async (_result: ProcessResult, _first: Message, _batch: Message[]): Promise<void> => undefined);
+            const processor = mock(async (_contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
+                await finish.promise;
+                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
             });
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
+            currentProcessor = processor;
+            coordinator.handleMessage(mockContext, mockMessage);
+            coordinator.handleMessage({ ...mockContext, messageId: 'msg-002' }, { ...mockMessage, id: 'msg-002' } as Message);
+            await jest.advanceTimersByTimeAsync(100);
+            finish.resolve();
+            await activeRun();
+            await activeRun();
+
+            expect(processor.mock.calls.map(([contexts]) => contexts.map(({ messageId }) => messageId))).toEqual([['msg-001'], ['msg-002']]);
+            expect(onResponse.mock.calls.map(call => call[2].map(({ id }) => id))).toEqual([['msg-001'], ['msg-002']]);
         });
 
         it('resumes a slow aborted processor once after two debounce expiries', async () => {
@@ -3803,7 +3754,7 @@ describe('MessageCoordinator', () => {
             expect(processor.mock.calls[1]?.[0].map(context => context.messageId)).toEqual(['msg-001', 'msg-002', 'msg-003']);
             expect(onResponse).toHaveBeenCalledTimes(1);
             expect(onResponse.mock.calls[0]?.[1]).toBe(mockMessage);
-            expect(completedBatches).toEqual([['msg-002', 'msg-003']]);
+            expect(completedBatches).toEqual([['msg-001', 'msg-002', 'msg-003']]);
         });
 
         it('finishes an in-flight response before processing later messages without replaying its original', async () => {
@@ -3920,298 +3871,81 @@ describe('MessageCoordinator', () => {
         });
     });
 
-    describe('Queue Cap', () => {
-        beforeEach(() => {
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
-            currentProcessor = processorMock;
-        });
+    describe('Batch limit', () => {
+        /** The ids `m<first>` to `m<last>`. */
+        function range(first: number, last: number): string[] {
+            return Array.from({ length: last - first + 1 }, (_, index) => `m${first + index}`);
+        }
 
-        it('does not evict or report eviction at the exact fifty-message limit', () => {
-            mockLogger.debug.mockClear();
-            const pending = new Promise<ProcessResult>(() => {});
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
-            currentProcessor = mock(() => pending);
-            coordinator.handleMessage(mockContext, mockMessage);
-            for(let index = 0; index < 50; index++) {
-                coordinator.handleMessage(
-                    { ...mockContext, messageId: `queued-${index}` },
-                    { ...mockMessage, id: `queued-${index}` } as Message
-                );
-            }
-            const state = coordinator['getOrCreateState'](mockContext.channelId);
-            expect(state.pendingMessages).toHaveLength(50);
-            expect(mockLogger.debug.mock.calls.filter(call => String((call[0] as { msg?: string }).msg).includes('queue cap eviction'))).toHaveLength(0);
-        });
+        function send(id: string): void {
+            coordinator.handleMessage({ ...mockContext, messageId: id }, { ...mockMessage, id } as Message);
+        }
 
-        it('preserves a short debouncing queue without eviction', () => {
-            mockLogger.debug.mockClear();
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
-            currentProcessor = processorMock;
-            const state = coordinator['getOrCreateState'](mockContext.channelId);
-            state.debounceTimer = setTimeout(() => {}, 100);
-            for(let index = 0; index < 50; index++) {
-                coordinator.handleMessage(
-                    { ...mockContext, messageId: `debounced-${index}` },
-                    { ...mockMessage, id: `debounced-${index}` } as Message
-                );
-            }
-            expect(state.pendingMessages).toHaveLength(50);
-            expect(mockLogger.debug.mock.calls.filter(call => String((call[0] as { msg?: string }).msg).includes('queue cap eviction'))).toHaveLength(0);
-        });
-
-        it('keeps every queued message when a reentrant push reaches exactly fifty', async () => {
-            mockLogger.debug.mockClear();
-            coordinator = new MessageCoordinator({ processor: runProcessor });
-            currentProcessor = processorMock;
-            const state = coordinator['getOrCreateState'](mockContext.channelId);
-            for(let index = 0; index < 49; index++) {
-                state.pendingMessages.push({
-                    context:        { ...mockContext, messageId: `waiting-${index}` },
-                    discordMessage: { ...mockMessage, id: `waiting-${index}` } as Message,
-                });
-            }
-            const newest = { ...mockContext, messageId: 'newest' };
-            coordinator.handleMessage(newest, { ...mockMessage, id: 'newest' } as Message);
-            await Promise.resolve();
-            expect(processorMock.mock.calls[0]?.[0]).toHaveLength(50);
-            expect(processorMock.mock.calls[0]?.[0].at(-1)).toEqual(newest);
-            expect(mockLogger.debug.mock.calls.filter(call => String((call[0] as { msg?: string }).msg).includes('queue cap eviction'))).toHaveLength(0);
-        });
-
-        it('should cap pendingMessages at 50 when messages arrive during active processing (Case 1)', async () => {
-            // Make processor respond to abort quickly so the second call can occur
-            let receivedContextsCase1: DiscordMessageContext[] = [];
-            const slowProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                receivedContextsCase1 = contexts;
-                await new Promise((resolve) => {
-                    const t = setTimeout(resolve, 500);
-                    abortSignal.addEventListener('abort', () => {
-                        clearTimeout(t);
-                        resolve(undefined);
-                    });
-                });
-                return {
-                    response:       'Slow response',
-                    wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
-                };
-            };
-            processorMock.mockImplementation(slowProcessor);
-
-            // Start first message processing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Push 60 more messages during active processing (Case 1) — triggers Case 1 eviction.
-            // With correct code: each push checks the cap incrementally, evicting the oldest.
-            // After all 60 pushes: pendingMessages = [msg-012..msg-061] (50 entries; msg-002..msg-011 dropped)
-            // With BlockStatement mutant (no eviction during push): all 60 accumulate, then the
-            // unshift-path truncation keeps [msg-001..msg-051] — msg-002 would still be present.
-            for(let i = 2; i <= 61; i++) {
-                const ctx = { ...mockContext, messageId: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` };
-                const msg = { ...mockMessage, id: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` } as unknown as Message;
-                coordinator.handleMessage(ctx, msg);
-            }
-
-            // Advance past debounce (100ms) — aborts first call and triggers processWithContinuation
-            await jest.advanceTimersByTimeAsync(150);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // The second call should receive exactly MAX_PENDING_MESSAGES (50) contexts.
-            // With correct eviction: msg-002..msg-011 are evicted during push (incremental cap),
-            // msg-001 re-queued at front, msg-061 dropped by unshift-path truncation.
-            expect(processorMock).toHaveBeenCalledTimes(2);
-            const messageIds = receivedContextsCase1.map(ctx => ctx.messageId);
-            expect(messageIds).toHaveLength(50);
-            // msg-002 must NOT be present — it was evicted by the incremental push-cap at Case 1
-            // (if BlockStatement mutant removes the eviction, msg-002 would survive to processWithContinuation)
-            expect(messageIds).not.toContain('msg-002');
-            // msg-001 (original, re-queued) must be preserved at the front
-            expect(messageIds).toContain('msg-001');
-            expect(mockLogger.debug).toHaveBeenCalledWith({
-                evicted: 1,
-                max:     50,
-                msg:     'MessageCoordinator: queue cap eviction (Case 1 push)',
+        /**
+         * Sends each burst of messages while a run is in progress, and then the debounce interrupts that
+         * run. No later run is interrupted. Returns the ids of each run, and of each answered batch.
+         */
+        async function runWithInterruptions(...bursts: string[][]): Promise<{ batches: string[][], responses: string[][] }> {
+            const batches: string[][] = [];
+            const responses: string[][] = [];
+            coordinator = new MessageCoordinator({
+                processor:  runProcessor, debounceMs: 100,
+                onResponse: async (_result, _first, batch) => {
+                    responses.push(batch.map(({ id }) => id));
+                },
             });
-        });
-
-        it('should preserve re-queued original messages when unshift causes overflow', async () => {
-            // Setup: Make processor respond to abort immediately, trigger an interrupt via debounce
-            // with enough pending messages so that unshift causes overflow.
-            // Verify: re-queued originals at front are preserved; newest pending messages are dropped.
-
-            let callCount = 0;
-            let receivedContexts: DiscordMessageContext[] = [];
-
-            const overflowProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-                receivedContexts = contexts;
-
-                if(callCount === 1) {
-                    // Run until aborted (abort fires immediately when debounce fires)
-                    await new Promise((resolve) => {
-                        const t = setTimeout(resolve, 500);
-                        abortSignal.addEventListener('abort', () => {
-                            clearTimeout(t);
-                            resolve(undefined);
-                        });
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-                return {
-                    response:       'Resume response',
-                    wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
-                };
-            };
-            processorMock.mockImplementation(overflowProcessor);
-
-            // Start processing with the first message (this becomes the "original" that gets re-queued on interrupt)
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Queue 55 pending messages during active processing — Case 1 eviction caps at 50
-            // After eviction: pendingMessages = [msg-012..msg-056] (50 entries; msg-002..msg-011 dropped as oldest)
-            for(let i = 2; i <= 56; i++) {
-                const ctx = { ...mockContext, messageId: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` };
-                const msg = { ...mockMessage, id: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` } as unknown as Message;
-                coordinator.handleMessage(ctx, msg);
-            }
-
-            // Advance past debounce (100ms) — fires the interrupt which:
-            // 1. Aborts the first call
-            // 2. Unshifts re-queued original (msg-001) at front: [msg-001] + [msg-012..msg-056] = 51 total
-            // 3. Truncates to 50: drops msg-056 (newest), keeps msg-001 (original at front)
-            await jest.advanceTimersByTimeAsync(150);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-
-            // The re-queued original (msg-001) must be preserved at front
-            const messageIds = receivedContexts.map(ctx => ctx.messageId);
-            expect(messageIds).toContain('msg-001');
-            // Total contexts must not exceed the cap
-            expect(receivedContexts.length).toBeLessThanOrEqual(50);
-            // The newest pending message (msg-056) should have been dropped
-            expect(messageIds).not.toContain('msg-056');
-        });
-
-        it('should cap pendingMessages at 50 when messages arrive during debounce with no active query (Case 2)', async () => {
-            // Case 2 path: debounce timer is active but no active query (the first query completed
-            // before the debounce expired). Messages arriving in this state go through the Case 2
-            // branch (lines 463-484) which has its own queue-cap logic.
-            //
-            // Setup:
-            // 1. First message → starts processing (first query runs for 50ms)
-            // 2. Second message arrives during processing → Case 1: queued, debounce starts (200ms)
-            // 3. First query completes naturally after 50ms (state.activeQuery cleared), debounce still ticking
-            // 4. 60 more messages arrive → Case 2 (debounce active, no active query): queue capped at 50
-            //
-            // With BlockStatement mutant at line 470: no eviction in Case 2, all 61 messages accumulate
-            // With ArithmeticOperator mutant at line 473 (splice): overshoot removes ALL, only last few survive
-
-            // Re-create coordinator with longer debounce to give time for Case 2 messages
-            coordinator.stop();
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 200 });
-
-            let callCount = 0;
-            let receivedContextsCase2: DiscordMessageContext[] = [];
-
-            const case2SlowProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-                receivedContextsCase2 = contexts;
-                if(callCount === 1) {
-                    // First call: completes naturally after 50ms (well before debounce at 200ms)
+            currentProcessor = async (contexts, _continuationContext, signal) => {
+                batches.push(contexts.map(({ messageId }) => messageId));
+                if(batches.length <= bursts.length) {
                     await new Promise<void>((resolve) => {
-                        const t = setTimeout(resolve, 50);
-                        abortSignal.addEventListener('abort', () => {
-                            clearTimeout(t);
-                            resolve();
-                        });
+                        signal.addEventListener('abort', () => resolve(), { once: true });
                     });
-                    return {
-                        response:       'First response',
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
-                    };
                 }
-                // Subsequent calls: complete immediately
-                return {
-                    response:       'Response',
-                    wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
-                };
+                return { response: 'Done', wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
             };
-            currentProcessor = case2SlowProcessor;
-
-            // Step 1: First message → startProcessing (first query starts)
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Step 2: Second message → Case 1 (active query running, debounce starts at t=10)
-            const msg2Ctx = { ...mockContext, messageId: 'msg-002', content: 'Message 2' };
-            const msg2Msg = { ...mockMessage, id: 'msg-002', content: 'Message 2' } as unknown as Message;
-            coordinator.handleMessage(msg2Ctx, msg2Msg);
-
-            // Step 3: Advance 50ms → first query completes naturally (state.activeQuery cleared)
-            // Debounce (200ms) is still ticking
-            await jest.advanceTimersByTimeAsync(50);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Step 4: Push 60 messages into Case 2 (debounce active, no active query)
-            // With correct code: incremental eviction caps at 50 (oldest dropped)
-            // With BlockStatement mutant: no eviction, all 60 + msg-002 = 61+ accumulate
-            // With ArithmeticOperator mutant: splice removes everything, only last few survive
-            for(let i = 3; i <= 62; i++) {
-                const ctx = { ...mockContext, messageId: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` };
-                const msg = { ...mockMessage, id: `msg-${String(i).padStart(3, '0')}`, content: `Message ${i}` } as unknown as Message;
-                coordinator.handleMessage(ctx, msg);
+            for(const burst of bursts) {
+                for(const id of burst) {
+                    send(id);
+                }
+                // eslint-disable-next-line no-await-in-loop -- one interruption after the other
+                await jest.advanceTimersByTimeAsync(100);
             }
+            while(activeRun()) {
+                // eslint-disable-next-line no-await-in-loop -- one run after the other
+                await activeRun();
+            }
+            return { batches, responses };
+        }
 
-            // Step 5: Advance past debounce (200ms from msg-002 arrival = t=210 from msg-002)
-            // msg-002 arrived at t=10, debounce fires at t=210, so need 150ms more from t=60
+        it('gives sixty messages that arrive during a run to the next runs, in order, fifty at a time', async () => {
+            const { batches } = await runWithInterruptions(range(1, 61));
+            expect(batches).toEqual([range(1, 1), range(1, 50), range(51, 61)]);
+        });
+
+        it('keeps the messages behind a full batch when a newer message interrupts that batch', async () => {
+            const { batches, responses } = await runWithInterruptions(range(1, 55), range(56, 56));
+            expect(batches).toEqual([range(1, 1), range(1, 50), range(1, 50), range(51, 56)]);
+            // Each message is answered once, and the callback gets the Discord message of each one.
+            expect(responses).toEqual([range(1, 50), range(51, 56)]);
+        });
+
+        it('keeps every message that arrives after a run has ended and before the debounce has', async () => {
+            const batches: string[][] = [];
+            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 200 });
+            currentProcessor = async (contexts) => {
+                batches.push(contexts.map(({ messageId }) => messageId));
+                return { response: 'Done', wasInterrupted: false, streamTracker: new StreamTracker() };
+            };
+            send('m1');
+            send('m2');
+            await activeRun();
+            expect(activeRun()).toBeUndefined();
+            for(const id of range(3, 62)) {
+                send(id);
+            }
             await jest.advanceTimersByTimeAsync(200);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
 
-            // processWithContinuation should be called with at most 50 pending messages
-            // (msg-002 + 60 new = 61 total; capped at 50)
-            expect(callCount).toBe(2);
-            const case2MessageIds = receivedContextsCase2.map(ctx => ctx.messageId);
-            // Total must be exactly 50 (capped at 50)
-            expect(case2MessageIds).toHaveLength(50);
-            // Oldest pending message (msg-002) must have been evicted by Case 2 cap
-            // (with BlockStatement mutant, msg-002 would survive)
-            expect(case2MessageIds).not.toContain('msg-002');
-            // Most recent messages should be preserved
-            expect(case2MessageIds).toContain('msg-062');
-            expect(mockLogger.debug).toHaveBeenCalledWith({
-                max: 50,
-                msg: 'MessageCoordinator: queue cap eviction (Case 2)',
-            });
+            expect(batches).toEqual([range(1, 1), range(2, 51), range(52, 62)]);
         });
     });
 
@@ -4269,32 +4003,6 @@ describe('MessageCoordinator', () => {
             } finally {
                 processingGate.resolve();
                 await activeRun();
-            }
-        });
-
-        it('evicts one oldest queued message immediately when an active queue reaches fifty-one', async () => {
-            coordinator = new MessageCoordinator({ processor: runProcessor });
-            currentProcessor = mock(async (_contexts: DiscordMessageContext[], _resume: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
-                await new Promise<void>((resolve) => {
-                    signal.addEventListener('abort', () => resolve(), { once: true });
-                });
-                return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
-            });
-            coordinator.handleMessage(mockContext, mockMessage);
-            try {
-                for(let index = 0; index < 51; index++) {
-                    coordinator.handleMessage(
-                        { ...mockContext, messageId: `queued-${index}` },
-                        { ...mockMessage, id: `queued-${index}` } as Message
-                    );
-                }
-                const pending = coordinator['getOrCreateState'](mockContext.channelId).pendingMessages;
-                expect(pending).toHaveLength(50);
-                expect(pending[0]?.context.messageId).toBe('queued-1');
-            } finally {
-                const run = activeRun();
-                coordinator.stop();
-                await run;
             }
         });
 

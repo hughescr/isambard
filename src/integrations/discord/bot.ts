@@ -489,8 +489,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // True once attachSessions has been told the perch session opened — gates whether the perch
     // wiring (setupPerchDriverAndScheduler) runs at all. Assigned unconditionally by attachSessions
     // (false if perch was never built, or if its open failed — perch is simply disabled) before
-    // anything reads it: every reader (perchRoutingDeps, configurePerch, the perch-time exclusion)
-    // is reachable only from attachSessions, after that assignment — so no initial value is needed.
+    // anything reads it: every reader (perchRoutingDeps, configurePerch) is reachable only from
+    // attachSessions, after that assignment — so no initial value is needed.
     let perchConductorOpened: boolean;
     let perchDriver: PerchDriver | undefined;
 
@@ -1112,26 +1112,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // clientReady has built the ready context.
             if(inboxManager && conductorOpened) {
                 const { readyClient, responseRouter } = readyContext!;
-                // The well-known perch-time channel's replay is owned by the perch conductor, not
-                // the conversation one — excluded from replayUnhandled entirely (documented skip:
-                // this package does not route perch-channel replay to the perch conductor, only
-                // its LIVE messages — see handlers.ts's own dispatchAdmittedMessage) whenever the
-                // perch session actually opened. If it did not, conversation's own replay keeps
-                // trying that channel too (the safer fallback).
-                //
-                // Guarded: a failed database read must NOT skip setupInboxAndCatchUp, or the ingress
-                // gate would never open and every Discord message would buffer forever. Degrading to
-                // "no exclusion" (conversation's replay tries that channel too) is the safe
-                // fallback, exactly like the no-perch case.
-                let perchTimeChannelId: ChannelId | undefined;
-                if(perchConductorOpened) {
-                    try {
-                        perchTimeChannelId = channelRegistry.wellKnownChannelId('perch-time');
-                    } catch (err) {
-                        logger.error({ err, msg: 'Failed to resolve the well-known perch-time channel for replay exclusion — continuing without it' });
-                    }
-                }
-
+                // The conversation session also replays the well-known perch-time channel: only the
+                // live messages of that channel go to the perch session (see handlers.ts's own
+                // dispatchAdmittedMessage).
                 await setupInboxAndCatchUp({
                     inboxManager,
                     readyClient,
@@ -1142,8 +1125,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     responseRouter,
                     ingressGate:           ingressGate!,
                     discordCapability,
-                    // Stryker disable next-line llm: Set membership deduplicates, so listing perchTimeChannelId twice builds the identical exclusion set.
-                    excludeChannelIds:     perchTimeChannelId ? new Set([perchTimeChannelId]) : undefined,
                     contextPolicy,
                     bootEventsWindowMs,
                     bootLostTasks,
