@@ -692,6 +692,17 @@ describe('StreamTracker', () => {
             expect(tracker.getLastWork()).toEqual({ ...NOTHING, text: 'All done' });
         });
 
+        test('should leave out the work of a subagent, which the progress still shows', () => {
+            tracker.update({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'My own words' }] } });
+            tracker.update({ type: 'assistant', parent_tool_use_id: 'tool-1', message: { content: [TOOL_USE] } });
+            tracker.update({ type: 'system', subtype: 'init', session_id: 'session_abc123' });
+            // Without content, a message changes nothing, so it must not turn the subagent's work into Izzy's own.
+            tracker.update({ type: 'assistant', parent_tool_use_id: null, message: {} });
+
+            expect(tracker.getProgress()).toMatchObject({ text: '', pendingToolUse: TOOL_USE });
+            expect(tracker.getLastWork()).toMatchObject({ text: 'My own words', pendingToolUse: null });
+        });
+
         test('should return undefined after only receiving system events (no assistant content)', () => {
             const event: SystemEvent = {
                 type:       'system',

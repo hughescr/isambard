@@ -486,6 +486,19 @@ describe('createConductorProcessor', () => {
             expect(prompts()[2]).toContain(`${COMPOSING}\nhello, I was`);
         });
 
+        it('nothing that a subagent wrote', async () => {
+            await say('first');
+            await emit(frames.assistantText('I will ask a helper'));
+            await emit(frames.assistantText('the words of the helper', { parent_tool_use_id: 'tool-1' }));
+            await emit(frames.init('sess-1'));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain(`${COMPOSING}\nI will ask a helper`);
+            expect(prompts()[1]).not.toContain('the words of the helper');
+        });
+
         it('nothing of the reply for another channel, behind which the message waited', async () => {
             await say('other', 'chan-B');
             await emit(frames.assistantText('private reply for B'));

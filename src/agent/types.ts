@@ -61,7 +61,9 @@ export type AgentStreamEvent
  * @internal Constituent of AgentStreamEvent; consumed only within src/agent/.
  */
 export interface AssistantEvent {
-    type:   'assistant'
+    type:                'assistant'
+    /** The tool call that started the subagent which wrote this; none for the session itself. */
+    parent_tool_use_id?: string | null
     delta?: {
         text?: string
     }
