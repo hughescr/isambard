@@ -99,15 +99,14 @@ type EnvReader = ReturnType<typeof envReader>;
  * The raw draft preview settings (#158). Every one is optional, an empty value counts as unset,
  * and the schema supplies the defaults: automatic Tailscale setup on port 8787.
  */
-function rawEmailPreviewConfig(reader: EnvReader): Record<string, unknown> {
-    const allowedLogins = reader.plain('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
+function rawEmailPreviewConfig(reader: EnvReader, allowedLogins: string[] | undefined): Record<string, unknown> {
     return {
         mode:            reader.plain('EMAIL_PREVIEW').asString(),
         port:            reader.plain('EMAIL_PREVIEW_PORT').asString(),
         publicBaseUrl:   reader.plain('EMAIL_PREVIEW_PUBLIC_BASE_URL').asString(),
         ttlHours:        reader.plain('EMAIL_PREVIEW_TTL_HOURS').asString(),
         inboundTtlHours: reader.plain('EMAIL_PREVIEW_INBOUND_TTL_HOURS').asString(),
-        allowedLogins:   allowedLogins?.length ? allowedLogins : undefined,
+        allowedLogins,
     };
 }
 
@@ -138,6 +137,13 @@ export function loadStorageDbPath(source: EnvSource = process.env): string {
  */
 export function loadConfig(source: EnvSource = process.env): Config {
     const reader = envReader(source);
+    const allowedLogins = reader.plain('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
+    if(allowedLogins?.every(login => login.trim() === '')) {
+        throw new ConfigValidationError('Config validation failed', [{
+            path:    'EMAIL_PREVIEW_ALLOWED_LOGINS',
+            message: 'Expected at least one login in a comma-separated list',
+        }]);
+    }
     const emailUser = reader.plain('EMAIL_USER').asString();
     const bskyHandle = reader.plain('BSKY_HANDLE').asString();
     const bskyAppPassword = reader.secret('BSKY_APP_PASSWORD');
@@ -216,7 +222,7 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 user:           emailUser,
                 password:       emailPassword,
                 wildDuckApiUrl: reader.plain('WILDDUCK_API_URL').asString(),
-                preview:        rawEmailPreviewConfig(reader),
+                preview:        rawEmailPreviewConfig(reader, allowedLogins),
             }
             : undefined,
         // Bluesky needs both the handle and the app password.

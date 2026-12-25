@@ -162,6 +162,18 @@ describe('startDraftPreview', () => {
         });
     });
 
+    test.each<[string, EmailPreviewConfig, { msg: string, allowedLoginCount?: number }]>([
+        ['auto default', AUTO, { msg: 'Email preview uses the default login policy' }],
+        ['manual default', MANUAL, { msg: 'Email preview uses the default login policy' }],
+        ['explicit list', { ...MANUAL, allowedLogins: ['one@example.com', 'two@example.com'] }, { msg: 'Email preview uses an explicit login allowlist', allowedLoginCount: 2 }],
+    ])('logs the startup login policy without names: %s', async (_label, config, expected) => {
+        const h = harness();
+        const preview = startDraftPreview(config, h.deps);
+
+        expect(mockLogger.info.mock.calls[0]).toEqual([expected]);
+        expect(await preview?.ready).toBe(true);
+    });
+
     describe('manual (EMAIL_PREVIEW_PUBLIC_BASE_URL set)', () => {
         test('starts the server without any Tailscale command and builds links under the base URL', async () => {
             const h = harness();

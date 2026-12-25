@@ -171,6 +171,11 @@ export function startDraftPreview(config: EmailPreviewConfig | undefined, deps: 
     if(config === undefined || config.mode === 'off') {
         return undefined;
     }
+    if(config.allowedLogins === undefined) {
+        logger.info({ msg: 'Email preview uses the default login policy' });
+    } else {
+        logger.info({ msg: 'Email preview uses an explicit login allowlist', allowedLoginCount: config.allowedLogins.length });
+    }
     if(config.publicBaseUrl !== undefined) {
         return startManual(config, config.publicBaseUrl, deps);
     }

@@ -54,7 +54,7 @@ Every setting is optional:
 ```bash
 EMAIL_PREVIEW=off                               # turn the preview off entirely (default auto)
 EMAIL_PREVIEW_PORT=8787                         # local port, default 8787
-EMAIL_PREVIEW_ALLOWED_LOGINS=you@example.com    # comma-separated Tailscale logins; default is the Mac owner's
+EMAIL_PREVIEW_ALLOWED_LOGINS=you@example.com    # comma-separated Tailscale logins; default: Mac owner in auto mode, no login filter in manual mode
 EMAIL_PREVIEW_TTL_HOURS=168                     # link lifetime, default 168
 EMAIL_PREVIEW_PUBLIC_BASE_URL=https://…         # manual mode: you run tailscale serve, Izzy runs no Tailscale commands
 ```
