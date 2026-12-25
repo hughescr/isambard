@@ -265,7 +265,7 @@ The files are in `src/agent/session/` unless the table says otherwise.
 | Cost ceiling | `cost-ceiling.ts` | Pauses perch when the cost of the day passes the limit. The conversation goes on. |
 | Perch driver | `src/agent/perch/perch-driver.ts` | A slot is never suspended and resumed: it finishes, is interrupted at its time limit, or is withdrawn before its turn starts. The catch-up at start is an ordinary turn too. |
 
-The application does not start every turn. When a background task ends, or the other session writes, the SDK starts a turn itself. The conductor adopts it, so that its reply has a channel and its end is recorded. Such a turn can run ahead of a message that the application has already sent. Its own result then ends it, and the message's turn stays open.
+The application does not start every turn. When a background task ends, or the other session writes, the SDK starts a turn itself. The conductor adopts it, so that its reply has a channel and its end is recorded. While such a turn is expected, the queue sends nothing, for `reopenTaskWaitMs` at the longest, because the SDK would put the message into that turn. The turn can still run ahead of a message that the application sent just before. Its own result then ends it, and the message's turn stays open.
 
 The tool servers are built once per session, because the SDK connects each to one session. What they share, such as clients, locks and stores, is built once (`src/app/mcp-servers.ts`). Only the conversation has the browser.
 

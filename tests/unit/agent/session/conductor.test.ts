@@ -6465,7 +6465,8 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.taskNotification('completed', ids));
         }
 
-        async function openWithEndedTask(overrides: Partial<CreateConductorParams> = {}): Promise<TaskHarness> {
+        /** Opens a session that knows who launched task a, which has not ended. */
+        async function openWithTask(overrides: Partial<CreateConductorParams> = {}): Promise<TaskHarness> {
             const registry = createTaskLaunchRegistry();
             registry.record({
                 taskId: 'task-a', toolUseId: 'tool-a', toolName: 'Bash', envelopeId: 'launch-1', kind: 'discord', channelId: launchChannel, authorId: launchAuthor, launchedAt: new Date(0),
@@ -6473,9 +6474,14 @@ describe('createConductor', () => {
             const settled = jest.fn();
             const h = build({ taskLaunches: registry, onWakeTurnSettled: settled, ...overrides });
             await openWith(h);
-            endTask(h, 'a');
-            await flush();
             return { h, settled };
+        }
+
+        async function openWithEndedTask(overrides: Partial<CreateConductorParams> = {}): Promise<TaskHarness> {
+            const opened = await openWithTask(overrides);
+            endTask(opened.h, 'a');
+            await flush();
+            return opened;
         }
 
         interface WaitingHuman extends TaskHarness {
@@ -6485,17 +6491,25 @@ describe('createConductor', () => {
             message:  SDKUserMessage
         }
 
-        /** A person's message pushed after the task's end and before the first frame of the task's turn; then that frame. */
-        async function humanBehindTask(overrides: Partial<CreateConductorParams> = {}): Promise<WaitingHuman> {
-            const { h, settled } = await openWithEndedTask(overrides);
+        /** A person's message that is pushed just before task a ends, too early for the queue to hold it back. */
+        async function messageThenEndedTask(overrides: Partial<CreateConductorParams> = {}): Promise<WaitingHuman> {
+            const { h, settled } = await openWithTask(overrides);
             const envelope = discordEnvelope();
             const reply = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
             await flush();
-            h.conductor.adoptWakeTurn(task);
-            h.instances[0].emit(frames.init('sess-1'));
-            h.instances[0].emit(frames.assistantText('about the task'));
+            endTask(h, 'a');
             await flush();
             return { h, settled, envelope, reply, message: turnPrompts(h.instances[0])[0] };
+        }
+
+        /** {@link messageThenEndedTask}, then the first frames of the task's turn. */
+        async function humanBehindTask(overrides: Partial<CreateConductorParams> = {}): Promise<WaitingHuman> {
+            const waiting = await messageThenEndedTask(overrides);
+            waiting.h.conductor.adoptWakeTurn(task);
+            waiting.h.instances[0].emit(frames.init('sess-1'));
+            waiting.h.instances[0].emit(frames.assistantText('about the task'));
+            await flush();
+            return waiting;
         }
 
         /** The frame that opens the SDK's turn for `message`; the echo is on the wire but not declared. */
@@ -6595,9 +6609,7 @@ describe('createConductor', () => {
         });
 
         it('a crash while a notice waits, and no turn runs for it yet, settles no task\'s turn (#304)', async () => {
-            const { h, settled } = await openWithEndedTask();
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-            await flush();
+            const { h, settled } = await messageThenEndedTask();
             h.conductor.adoptWakeTurn(task);
 
             h.instances[0].fail(new Error('worker crashed'));
@@ -6713,8 +6725,12 @@ describe('createConductor', () => {
                 h.instances[0].emit(frames.compactBoundary());
                 await flush();
                 expect(h.journal.byKind('compaction_failed')).toEqual([]);
-                expect(turnPrompts(h.instances[0])).toHaveLength(1);
+                expect(turnPrompts(h.instances[0])).toEqual([]);
                 expect(settled).not.toHaveBeenCalled();
+
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-b')));
+                await flush();
+                expect(turnPrompts(h.instances[0])).toHaveLength(1);
             });
 
             it('the empty result of a notice that was handed on does not end the turn of the other notice', async () => {
@@ -6762,9 +6778,7 @@ describe('createConductor', () => {
             });
 
             it('the empty result of a notice that was handed on ahead of a message: the compaction runs on', async () => {
-                const { h } = await openWithEndedTask();
-                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-                await flush();
+                const { h } = await messageThenEndedTask();
                 h.conductor.adoptWakeTurn(task);
                 h.conductor.compactionStarted('auto');
 
@@ -6780,15 +6794,14 @@ describe('createConductor', () => {
 
             /** A message waits, and tasks a and b are announced before the first text of the turn of a, which is taken for that of b. */
             async function humanBehindTwoTasks(): Promise<TaskHarness & { message: SDKUserMessage }> {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled, message } = await messageThenEndedTask();
                 endTask(h, 'b');
-                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
                 await flush();
                 h.conductor.adoptWakeTurn(task);
                 h.conductor.adoptWakeTurn(taskB);
                 h.instances[0].emit(frames.assistantText('about a'));
                 await flush();
-                return { h, settled, message: turnPrompts(h.instances[0])[0] };
+                return { h, settled, message };
             }
 
             it('a crash after its result does not report the later task\'s turn, which has not begun', async () => {
@@ -6869,13 +6882,15 @@ describe('createConductor', () => {
         });
 
         it('a durable notice: the task\'s result does not consume it before the turn that reads it', async () => {
-            const { h } = await openWithEndedTask();
+            const { h } = await openWithTask();
             const consumed = jest.fn();
             h.conductor.appendWithoutTurn(notificationEnvelope(), consumed);
             await flush();
             h.instances[0].emitAck(turnPrompts(h.instances[0])[0]);
             await flush();
             const reply = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            endTask(h, 'a');
             await flush();
             h.conductor.adoptWakeTurn(task);
             h.instances[0].emit(frames.assistantText('about the task'));
@@ -7025,11 +7040,8 @@ describe('createConductor', () => {
             }
 
             it('nothing of an announced turn, also when no frame showed its start', async () => {
-                const { h } = await openWithEndedTask();
+                const { h, envelope } = await messageThenEndedTask();
                 const heard = listen(h);
-                const envelope = discordEnvelope();
-                void h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
-                await flush();
                 h.conductor.adoptWakeTurn(task);
 
                 h.instances[0].emit(frames.assistantText('about the task'));
@@ -7124,10 +7136,7 @@ describe('createConductor', () => {
             const lateResult = frames.resultSuccess({ result: 'the task is done', ...frames.taskOrigin('run-a') });
 
             it('its result still settles it while a message waits, and says once that the notice expired', async () => {
-                const { h, settled } = await openWithEndedTask();
-                const envelope = discordEnvelope();
-                void h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
-                await flush();
+                const { h, settled, envelope } = await messageThenEndedTask();
                 h.conductor.adoptWakeTurn(task);
                 h.clock.advance(LATE_MS);
                 h.instances[0].emit(frames.assistantText('about the task'));
@@ -7216,9 +7225,7 @@ describe('createConductor', () => {
         });
 
         it('a task\'s result does not end a running compaction', async () => {
-            const { h } = await openWithEndedTask();
-            const first = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-            await flush();
+            const { h, reply: first } = await messageThenEndedTask();
             h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
             h.instances[0].emit(frames.resultSuccess());
             await first;
@@ -7599,12 +7606,13 @@ describe('createConductor', () => {
         });
 
         describe('a notice answered inside a person\'s turn', () => {
-            /** A person's turn that runs a tool; the task's notice is put into it, and then the turn goes on. */
+            /** A person's turn that runs a tool, during which the task ends; its notice is put into the turn, and then the turn goes on. */
             async function noticeInsideTurn(h: Harness, goesOn = true): Promise<{ reply: Promise<TurnResult>, message: SDKUserMessage }> {
                 const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
                 await flush();
                 const [message] = turnPrompts(h.instances[0]);
                 h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-host', frames.echoOf(message)));
+                endTask(h, 'a');
                 await flush();
                 h.conductor.adoptWakeTurn(task);
                 if(goesOn) {
@@ -7617,7 +7625,7 @@ describe('createConductor', () => {
             }
 
             it('is not taken for the next turn that the SDK starts, and holds no requested reopen', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
 
                 h.instances[0].emit(frames.assistantText('something else'));
@@ -7634,7 +7642,7 @@ describe('createConductor', () => {
             });
 
             it('is forgotten once the SDK has ended a later turn of its own', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
                 h.instances[0].emit(frames.assistantText('something else'));
                 h.instances[0].emit(frames.resultSuccess());
@@ -7656,7 +7664,7 @@ describe('createConductor', () => {
             }
 
             it('is forgotten once a later turn of a person has ended', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
                 await plainTurn(h);
 
@@ -7667,14 +7675,13 @@ describe('createConductor', () => {
             });
 
             it('the end of a later turn does not forget the notice of that turn', async () => {
-                const { h, settled } = await openWithEndedTask();
-                endTask(h, 'b');
-                await flush();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
                 const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
                 await flush();
                 const message = turnPrompts(h.instances[0]).at(-1)!;
                 h.instances[0].emit(frames.assistantText('hello', frames.echoOf(message)));
+                endTask(h, 'b');
                 await flush();
                 h.conductor.adoptWakeTurn({ taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' });
                 h.instances[0].emit(frames.assistantText('and b'));
@@ -7688,11 +7695,8 @@ describe('createConductor', () => {
             });
 
             it('of two that ended together, the second gets its reply after the empty result of the first', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled, reply, message } = await messageThenEndedTask();
                 endTask(h, 'b');
-                const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-                await flush();
-                const [message] = turnPrompts(h.instances[0]);
                 h.instances[0].emit(frames.assistantText('hel', frames.echoOf(message)));
                 await flush();
                 // Both hook calls overtake the last text of the person's turn.
@@ -7711,7 +7715,7 @@ describe('createConductor', () => {
             });
 
             it('is not taken for a result that does not name its run', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
 
                 h.instances[0].emit(frames.resultSuccess({ origin: { kind: 'task-notification' } }));
@@ -7743,7 +7747,7 @@ describe('createConductor', () => {
             });
 
             it('makes room for the next task\'s notice without a warning', async () => {
-                const { h } = await openWithEndedTask();
+                const { h } = await openWithTask();
                 await noticeInsideTurn(h);
 
                 h.conductor.adoptWakeTurn({ taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' });
@@ -7755,7 +7759,7 @@ describe('createConductor', () => {
             });
 
             it('without any frame of that turn after the notice, the notice still belongs to the next turn', async () => {
-                const { h } = await openWithEndedTask();
+                const { h } = await openWithTask();
                 await noticeInsideTurn(h, false);
 
                 h.instances[0].emit(frames.assistantText('about the task'));
@@ -7767,7 +7771,7 @@ describe('createConductor', () => {
             // The hook call can overtake frames that the host has not read yet, so the last text of
             // the person's turn can seem to follow the notice.
             it('gets its reply after all when a result with its run comes later', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithTask();
                 await noticeInsideTurn(h);
                 h.clock.advance(20 * 60 * 1000);
                 h.instances[0].emit(frames.assistantText('about the task'));
@@ -7807,10 +7811,7 @@ describe('createConductor', () => {
         });
 
         it('a notice that the SDK handed on to the next turn, with a message waiting, only counts its cost', async () => {
-            const { h, settled } = await openWithEndedTask();
-            const envelope = discordEnvelope();
-            void h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
-            await flush();
+            const { h, settled, envelope } = await messageThenEndedTask();
             h.conductor.adoptWakeTurn(task);
 
             h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, total_cost_usd: 0.1, ...frames.taskOrigin('run-a') }));
@@ -7825,9 +7826,7 @@ describe('createConductor', () => {
             ['the host does not know the run', { ...task, taskId: 'task-unknown' }, 'run-a'],
             ['the result does not name it', task, undefined],
         ])('settles the only task that ended when %s', async (_name, notice, runId) => {
-            const { h, settled } = await openWithEndedTask();
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-            await flush();
+            const { h, settled } = await messageThenEndedTask();
             h.conductor.adoptWakeTurn(notice);
             h.clock.advance(6 * 60 * 1000);
 
@@ -7838,13 +7837,11 @@ describe('createConductor', () => {
         });
 
         it('takes the last run of a task that has ended twice', async () => {
-            const { h, settled } = await openWithEndedTask();
+            const { h, settled } = await messageThenEndedTask();
             h.instances[0].emit(frames.taskStarted({ task_id: 'task-a', run_id: 'run-a2', tool_use_id: 'tool-a' }));
             h.instances[0].emit(frames.taskNotification('completed', { task_id: 'task-a', run_id: 'run-a2', tool_use_id: 'tool-a' }));
             await flush();
             h.conductor.adoptWakeTurn(task);
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-            await flush();
 
             h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a')));
             await flush();
@@ -7855,12 +7852,10 @@ describe('createConductor', () => {
         });
 
         it('takes the run of a resumed task whose end the host has not read yet', async () => {
-            const { h, settled } = await openWithEndedTask();
+            const { h, settled } = await messageThenEndedTask();
             h.instances[0].emit(frames.taskStarted({ task_id: 'task-a', run_id: 'run-a2', tool_use_id: 'tool-a' }));
             await flush();
             h.conductor.adoptWakeTurn(task);
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
-            await flush();
 
             h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a')));
             await flush();
@@ -7868,6 +7863,310 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a2')));
             await flush();
             expect(settled).toHaveBeenCalledTimes(1);
+        });
+
+        describe('the queue while the turn of an ended task is expected', () => {
+            const LIMIT_MS = DEFAULT_CONFIG.reopenTaskWaitMs;
+            const SETTLE_MS = 5000;
+            const taskResult = frames.resultSuccess({ result: 'the task is done', ...frames.taskOrigin('run-a') });
+
+            /** How many messages the SDK got from the queue, in the session `index`. */
+            const sent = (h: Harness, index = 0): number => turnPrompts(h.instances[index]).length;
+
+            async function advance(h: Harness, ms: number): Promise<void> {
+                h.clock.advance(ms);
+                await flush();
+            }
+
+            function submitHuman(h: Harness, signal?: AbortSignal): Promise<TurnResult> {
+                return h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human, signal });
+            }
+
+            /** Task a has ended and is announced, and then a person's message comes. */
+            async function humanAfterNotice(overrides: Partial<CreateConductorParams> = {}): Promise<TaskHarness & { reply: Promise<TurnResult> }> {
+                const { h, settled } = await openWithEndedTask(overrides);
+                h.conductor.adoptWakeTurn(task);
+                const reply = submitHuman(h);
+                await flush();
+                expect(sent(h)).toBe(0);
+                return { h, settled, reply };
+            }
+
+            it('the task\'s turn begins and ends: the message goes out then, and each gets its own reply', async () => {
+                const { h, settled, reply } = await humanAfterNotice();
+                h.instances[0].emit(frames.init('sess-1'));
+                h.instances[0].emit(frames.assistantText('about the task'));
+                await flush();
+                expect(h.conductor.status().turn).toMatchObject({ kind: 'task', channelId: launchChannel });
+                expect(sent(h)).toBe(0);
+
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(settled).toHaveBeenCalledTimes(1);
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ channelId: launchChannel }), expect.objectContaining({ response: 'the task is done' }));
+                expect(sent(h)).toBe(1);
+                h.instances[0].emit(frames.resultSuccess({ result: 'hello', ...frames.echoOf(turnPrompts(h.instances[0])[0]) }));
+                await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'hello' });
+                expect(settled).toHaveBeenCalledTimes(1);
+            });
+
+            it('a message that comes between the task\'s end and the notice waits as well', async () => {
+                const { h, settled } = await openWithEndedTask();
+                void submitHuman(h);
+                await flush();
+                expect(sent(h)).toBe(0);
+                h.conductor.adoptWakeTurn(task);
+                await advance(h, SETTLE_MS);
+                expect(sent(h)).toBe(0);
+
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(settled).toHaveBeenCalledTimes(1);
+                expect(sent(h)).toBe(1);
+            });
+
+            it('a task that ends during a turn: the next message waits for the task\'s turn, which is announced after the result', async () => {
+                const { h, settled } = await openWithTask();
+                void submitHuman(h);
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+                await flush();
+                endTask(h, 'a');
+                await flush();
+                await advance(h, SETTLE_MS * 2);
+                h.instances[0].emit(frames.resultSuccess(frames.echoOf(turnPrompts(h.instances[0])[0])));
+                await flush();
+                expect(sent(h)).toBe(1);
+
+                h.conductor.adoptWakeTurn(task);
+                h.instances[0].emit(frames.assistantText('about the task'));
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(settled).toHaveBeenCalledTimes(1);
+                expect(sent(h)).toBe(2);
+            });
+
+            it('a notice that overtakes the frame of the task\'s end: the next message does not wait after the task\'s turn', async () => {
+                const { h } = await openWithTask();
+                h.instances[0].emit(frames.taskStarted({ task_id: 'task-a', run_id: 'run-a' }));
+                await flush();
+                h.conductor.adoptWakeTurn(task);
+                h.instances[0].emit(frames.taskNotification('completed', { task_id: 'task-a', run_id: 'run-a' }));
+                void submitHuman(h);
+                await flush();
+                expect(sent(h)).toBe(0);
+
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(sent(h)).toBe(1);
+            });
+
+            it('a notice that the SDK put into the running turn holds nothing', async () => {
+                const { h } = await openWithTask();
+                void submitHuman(h);
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+                await flush();
+                const echo = frames.echoOf(turnPrompts(h.instances[0])[0]);
+                h.instances[0].emit(frames.assistantText('hel', echo));
+                endTask(h, 'a');
+                await flush();
+                h.conductor.adoptWakeTurn(task);
+                h.instances[0].emit(frames.assistantText('hello'));
+                h.instances[0].emit(frames.resultSuccess(echo));
+                await flush();
+
+                expect(sent(h)).toBe(2);
+            });
+
+            it.each([
+                ['the notice is handed on by an empty result', frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') })],
+                ['the task\'s turn ends without any text', frames.resultInterrupted(frames.taskOrigin('run-a'))],
+            ])('%s: the message goes out at once', async (_name, result) => {
+                const { h } = await humanAfterNotice();
+                h.instances[0].emit(result);
+                await flush();
+
+                expect(sent(h)).toBe(1);
+                expect(h.clock.pending()).toBe(1); // only the turn's silence limit
+            });
+
+            it('a task\'s end that is never announced: the message goes out after the settle window, and later ones do not wait', async () => {
+                const { h } = await openWithEndedTask();
+                const reply = submitHuman(h);
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+                await advance(h, SETTLE_MS - 1);
+                expect(sent(h)).toBe(0);
+                await advance(h, 1);
+                expect(sent(h)).toBe(1);
+
+                h.instances[0].emit(frames.resultSuccess(frames.echoOf(turnPrompts(h.instances[0])[0])));
+                await reply;
+                await flush();
+                expect(sent(h)).toBe(2);
+            });
+
+            it('an announced turn that never comes: the message goes out at the limit, which runs from the first one that waited', async () => {
+                const { h } = await humanAfterNotice();
+                h.clock.advance(LIMIT_MS - 1);
+                void submitHuman(h);
+                await flush();
+                expect(sent(h)).toBe(0);
+                await advance(h, 1);
+                expect(sent(h)).toBe(1);
+            });
+
+            it('the limit runs anew for a message that comes after an earlier one was withdrawn or sent', async () => {
+                const { h } = await openWithEndedTask();
+                h.conductor.adoptWakeTurn(task);
+                const controller = new AbortController();
+                const withdrawn = submitHuman(h, controller.signal);
+                controller.abort();
+                await expect(withdrawn).resolves.toMatchObject({ status: 'withdrawn' });
+                await advance(h, LIMIT_MS);
+                const reply = submitHuman(h);
+                await advance(h, LIMIT_MS - 1);
+                expect(sent(h)).toBe(0);
+                await advance(h, 1);
+                expect(sent(h)).toBe(1);
+
+                h.instances[0].emit(frames.resultSuccess(frames.echoOf(turnPrompts(h.instances[0])[0])));
+                await reply;
+                h.conductor.adoptWakeTurn(task);
+                void submitHuman(h);
+                await advance(h, LIMIT_MS - 1);
+                expect(sent(h)).toBe(1);
+            });
+
+            it('the limit runs anew after each turn, also for a message that waited through it', async () => {
+                const { h } = await humanAfterNotice();
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+                await advance(h, LIMIT_MS);
+                expect(sent(h)).toBe(1);
+                h.conductor.adoptWakeTurn({ taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' });
+                h.instances[0].emit(frames.resultSuccess(frames.echoOf(turnPrompts(h.instances[0])[0])));
+                await flush();
+                await advance(h, LIMIT_MS - 1);
+                expect(sent(h)).toBe(1);
+                await advance(h, 1);
+                expect(sent(h)).toBe(2);
+            });
+
+            it('a notice that expires before the limit: the message goes out then', async () => {
+                const { h } = await humanAfterNotice({ config: { ...DEFAULT_CONFIG, reopenTaskWaitMs: 900_000 } });
+                await advance(h, 300_000);
+                expect(sent(h)).toBe(0);
+                await advance(h, 1);
+                expect(sent(h)).toBe(1);
+            });
+
+            it('a crash: the message goes to the new session at once, and the old notice holds nothing there', async () => {
+                const { h } = await humanAfterNotice();
+                endTask(h, 'b');
+                await flush();
+                h.instances[0].fail(new Error('worker crashed'));
+                await flush();
+                h.instances[1].emit(frames.init('sess-1'));
+                await flush();
+
+                expect(sent(h, 1)).toBe(1);
+                await advance(h, LIMIT_MS);
+                expect(sent(h, 1)).toBe(1);
+                expect(sent(h)).toBe(0);
+            });
+
+            it('a crash after which no session starts: the message is rejected', async () => {
+                const { h, reply } = await humanAfterNotice();
+                const outcome = reply.catch((error: unknown) => error);
+                h.instances[0].fail(new Error('worker crashed'));
+                await flush();
+                h.instances[1].fail(new Error('no resume'));
+                await flush();
+                h.instances[2].fail(new Error('no fresh session'));
+
+                expect(await outcome).toEqual(new Error('no fresh session'));
+                h.clock.advance(LIMIT_MS);
+                expect(h.clock.pending()).toBe(0);
+            });
+
+            it('a requested reopen takes the wait over, and the message goes to the new session', async () => {
+                const { h } = await humanAfterNotice();
+                h.conductor.requestReopen('an identity change');
+                h.instances[0].emit(frames.assistantText('about the task'));
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(h.instances).toHaveLength(1); // the settle window of the reopen
+                await advance(h, SETTLE_MS);
+                h.instances[1].emit(frames.init('sess-1'));
+                await flush();
+
+                expect(sent(h)).toBe(0);
+                expect(sent(h, 1)).toBe(1);
+            });
+
+            it('a shutdown: the message is rejected, and no timer is left', async () => {
+                const { h, reply } = await humanAfterNotice();
+                const outcome = reply.catch((error: unknown) => error);
+                await h.conductor.shutdown({ deadlineMs: 100, turnWaitMs: 50 });
+
+                expect(await outcome).toEqual(new SessionError('Conductor is shutting down'));
+                expect(h.clock.pending()).toBe(0);
+                expect(sent(h)).toBe(0);
+            });
+
+            it('a compaction that runs past the limit: the message goes out when it ends', async () => {
+                const { h } = await humanAfterNotice();
+                h.conductor.compactionStarted('auto');
+                await advance(h, LIMIT_MS);
+                expect(sent(h)).toBe(0);
+
+                h.conductor.compactionCompleted();
+                await flush();
+                expect(sent(h)).toBe(1);
+            });
+
+            it('a compaction that ends before the task\'s turn begins: the message still waits for that turn', async () => {
+                const { h } = await humanAfterNotice();
+                h.conductor.compactionStarted('auto');
+                h.conductor.compactionCompleted();
+                await flush();
+                expect(sent(h)).toBe(0);
+
+                h.instances[0].emit(taskResult);
+                await flush();
+                expect(sent(h)).toBe(1);
+            });
+
+            it('a task that still runs, or one of the turn\'s own that ends, holds nothing', async () => {
+                const { h } = await openWithTask();
+                h.instances[0].emit(frames.taskStarted({ task_id: 'task-a', run_id: 'run-a' }));
+                h.instances[0].emit(frames.taskStarted({ task_id: 'task-b', run_id: 'run-b', is_backgrounded: false }));
+                h.instances[0].emit(frames.taskNotification('completed', { task_id: 'task-b', run_id: 'run-b' }));
+                await flush();
+                void submitHuman(h);
+                await flush();
+
+                expect(sent(h)).toBe(1);
+            });
+
+            it('the task\'s turn is stopped for a person who already waited when it began', async () => {
+                const { h } = await humanAfterNotice();
+                h.instances[0].emit(frames.assistantText('about the task'));
+                await flush();
+                h.clock.advance(DEFAULT_CONFIG.humanWaitTargetMs - 1);
+                expect(h.instances[0].interruptCalls).toBe(0);
+                h.clock.advance(1);
+                expect(h.instances[0].interruptCalls).toBe(1);
+            });
+
+            it('the task\'s turn is not stopped for work that nobody waits for', async () => {
+                const { h } = await openWithEndedTask();
+                h.conductor.adoptWakeTurn(task);
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+                h.instances[0].emit(frames.assistantText('about the task'));
+                await flush();
+                h.clock.advance(DEFAULT_CONFIG.humanWaitCeilingMs);
+
+                expect(h.instances[0].interruptCalls).toBe(0);
+            });
         });
     });
 
