@@ -13,6 +13,9 @@ interface EmailProcessorDeps {
     wildDuckClient: WildDuckClient
 }
 
+/** What an incoming email goes through: its download, the safety check, the move out of the Inbox. `other` is anything else. */
+export type EmailStep = 'read' | 'check' | 'move' | 'other';
+
 export interface ProcessEmailCallbacks {
     /** Called when an email is classified as 'safe' but sender is not on allowlist — used for Discord admin notification */
     onSafe?:       (email: EmailMetadata, verdict: ClassifierVerdict) => Promise<void>
@@ -59,28 +62,32 @@ export class EmailProcessor {
      * 2. If not bypassed: classifier
      * 3. Route based on verdict
      * Returns the processing result (verdict, destination folder, whether allowlist bypassed)
+     * @param onStep - told each step as the email reaches it, so that the step before it has worked;
+     *   an email that bypasses the classifier skips `check`, and `other` follows the move
      */
-    async processEmail(email: EmailMetadata): Promise<ProcessingResult> {
+    async processEmail(email: EmailMetadata, onStep?: (step: EmailStep) => void): Promise<ProcessingResult> {
         const senderAllowed = this.allowlist.isAllowed('email', email.from.address);
 
         if(senderAllowed) {
             const auth = checkVerificationResults(email.verificationResults, email.from.address);
             if(auth.spfPass || auth.dkimPass) {
-                return this.routeAllowlistBypass(email);
+                return this.routeAllowlistBypass(email, onStep);
             }
         }
 
-        return this.routeViaClassifier(email, senderAllowed);
+        return this.routeViaClassifier(email, senderAllowed, onStep);
     }
 
-    private async routeAllowlistBypass(email: EmailMetadata): Promise<ProcessingResult> {
+    private async routeAllowlistBypass(email: EmailMetadata, onStep?: (step: EmailStep) => void): Promise<ProcessingResult> {
         const inboxUid = email.uid;
         let destUid: number;
+        onStep?.('move');
         try {
             destUid = await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, EmailFolder.CleanInbox);
         } catch (err) {
             throw withCause(new EmailProcessingError(`Failed to move allowlist-bypassed email (uid=${email.uid})`, { uid: email.uid }), err);
         }
+        onStep?.('other');
         logger.info({
             inboxUid,
             uid:               destUid,
@@ -98,8 +105,9 @@ export class EmailProcessor {
     }
 
     /** Classify the email and move it out of the Inbox; `uid` is its uid in `destination`. */
-    private async classifyAndMove(email: EmailMetadata): Promise<{ verdict: ClassifierVerdict, destination: EmailFolder, uid: number }> {
+    private async classifyAndMove(email: EmailMetadata, onStep?: (step: EmailStep) => void): Promise<{ verdict: ClassifierVerdict, destination: EmailFolder, uid: number }> {
         let verdict: ClassifierVerdict;
+        onStep?.('check');
         try {
             verdict = await this.classifier.classify(email);
         } catch (err) {
@@ -108,6 +116,7 @@ export class EmailProcessor {
 
         const destination = this.verdictToFolder(verdict.verdict);
 
+        onStep?.('move');
         try {
             return { verdict, destination, uid: await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, destination) };
         } catch (err) {
@@ -129,16 +138,17 @@ export class EmailProcessor {
     }
 
     /** `senderAllowed`: the sender is on the allowlist, and the email is here because it failed auth. */
-    private async routeViaClassifier(email: EmailMetadata, senderAllowed: boolean): Promise<ProcessingResult> {
+    private async routeViaClassifier(email: EmailMetadata, senderAllowed: boolean, onStep?: (step: EmailStep) => void): Promise<ProcessingResult> {
         let routed: Awaited<ReturnType<EmailProcessor['classifyAndMove']>>;
         try {
-            routed = await this.classifyAndMove(email);
+            routed = await this.classifyAndMove(email, onStep);
         } catch (err) {
             if(senderAllowed) {
                 await this.reportAuthFailed(email, EmailFolder.Inbox);
             }
             throw err;
         }
+        onStep?.('other');
         const { verdict, destination, uid: destUid } = routed;
 
         // The message now lives at destUid in `destination`, not at the caller's inbox uid — every

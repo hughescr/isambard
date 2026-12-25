@@ -16,7 +16,7 @@ import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
 import { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert } from '@/integrations/discord/approvals/email-embeds';
-import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
+import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, buildStuckMailReport, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
 import { EmailProcessor, EmailClassifier, type EmailMetadata, type ClassifierVerdict, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
@@ -300,7 +300,7 @@ describe('setupEmail', () => {
         options.inboundPreviewUrlFor = inboundPreviewUrlFor;
         options.wildDuckClient = {
             ...options.wildDuckClient,
-            listMessages:          mock(async () => [{ id: 42 }]),
+            listMessagesPage:      mock(async () => ({ results: [{ id: 42 }] })),
             moveMessage:           mock(async () => 5),
             getFullMessage,
             getMessage:            mock(async () => ({ id: 1, metaData: {} })),
@@ -1138,14 +1138,91 @@ describe('buildEmailProcessorCallbacks — inbound cards', () => {
     });
 });
 
+describe('buildStuckMailReport', () => {
+    const channel = createChannelId('admin-channel-id');
+
+    it.each([
+        ['read', 'the download from the mail server'],
+        ['check', 'the safety check by the model'],
+        ['move', 'the move out of the Inbox'],
+        ['other', 'processing'],
+    ] as const)('tells the admin channel and Izzy which mail fails at the step %s', async (step, words) => {
+        const notify = makeNotify();
+        const sendToChannel = mock(async () => ({ status: 'sent' as const, messageId: 'm' }));
+
+        const delivered = await buildStuckMailReport({ adminDiscordChannelId: channel, discordCapability: { sendToChannel }, notify })(step, [7, 9]);
+
+        expect(delivered).toBe(true);
+        const text = `Email keeps failing at ${words}: INBOX:7, INBOX:9. It stays unread in the Inbox and is tried again, with pauses of up to an hour; newer email does not wait for it. If other email fails at this step too, there is no further notice until the step works again.`;
+        expect(sendToChannel.mock.calls as unknown[]).toEqual([[
+            channel,
+            { content: `${text}\nYou need to do nothing now. To end the attempts, mark the email as read in your mail program.` },
+            { type: 'email_notification' },
+        ]]);
+        expect(notify.mock.calls).toEqual([[{
+            source: 'email',
+            wake:   false,
+            key:    'stuck:INBOX:7, INBOX:9',
+            text:   `${text} You cannot read it while it is in the Inbox. The admin channel gets this notice too, so you need to do nothing.`,
+        }]]);
+    });
+
+    it('says that the notice was not delivered when the admin channel cannot be reached, logs that, and does not tell Izzy yet', async () => {
+        mockLogger.error.mockClear();
+        const notify = makeNotify();
+
+        const delivered = await buildStuckMailReport({ adminDiscordChannelId: channel, discordCapability: { sendToChannel: () => failure('offline') }, notify })('check', [7]);
+
+        expect(delivered).toBe(false);
+        expect(mockLogger.error.mock.calls).toEqual([[{ error: new Error('offline'), msg: 'Failed to send the notice about failing email to admin channel' }]]);
+        expect(notify).not.toHaveBeenCalled();
+    });
+});
+
 describe('setupEmail — listener', () => {
     afterEach(() => {
         jest.useRealTimers();
     });
 
+    it('reports a mail that keeps failing to the admin channel, again when the channel was not available, and to Izzy once', async () => {
+        jest.useFakeTimers();
+        const notify = makeNotify();
+        const sendToChannel = mock(async (_channelId: string, _content: unknown): Promise<{ status: 'sent' | 'unavailable' }> => ({ status: 'sent' }));
+        sendToChannel.mockResolvedValueOnce({ status: 'unavailable' });
+        const { listener } = await setupEmail({
+            emailConfig:           MINIMAL_EMAIL_CONFIG,
+            discordCapability:     { sendToChannel } as unknown as EmailSetupOptions['discordCapability'],
+            adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
+            wildDuckClient:        {
+                listMessagesPage: async () => ({ results: [{ id: 7 }] }),
+                getFullMessage:   async () => failure('server error'),
+            } as unknown as WildDuckClient,
+            approvedActions:             {} as unknown as ApprovedOutboundActionBackend,
+            approvedActionReader:        { get: async () => undefined },
+            personAllowlist:             {} as unknown as PersonAllowlist,
+            allowlistInteractionHandler: {} as unknown as AllowlistInteractionHandler,
+            notify,
+        });
+
+        listener.start();
+        try {
+            // Attempts 1 to 5 of the mail; the third and the fourth make a report.
+            for(let check = 0; check < 16; check++) {
+                jest.advanceTimersByTime(300_000);
+                // eslint-disable-next-line no-await-in-loop -- each check must finish before the next timer fires
+                await drainMicrotasks(40);
+            }
+        } finally {
+            await listener.stop();
+        }
+
+        expect(sendToChannel.mock.calls.map(([channelId]) => channelId)).toEqual([ADMIN_REVIEW_CHANNEL_ID, ADMIN_REVIEW_CHANNEL_ID]);
+        expect(notify.mock.calls.map(([{ key }]) => key)).toEqual(['stuck:INBOX:7']);
+    });
+
     it('leaves the listener stopped, and gives it the health registry for the failed checks', async () => {
         jest.useFakeTimers();
-        const listMessages = mock(async () => failure('server down'));
+        const listMessagesPage = mock(async () => failure('server down'));
         const sendEvent = mock((_service: string, _event: unknown) => undefined);
         const result = await setupEmail({
             emailConfig:           MINIMAL_EMAIL_CONFIG,
@@ -1153,7 +1230,7 @@ describe('setupEmail — listener', () => {
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             wildDuckClient:        {
                 getUserAddresses: mock(async () => []),
-                listMessages,
+                listMessagesPage,
             } as unknown as WildDuckClient,
             approvedActions:      {} as unknown as ApprovedOutboundActionBackend,
             approvedActionReader: { get: mock(async () => undefined) },
@@ -1173,7 +1250,7 @@ describe('setupEmail — listener', () => {
                 jest.advanceTimersByTime(300_000);
                 // eslint-disable-next-line no-await-in-loop -- each check must finish before the next timer fires
                 await drainMicrotasks();
-                expect(listMessages).toHaveBeenCalledTimes(checks);
+                expect(listMessagesPage).toHaveBeenCalledTimes(checks);
             }
             expect(sendEvent.mock.calls).toEqual([['email', { type: 'CONNECTION_LOST', error: 'server down' }]]);
         } finally {

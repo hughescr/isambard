@@ -123,6 +123,12 @@ export interface WildDuckSearchPage {
     nextCursor?: string
 }
 
+interface WildDuckListOptions {
+    unseen?: boolean
+    limit?:  number
+    order?:  'asc' | 'desc'
+}
+
 /** A thread id as WildDuck issues it (a MongoDB ObjectId) and as its search validates it. */
 const THREAD_ID_PATTERN = /^[0-9a-f]{24}$/iu;
 
@@ -359,8 +365,10 @@ interface MailboxInfoResponse {
 }
 
 interface MessageListResponse {
-    success: boolean
-    results: WildDuckMessageSummary[]
+    success:     boolean
+    results:     WildDuckMessageSummary[]
+    /** The next page's cursor, or false on the last page. */
+    nextCursor?: string | false
 }
 
 /** One page of a mailbox listing, read only for its Message-IDs and its next-page cursor. */
@@ -605,7 +613,16 @@ export class WildDuckClient {
     /**
      * List messages in a mailbox with optional filtering.
      */
-    async listMessages(mailbox: string, options?: { unseen?: boolean, limit?: number, order?: 'asc' | 'desc' }): Promise<WildDuckMessageSummary[]> {
+    async listMessages(mailbox: string, options?: WildDuckListOptions): Promise<WildDuckMessageSummary[]> {
+        const { results } = await this.listMessagesPage(mailbox, options);
+        return results;
+    }
+
+    /**
+     * One page of {@link listMessages}: at most `limit` messages (WildDuck takes 1 to 250) after the
+     * `next` cursor, and the cursor for the page after it (undefined on the last page).
+     */
+    async listMessagesPage(mailbox: string, options?: WildDuckListOptions & { next?: string }): Promise<{ results: WildDuckMessageSummary[], nextCursor: string | undefined }> {
         const mailboxId    = this.resolveMailboxId(mailbox);
         const opts         = { unseen: true, limit: 20, order: 'asc' as const, ...options };
         const searchParams = new URLSearchParams({
@@ -613,8 +630,11 @@ export class WildDuckClient {
             limit:  String(opts.limit),
             order:  opts.order,
         });
-        const response = await this.request<MessageListResponse>(`/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`, { method: 'GET' });
-        return response.results;
+        if(opts.next !== undefined) {
+            searchParams.set('next', opts.next);
+        }
+        const { results, nextCursor } = await this.request<MessageListResponse>(`/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`, { method: 'GET' });
+        return { results, nextCursor: typeof nextCursor === 'string' ? nextCursor : undefined };
     }
 
     /**
