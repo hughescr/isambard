@@ -24,6 +24,7 @@ const SCHEMA_TABLES = [
     'allowlist_sagas',
     'approved_action_admin_pings',
     'approved_actions',
+    'bsky_approval_requests',
     'bsky_rejections',
     'calendar_entries',
     'calendar_registrations',

@@ -35,11 +35,11 @@ const USAGE = 'Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-pat
 
 /**
  * The schema versions a backup may have: the source query reads only `memories` and `memory_tags`
- * columns that versions 2 and 3 left as they were, so a Time Machine copy from before either
- * migration restores as well as a version 3 backup. Any other version is refused: whether a new
+ * columns that versions 2 to 4 left as they were, so a Time Machine copy from before any of these
+ * migrations restores as well as a version 4 backup. Any other version is refused: whether a new
  * schema version can be read here is decided when that version is added.
  */
-const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2, 3];
+const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 const EXIT_RESTORED = 0;
 const EXIT_FAILED = 1;

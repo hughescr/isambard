@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError } from '@/errors';
-import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_VERSION, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
+import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_VERSION, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 
 const EXPECTED_COLUMNS: Record<string, string[]> = {
     memories:               ['id', 'path', 'dir', 'namespace', 'content', 'content_type', 'content_hash', 'metadata', 'access_count', 'last_accessed_at', 'created_at', 'updated_at', 'expires_at'],
@@ -28,6 +28,7 @@ const EXPECTED_COLUMNS: Record<string, string[]> = {
     ],
     approved_action_admin_pings: ['action_id', 'channel_id', 'message_id', 'expires_at'],
     bsky_rejections:             ['uuid', 'rejected_at', 'rejection', 'expires_at'],
+    bsky_approval_requests:      ['id', 'request', 'expires_at'],
 };
 
 interface IndexDefinition {
@@ -56,7 +57,7 @@ const EXPECTED_INDEXES: Record<string, IndexDefinition> = {
 
 const NOW = '2026-12-02T00:00:00.000Z';
 
-describe('the current schema (version 3)', () => {
+describe('the current schema (version 4)', () => {
     let db: Database;
 
     beforeEach(() => {
@@ -81,9 +82,9 @@ describe('the current schema (version 3)', () => {
             [channelId, 'DM', values.isMuted ?? 0, values.wellKnown ?? null, NOW, NOW]);
     }
 
-    test('is at user_version 3, the newest version the code knows', () => {
-        expect(SCHEMA_VERSION).toBe(3);
-        expect(SCHEMA_STEPS.map(step => step.version)).toEqual([1, 2, 3]);
+    test('is at user_version 4, the newest version the code knows', () => {
+        expect(SCHEMA_VERSION).toBe(4);
+        expect(SCHEMA_STEPS.map(step => step.version)).toEqual([1, 2, 3, 4]);
         expect(readUserVersion(db)).toBe(SCHEMA_VERSION);
     });
 
@@ -199,6 +200,7 @@ describe('the current schema (version 3)', () => {
         expect(() => db.run("INSERT INTO outbox (service, priority, dedupe_key, item, expires_at) VALUES ('s', 0, 'k', 'x', 1)")).toThrow('CHECK constraint failed');
         expect(() => db.run("INSERT INTO allowlist_sagas (id, state, saga, created_at, updated_at, expires_at) VALUES ('s', 'completed', 'x', ?, ?, 1)", [NOW, NOW])).toThrow('CHECK constraint failed');
         expect(() => db.run("INSERT INTO bsky_rejections (uuid, rejected_at, rejection, expires_at) VALUES ('u', ?, 'x', 1)", [NOW])).toThrow('CHECK constraint failed');
+        expect(() => db.run("INSERT INTO bsky_approval_requests (id, request, expires_at) VALUES ('u', 'x', 1)")).toThrow('CHECK constraint failed');
         const insertAction = (id: string, escalated: number | null): void => {
             db.run("INSERT INTO approved_actions (id, state, type, params, approval_channel_id, approval_message_id, escalated, created_at, updated_at, expires_at) VALUES (?, 'approved', 'email', '{}', 'c', 'm', ?, ?, ?, 1)",
                 [id, escalated, NOW, NOW]);
@@ -355,25 +357,30 @@ describe('migrate', () => {
 
     test('applies the shipped schema to a new database by default', () => {
         migrate(db, ':memory:');
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
         expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('memories', 'memory_revisions')").get()).toEqual({ n: 2 });
     });
 
-    test('the shipped steps run SCHEMA_V1_SQL through SCHEMA_V3_SQL, recording each version', () => {
+    test('the shipped steps run SCHEMA_V1_SQL through SCHEMA_V4_SQL, recording each version', () => {
         const run = spyOn(db, 'run');
         migrate(db, ':memory:');
         expect(run.mock.calls).toEqual([
-            ['BEGIN IMMEDIATE'], [SCHEMA_V1_SQL], ['PRAGMA user_version = 1'], [SCHEMA_V2_SQL], ['PRAGMA user_version = 2'], [SCHEMA_V3_SQL], ['PRAGMA user_version = 3'], ['COMMIT'],
+            ['BEGIN IMMEDIATE'],
+            [SCHEMA_V1_SQL], ['PRAGMA user_version = 1'],
+            [SCHEMA_V2_SQL], ['PRAGMA user_version = 2'],
+            [SCHEMA_V3_SQL], ['PRAGMA user_version = 3'],
+            [SCHEMA_V4_SQL], ['PRAGMA user_version = 4'],
+            ['COMMIT'],
         ]);
     });
 
-    test('a populated version 1 database migrates to 3: rows kept, capture working', () => {
+    test('a populated version 1 database migrates to 4: rows kept, capture working', () => {
         db.run(SCHEMA_V1_SQL);
         db.run('PRAGMA user_version = 1');
         db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/old', 'before', 'text/plain', 'h', 'c', 'u')");
         db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('keep', 1)");
         migrate(db, ':memory:');
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
         expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'before' }]);
         expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
         expect(db.query('SELECT count(*) AS n FROM memory_revisions').get()).toEqual({ n: 0 });
@@ -390,10 +397,38 @@ describe('migrate', () => {
         db.run("INSERT INTO outbox(service, priority, dedupe_key, item, expires_at) VALUES ('discord', 0, 'key', '{}', 42)");
         db.run("INSERT INTO approved_actions(id, type, state, params, approval_channel_id, approval_message_id, created_at, updated_at, expires_at, outcome_report_pending) VALUES ('a','email_send','executed','{}','1','2','c','u',42,1)");
         migrate(db, ':memory:');
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
         expect(db.query('SELECT * FROM pending_notices').all()).toEqual([]);
         expect(db.query('SELECT dedupe_key FROM outbox').values()).toEqual([['key']]);
         expect(db.query('SELECT id, outcome_report_pending FROM approved_actions').values()).toEqual([['a', 1]]);
+    });
+
+    test('upgrades a version 3 database by adding the empty request table alone: every table, index, trigger and row is as before', () => {
+        for(const sql of [SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL]) {
+            db.run(sql);
+        }
+        db.run('PRAGMA user_version = 3');
+        db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/a', 'one', 'text/plain', 'h', 'c', 'u')");
+        db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('keep', 1)");
+        db.run("UPDATE memories SET content = 'two' WHERE id = 1");
+        db.run("INSERT INTO contacts (person_id, display_name, created_at, updated_at) VALUES ('p', 'P', 'c', 'u')");
+        db.run("INSERT INTO allowlist (person_id, added_at, added_by) VALUES ('p', 'c', 'admin')");
+        db.run("INSERT INTO outbox (service, priority, dedupe_key, item, expires_at) VALUES ('discord', 0, 'key', '{}', 42)");
+        db.run("INSERT INTO approved_actions (id, type, state, params, approval_channel_id, approval_message_id, created_at, updated_at, expires_at) VALUES ('a', 'bsky_reply', 'approved', '{\"text\":\"hi\"}', '1', '2', 'c', 'u', 42)");
+        db.run("INSERT INTO approved_action_admin_pings (action_id, expires_at) VALUES ('a', 42)");
+        db.run("INSERT INTO bsky_rejections (uuid, rejected_at, rejection, expires_at) VALUES ('r', 'c', '{}', 42)");
+        db.run("INSERT INTO pending_notices (notice) VALUES ('n')");
+        const objects = (): { type: string, name: string, sql: string | null }[] => db.query<{ type: string, name: string, sql: string | null }, []>('SELECT type, name, sql FROM sqlite_schema ORDER BY name').all();
+        const before = objects();
+        const rowsOf = (): unknown[] => before.filter(({ type }) => type === 'table').map(({ name }) => [name, db.query(`SELECT * FROM ${name}`).values()]);
+        const rowsBefore = rowsOf();
+
+        migrate(db, ':memory:');
+
+        expect(readUserVersion(db)).toBe(4);
+        expect(rowsOf()).toEqual(rowsBefore);
+        expect(objects().filter(({ name }) => name !== 'bsky_approval_requests')).toEqual(before);
+        expect(db.query('SELECT * FROM bsky_approval_requests').all()).toEqual([]);
     });
 
     test('applies each pending step in order and records each version', () => {

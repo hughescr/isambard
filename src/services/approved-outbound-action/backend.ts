@@ -199,7 +199,24 @@ export class ApprovedOutboundActionBackend {
      * stored-row schema.
      */
     async create(action: ApprovedOutboundAction): Promise<boolean> {
-        return this.guarded(INSERT_ACTION_SQL, columnsOf(action, expiresAt(Date.now(), { days: TTL_DAYS })));
+        return await this.createFrom(() => action) !== undefined;
+    }
+
+    /**
+     * {@link create} the action that `take` returns, in the transaction in which `take` runs, and
+     * resolve it: what `take` takes from the store and the action it becomes are written together or
+     * not at all. When `take` returns undefined, or an action with that id is already stored,
+     * resolves undefined; the transaction still commits, so what was taken stays taken.
+     */
+    async createFrom(take: () => ApprovedOutboundAction | undefined): Promise<ApprovedOutboundAction | undefined> {
+        return immediateTransaction(this.db, () => {
+            const action = take();
+            if(action === undefined) {
+                return undefined;
+            }
+            const { changes } = this.db.query<never, Bindings>(INSERT_ACTION_SQL).run(columnsOf(action, expiresAt(Date.now(), { days: TTL_DAYS })));
+            return changes === 1 ? action : undefined;
+        });
     }
 
     /** Retrieve an action by id; undefined if not found. A stored row the schema rejects throws its ZodError. */

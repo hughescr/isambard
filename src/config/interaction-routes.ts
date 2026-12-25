@@ -32,8 +32,15 @@ export const EMAIL_SEND_MODAL_PREFIXES = ['email-send-reject-reason'] as const;
 /** `email-allowlist-select:{uid}` select menu. */
 export const EMAIL_ALLOWLIST_SELECT_PREFIX = 'email-allowlist-select';
 
-/** `bsky-{send,dm}-{approve,approveallowlist,reject}:{uuid}` outbound-approval buttons. */
+/**
+ * `bsky-request-{send,dm}-{approve,approveallowlist,reject}:{id}` buttons that decide on the stored
+ * request `id`. The ones without `request` are on cards from builds that read the request back from
+ * the card. No new card may use those: after a rollback such a build would send the escaped text of
+ * a new card. They stay routed here so that the click on an old card is refused with a reason.
+ */
 export const BSKY_BUTTON_PREFIXES = [
+    'bsky-request-send-approve', 'bsky-request-send-approveallowlist', 'bsky-request-send-reject',
+    'bsky-request-dm-approve',   'bsky-request-dm-approveallowlist',   'bsky-request-dm-reject',
     'bsky-send-approve', 'bsky-send-approveallowlist', 'bsky-send-reject',
     'bsky-dm-approve',   'bsky-dm-approveallowlist',   'bsky-dm-reject',
 ] as const;
@@ -45,5 +52,8 @@ export const APPROVED_ACTION_MARK_SENT_PREFIX = 'approved-action-mark-sent';
 export const APPROVED_ACTION_RESEND_PREFIX = 'approved-action-resend';
 export const APPROVED_ACTION_ESCALATION_PREFIXES = [APPROVED_ACTION_MARK_SENT_PREFIX, APPROVED_ACTION_RESEND_PREFIX] as const;
 
-/** `bsky-{send,dm}-reject-reason:{uuid}` outbound-rejection modals. */
-export const BSKY_MODAL_PREFIXES = ['bsky-send-reject-reason', 'bsky-dm-reject-reason'] as const;
+/** The outbound-rejection modals: the prefix of the reject button plus `-reason`. */
+export const BSKY_MODAL_PREFIXES = [
+    'bsky-request-send-reject-reason', 'bsky-request-dm-reject-reason',
+    'bsky-send-reject-reason',         'bsky-dm-reject-reason',
+] as const;

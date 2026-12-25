@@ -11,44 +11,57 @@ const ACTION: ApprovedOutboundAction = {
     createdAt:    '2026-09-24T12:00:00.000Z',
     updatedAt:    '2026-09-24T12:00:00.000Z',
 };
+const takeAction = (): ApprovedOutboundAction => ACTION;
 
-describe('createWakingActionWriter', () => {
-    test('wakes once after the underlying create has recorded the action, and resolves true', async () => {
-        const created = Promise.withResolvers<boolean>();
-        const create = mock(() => created.promise);
+type Writer = Parameters<typeof createWakingActionWriter>[0];
+
+/** A writer of which only `method` may be used, with `record` behind it. */
+function writerWith(method: keyof Writer, record: (...args: unknown[]) => Promise<unknown>): Writer {
+    const unused = async (): Promise<never> => {
+        throw new Error('the other method was called');
+    };
+    return { create: unused, createFrom: unused, [method]: record };
+}
+
+describe.each([
+    { method: 'create', call: async (writer: Writer) => writer.create(ACTION), argument: ACTION, recorded: true, refused: false },
+    { method: 'createFrom', call: async (writer: Writer) => writer.createFrom(takeAction), argument: takeAction, recorded: ACTION, refused: undefined },
+] as const)('createWakingActionWriter: $method', ({ method, call, argument, recorded, refused }) => {
+    test('wakes once after the underlying write has recorded the action, and resolves its result', async () => {
+        const write = Promise.withResolvers<unknown>();
         const wake = mock((): void => undefined);
 
-        const pending = createWakingActionWriter({ create }, wake).create(ACTION);
+        const pending = call(createWakingActionWriter(writerWith(method, () => write.promise), wake));
         await Promise.resolve();
         expect(wake).not.toHaveBeenCalled();
 
-        created.resolve(true);
-        expect(await pending).toBe(true);
+        write.resolve(recorded);
+        expect<unknown>(await pending).toBe(recorded);
         expect(wake).toHaveBeenCalledTimes(1);
     });
 
-    test('resolves false without waking when the action was already recorded', async () => {
+    test('does not wake when nothing was recorded', async () => {
         const wake = mock((): void => undefined);
 
-        expect(await createWakingActionWriter({ create: mock(async () => false) }, wake).create(ACTION)).toBe(false);
+        expect<unknown>(await call(createWakingActionWriter(writerWith(method, async () => refused), wake))).toBe(refused);
         expect(wake).not.toHaveBeenCalled();
     });
 
-    test('propagates a create rejection without waking', async () => {
-        const create = mock(async (): Promise<boolean> => {
+    test('propagates a failed write without waking', async () => {
+        const wake = mock((): void => undefined);
+        const writer = writerWith(method, async () => {
             throw new Error('put failed');
         });
-        const wake = mock((): void => undefined);
 
-        await expect(createWakingActionWriter({ create }, wake).create(ACTION)).rejects.toThrow('put failed');
+        await expect(call(createWakingActionWriter(writer, wake))).rejects.toThrow('put failed');
         expect(wake).not.toHaveBeenCalled();
     });
 
-    test('passes the action through unchanged', async () => {
-        const create = mock(async (_action: ApprovedOutboundAction): Promise<boolean> => true);
+    test('passes its argument through unchanged', async () => {
+        const record = mock(async (..._args: unknown[]): Promise<unknown> => recorded);
 
-        await createWakingActionWriter({ create }, () => undefined).create(ACTION);
+        await call(createWakingActionWriter(writerWith(method, record), () => undefined));
 
-        expect(create.mock.calls).toEqual([[ACTION]]);
+        expect(record.mock.calls).toEqual([[argument]]);
     });
 });

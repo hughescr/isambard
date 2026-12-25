@@ -3,12 +3,14 @@ import { logger } from '@hughescr/logger';
 import type { ActivityLogger, NotifyFn } from '@/agent';
 import type { ChannelId } from '@/config';
 import {
+    BskyApprovalRequestBackend,
     BskyCheckpointManager,
     BskyOutboundApprovals,
     BskyRejectionBackend,
     createBskyDmPoller,
     DEFAULT_DM_POLL_INTERVAL_MS,
     type BlueskyClient,
+    type BskyApprovalRequest,
     type BskyDmPoller,
     type BskyReplyInput
 } from '@/integrations/bsky';
@@ -16,7 +18,7 @@ import type { AllowlistInteractionHandler } from '@/integrations/discord/allowli
 import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals/bsky-adapter';
 import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
 import { sendApprovalCard, type DiscordCapability } from '@/integrations/discord/capability';
-import { TokenBucketRateLimiter, type ApprovedOutboundActionWriter, type ServiceHealthRegistry } from '@/services';
+import { TokenBucketRateLimiter, type ApprovedRequestWriter, type ServiceHealthRegistry } from '@/services';
 import type { OperationalStateStore, PersonAllowlist } from '@/storage';
 
 // ---------------------------------------------------------------------------
@@ -25,12 +27,12 @@ import type { OperationalStateStore, PersonAllowlist } from '@/storage';
 
 export interface BskySetupOptions {
     bskyClient:                  BlueskyClient
-    /** The open database; the rejection store keeps admin-rejected posts and DMs in it */
+    /** The open database; it holds the requests that wait for a decision and the rejected posts and DMs */
     db:                          Database
     /** The admin review channel (top-level `config.adminDiscordChannelId`) for approval embeds */
     adminDiscordChannelId:       ChannelId
     /** Records admin-approved outbound actions for the services executor (and wakes it) */
-    approvedActions:             ApprovedOutboundActionWriter
+    approvedActions:             ApprovedRequestWriter
     /** Optional activity logger for recording approval events */
     activityLogger?:             ActivityLogger
     /** Sends the approval embeds, or queues them in the outbox when Discord is offline */
@@ -82,8 +84,8 @@ export interface BskySetupResult {
  * Creates:
  * - PersonAllowlist (passed in via options)
  * - TokenBucketRateLimiter (capacity=24, refill=1/hr)
- * - sendApprovalRequest callback (posts approval embed to admin channel)
- * - sendDMApprovalRequest callback (posts DM approval embed to admin channel)
+ * - sendApprovalRequest callback (stores the request, then posts its approval embed to admin channel)
+ * - sendDMApprovalRequest callback (the same for a DM)
  * - BskyOutboundApprovals + BskyApprovalInteractionAdapter for Discord button interactions
  *
  * @param options - Bsky setup options
@@ -101,8 +103,14 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
     // Create rate limiter for outbound Bluesky posts
     const rateLimiter = new TokenBucketRateLimiter();
 
-    // Build sendApprovalRequest callback (posts approval embed to #admin channel).
+    // Store a request, then post the card drawn from it to the #admin channel.
     // Rejects when the card was neither sent nor queued.
+    const requests = new BskyApprovalRequestBackend(db);
+    const postRequest = async (request: BskyApprovalRequest, parentText?: string): Promise<void> => {
+        const { embed, actionRow } = buildBskyApprovalEmbed(requests.create(request), request, parentText);
+        await sendApprovalCard(discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval');
+    };
+
     const sendApprovalRequest = async (
         text:         string,
         targetHandle: string,
@@ -119,38 +127,19 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
             // unavailable, the embed renders without a preview — still fully functional.
         }
 
-        const { embed, actionRow } = buildBskyApprovalEmbed({
-            type: 'reply',
-            text,
-            targetHandle,
-            reply,
-            parentText,
-        });
-
-        await sendApprovalCard(discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval');
+        await postRequest({ type: 'reply', text, targetHandle, reply }, parentText);
     };
 
-    // Build sendDMApprovalRequest callback (posts DM approval embed to #admin channel).
-    // Rejects when the card was neither sent nor queued.
     const sendDMApprovalRequest = async (
         text:          string,
         targetHandles: string[],
         convoId:       string
-    ): Promise<void> => {
-        const { embed, actionRow } = buildBskyApprovalEmbed({
-            type:             'dm',
-            text,
-            recipientHandles: targetHandles,
-            convoId,
-        });
+    ): Promise<void> => postRequest({ type: 'dm', text, recipientHandles: targetHandles, convoId });
 
-        await sendApprovalCard(discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval');
-    };
-
-    // Create the outbound approval operations and their Discord adapter (handles bsky-send-*
-    // and bsky-dm-* button/modal interactions)
+    // Create the outbound approval operations and the Discord adapter for their buttons and modals
     const outboundApprovalHandler = new BskyApprovalInteractionAdapter({
         approvals: new BskyOutboundApprovals({
+            requests,
             rejectionBackend,
             actionWriter:   options.approvedActions,
             activityLogger: options.activityLogger,

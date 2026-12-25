@@ -58,7 +58,7 @@ The message has this form: `Refusing to open the database <path> (<reason>): <de
 
 Two related errors:
 
-- A schema change: a newer build that finds the file at an older schema version changes it in place and makes no copy of it; the backup is Time Machine. All pending schema steps and the version change run together in one transaction, so a step that fails leaves the file at its old version and Izzy does not start. The first read-write open upgrades a version 1 or 2 file to version 3. The previous build refuses a version 3 database as `schema-too-new`; to roll back, follow “Restore the whole file” with that build and a Time Machine snapshot made before migration.
+- A schema change: a newer build that finds the file at an older schema version changes it in place and makes no copy of it; the backup is Time Machine. All pending schema steps and the version change run together in one transaction, so a step that fails leaves the file at its old version and Izzy does not start. The first read-write open upgrades a version 1, 2 or 3 file to version 4. A build that knows only version 3 refuses a version 4 database as `schema-too-new`; to roll back, follow “Restore the whole file” with that build and a copy made before migration: a Time Machine snapshot, or the backup of "Before you deploy a build with a newer schema".
 - `TransactionRollbackFailedError` in the log: a write failed and rolling it back failed too, so the connection's state is unknown. Restart Izzy; the startup checks run again.
 
 A `quick_check` or `foreign_key_check` problem that arises while Izzy is running is not noticed until the next start.
@@ -142,7 +142,7 @@ OLD="$HOME/isambard-set-aside.XXXXXX"                             # the director
 bun --no-env-file tools/storage-check.ts "$DB" [--model "$MODEL"]
 ```
 
-Schema version 3 adds `pending_notices` without changing any existing table. Its row count includes discard and approved-action notices waiting for Izzy, not new outgoing sends. A read-only check never migrates the file.
+Schema version 3 adds `pending_notices` without changing any existing table. Its row count includes discard and approved-action notices waiting for Izzy, not new outgoing sends. Schema version 4 adds `bsky_approval_requests`, also without changing any existing table: the Bluesky replies and messages that wait for your decision. A read-only check never migrates the file.
 
 It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, the state of the two keyword indexes (over the memories and over their revisions), whether the revision history table and the two permanent revision triggers exist, and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
 
@@ -174,7 +174,7 @@ The revision keyword index has its own line with the same four forms, `Revision 
 
 The line before the revision index, `Revision history table: present`, becomes `Revision history table: MISSING` when the ordinary table `memory_revisions` does not exist. That is its own problem, and the other two checks do not catch it: the capture triggers live on `memories` and survive the table being dropped, so without this line the check would report CLEAN while the history is gone and every change or delete of an identity, state or users memory fails. Restore the whole file rather than carry on.
 
-A file of schema version 1 (for example a Time Machine copy from before the version 2 migration) has no revision history yet. The three lines then read `Revision history table: not applicable (schema version 1)`, `Revision keyword index: not applicable (schema version 1)` and `Revision capture triggers: not applicable (schema version 1)`, and none of them is a problem. The check still gives its usual verdict on the version: `NOT CLEAN:` with `user_version: 1, but this code expects 3` and exit code 1. That is the only problem a healthy version 1 copy has, and such a copy is a valid source for the single-memory restore script ("Restore one memory"). A healthy version 2 copy has revision history and only the version mismatch (`user_version: 2, but this code expects 3`).
+A file of schema version 1 (for example a Time Machine copy from before the version 2 migration) has no revision history yet. The three lines then read `Revision history table: not applicable (schema version 1)`, `Revision keyword index: not applicable (schema version 1)` and `Revision capture triggers: not applicable (schema version 1)`, and none of them is a problem. The check still gives its usual verdict on the version: `NOT CLEAN:` with `user_version: 1, but this code expects 4` and exit code 1. That is the only problem a healthy version 1 copy has, and such a copy is a valid source for the single-memory restore script ("Restore one memory"). A healthy version 2 or 3 copy has revision history and only the version mismatch (for example `user_version: 3, but this code expects 4`).
 
 ## Backup and restore (Time Machine only)
 
@@ -186,6 +186,30 @@ Time Machine is the only backup. It copies from a point-in-time snapshot of the 
 | A damaged file | `quick_check` and `foreign_key_check` at every start; Izzy refuses to start on failure. |
 | A bad schema change | The migration is one transaction, so a failed step leaves the file at its old version. A migration that succeeds but is unwanted is undone by restoring from Time Machine; no copy is made beside the database. |
 | Disk or machine loss, accidental deletion, a bug that damages rows | Time Machine. Recovery reaches back only as far as Time Machine keeps (hourly for a day, daily for a month, weekly after), and only while the backup disk is reachable. |
+
+### Before you deploy a build with a newer schema
+
+The upgrade makes no copy, and only a copy from before it lets you go back to the older build. Do not rely on the age of the last Time Machine snapshot; make a copy yourself.
+
+```sh
+DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
+S=/opt/homebrew/opt/sqlite3/bin/sqlite3
+```
+
+1. Only when the file is at schema version 3 or older (`"$S" -readonly "$DB" "PRAGMA user_version;"`): a Bluesky approval card from before version 4 cannot be decided after the upgrade. Approve or reject each open one. Then wait until no such card is queued: `"$S" -readonly "$DB" "SELECT count(*) FROM outbox WHERE json_extract(item, '$.type') = 'bsky_approval';"`. Success: `0`. A card that you leave open does no harm: its buttons answer that the request is no longer open, and Izzy has to propose it again.
+2. Stop Izzy.
+3. Save a copy: `B=$(mktemp -d "$HOME/isambard-before-upgrade.XXXXXX"); echo "$B"`, then `"$S" -readonly "$DB" ".backup '$B/isambard.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. If not, stop.
+4. Check it with the build that is deployed now: `bun --no-env-file tools/storage-check.ts "$B/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN` with `exit code: 0`. The newer build reports the older `user_version` as the only problem.
+5. Deploy and start Izzy. The upgrade happens at this start. `"$S" -readonly "$DB" "PRAGMA user_version;"` then prints the new version.
+
+To go back, follow "Restore the whole file" with the older build, and in its step 2 put `$B/isambard.sqlite` into `$R` instead of a file from Time Machine. Delete `$B` with `rm -r "$B"` when you no longer need it; it holds private data.
+
+Bluesky approval cards stay in Discord when you go back from version 4 to an older build:
+
+- A card that a version 4 build posted cannot be decided there: the older build ignores its buttons, and Discord says that the interaction failed. Izzy has to propose the reply or message again.
+- A card from before version 4 works again, because the older build reads the request from the card itself. It does not know what was decided after the backup, so do not decide a second copy of a card that you already decided.
+
+If only the way Bluesky requests are approved is unwanted, you do not need to restore the file. Build a version that reverts that behaviour but keeps version 4 in `src/storage/sqlite/schema.ts`: it opens the file, and the unused `bsky_approval_requests` table does no harm. The reverted build must keep its old button names (`bsky-send-…`, `bsky-dm-…`), so that it ignores the version 4 cards too.
 
 ### Get a copy from Time Machine
 
@@ -200,7 +224,7 @@ Time Machine is the only backup. It copies from a point-in-time snapshot of the 
    - `[ "$N" = isambard.sqlite ] || mv "$R/$N" "$R/isambard.sqlite"; echo "exit code: $?"`
    - `[ "$N" = isambard.sqlite ] || [ ! -e "$R/$N-wal" ] || mv "$R/$N-wal" "$R/isambard.sqlite-wal"; echo "exit code: $?"`
 4. Check: `ls -la "$R"`. Success: it holds `isambard.sqlite`, also `isambard.sqlite-wal` if the backup had a `-wal` file, and nothing else.
-5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Accept `CLEAN` (exit 0), or `NOT CLEAN:` (exit 1) **only** when the sole problem is `user_version: N, but this code expects 3` for N = 1 or 2. For any other problem, start again with another backup and a fresh `$R`.
+5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Accept `CLEAN` (exit 0), or `NOT CLEAN:` (exit 1) **only** when the sole problem is `user_version: N, but this code expects 4` for N = 1, 2 or 3. For any other problem, start again with another backup and a fresh `$R`.
 
 ### Restore the whole file
 
@@ -212,7 +236,7 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 ```
 
 1. Follow "Set the current files aside".
-2. Follow "Get a copy from Time Machine". Izzy upgrades a version 1 or 2 copy at the next start. If rolling back, use a backup no newer than the build you will start and run its check. With the version 2 build and a version 1 copy, `user_version: 1, but this code expects 2` as the only problem is also acceptable: that build upgrades version 1 at startup.
+2. Follow "Get a copy from Time Machine". Izzy upgrades a version 1, 2 or 3 copy at the next start. If rolling back, use a backup no newer than the build you will start and run its check. An older build names its own version: with the version 3 build and a version 2 copy, `user_version: 2, but this code expects 3` as the only problem is also acceptable, because that build upgrades version 2 at startup.
 3. Confirm the copy holds what you expect: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. Note the output for step 7. If it is not what you expect, repeat step 2 with another backup.
 4. Reconcile outbound work. List what the restored file would still send, beside what the current file says about the same rows:
    ```sh
@@ -226,14 +250,16 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 
    Nothing listed: go to step 6. Otherwise:
    - Use the checker from the build that wrote the set-aside file. If that file passes `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"` (exit 0, `CLEAN`), it is the better record of what was sent after the snapshot. Step 5 copies its newer approval rows and drops the outbox items it no longer holds (they were delivered or dropped since the snapshot).
-   - On rollback the older checker reports a version 3 set-aside file as `NOT CLEAN`. Check it with the version 3 build instead. Use step 5 only if that check says `CLEAN`; if you cannot verify it, skip step 5 and check every destination by hand. Never lower `user_version` to force a match.
+   - On rollback the older checker reports a version 4 set-aside file as `NOT CLEAN`. Check it with the version 4 build instead. Use step 5 only if that check says `CLEAN`; if you cannot verify it, skip step 5 and check every destination by hand. Never lower `user_version` to force a match.
    - A row whose `current` column is empty, or any row when the set-aside file is not readable or not CLEAN: check its destination by hand (the email's Sent folder, the Bluesky profile, the Discord channel). Do not start Izzy until you have decided each one; this guide has no tool that marks one sent.
 5. Only if the set-aside file is CLEAN, copy its newer state into the restored copy (one transaction):
     ```sh
     "$S" -cmd ".timeout 5000" "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; BEGIN IMMEDIATE; INSERT OR REPLACE INTO approved_actions SELECT c.* FROM cur.approved_actions c JOIN approved_actions r USING (id) WHERE c.updated_at > r.updated_at; DELETE FROM outbox WHERE NOT EXISTS (SELECT 1 FROM cur.outbox c WHERE c.service = outbox.service AND c.priority = outbox.priority AND c.dedupe_key = outbox.dedupe_key); COMMIT;"; echo "exit code: $?"
     ```
     Success: `exit code: 0`. If the exit code is not 0, stop: none of the corrections were committed. Run the listing of step 4 again; only rows you decided by hand, approved-action rows whose `current` equals `restored`, and outbox rows with `still_queued_now` = 1 may remain.
-6. Install the restored copy. Install the `-wal` file with the main file whenever `$R` holds one now, even if the backup had none. Never install `-shm`; leave it in `$R`. Each command must print `exit code: 0`:
+6. Close the Bluesky requests of the restored copy, because it can hold some that you decided after the snapshot, and a copy of their card could then approve them again. First `"$S" -readonly "$R/isambard.sqlite" "PRAGMA user_version;"`. Below 4 there are none: go on, and read the end of "Before you deploy a build with a newer schema" about the cards that stay in Discord. Otherwise `"$S" "$R/isambard.sqlite" "DELETE FROM bsky_approval_requests;"; echo "exit code: $?"`. Success: `exit code: 0`. The buttons of every open Bluesky card then answer that the request is no longer open, and Izzy has to propose those again.
+
+   Then install the restored copy. Install the `-wal` file with the main file whenever `$R` holds one now, even if the backup had none. Never install `-shm`; leave it in `$R`. Each command must print `exit code: 0`:
    - `mv "$R/isambard.sqlite" "$DB"; echo "exit code: $?"`
    - `[ ! -e "$R/isambard.sqlite-wal" ] || mv "$R/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
 7. Check the files: `ls -la "$R" "$(dirname "$DB")"`. Success: `$R` is empty or holds only `isambard.sqlite-shm`. In the listing of the database directory, `.` is `drwx------`, and the main file and the `-wal` (if there is one) are `-rw-------`. Fix modes with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`.
@@ -255,7 +281,7 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 MEM=/identity/example            # the memory's path; one without a single quote
 ```
 
-1. Follow "Get a copy from Time Machine". The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only). It reads schema versions 1, 2 and 3.
+1. Follow "Get a copy from Time Machine". The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only). It reads schema versions 1, 2, 3 and 4.
 2. Check the record in the copy: `"$S" -readonly "$R/isambard.sqlite" "SELECT path, updated_at, expires_at, unixepoch() AS now FROM memories WHERE path = '$MEM';"`. Success: one row, with `expires_at` empty or greater than `now`. No row: pick another backup. An expired row would be restored and deleted again by the next hourly pass: create the memory afresh instead.
 3. Check whether the live database has the path: `"$S" -readonly "$DB" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"`. No row: go to step 6.
 4. The live database has a version, and the script never overwrites. Save the whole current database first, as a consistent copy: `"$S" -readonly "$DB" ".backup '$R/current-before-restore.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. (That copy is in your private `$R`; the script can restore the current version from it later if needed.)
@@ -273,7 +299,7 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 1 | `Memory <path> is not in the backup <file>; nothing was changed.` | The path is not in that backup. |
 | 1 | `Memory <path> in the backup <file> has an expiry (<n> epoch seconds) that is not a valid time; nothing was changed.` | The backup row is unusable. |
 | 1 | `Memory <path> already exists in the live database <file>; nothing was changed. Delete it there first if you want the backup's version.` | Steps 4 and 5 first. |
-| 1 | `The backup <file> has schema version N, but this code reads versions 1, 2 and 3; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. The script reads only `memories` and `memory_tags` columns shared by versions 1, 2 and 3. |
+| 1 | `The backup <file> has schema version N, but this code reads versions 1, 2, 3 and 4; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. The script reads only `memories` and `memory_tags` columns shared by versions 1 to 4. |
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
 
@@ -332,9 +358,9 @@ To make those copies worthless, change the passwords at the calendar provider (a
 
 ### Going back to a build without encryption
 
-This section applies only to a build that knows schema version 3. Any older build, including the one that was deployed before this change, refuses the file with `schema-too-new` (see "When Izzy refuses to start") and changes nothing. To go back to such a build, follow "Restore the whole file" with a backup made before the upgrade.
+No build without encryption knows schema version 4, so each refuses the current file with `schema-too-new` (see "When Izzy refuses to start") and changes nothing. To go back to such a build, follow "Restore the whole file" with a backup of a schema version that it knows. The rest of this section applies when that backup already holds encrypted passwords (schema version 3).
 
-A build that knows schema version 3 but not encryption opens the file and runs. It reads the encrypted text as if it were the password, so every calendar read fails with an authentication error at the calendar server; repeated failures can lock an account there. Everything else works. To use calendars with that build, remove and add each server again with `/calendar`; it stores those passwords in plain text. Other `/calendar` edits copy the encrypted values unchanged. When a build with encryption starts again with the same key, it reads the encrypted values, encrypts the plain-text ones and rewrites the file. Two limits:
+A build that knows schema version 3 but not encryption opens the restored file and runs. It reads the encrypted text as if it were the password, so every calendar read fails with an authentication error at the calendar server; repeated failures can lock an account there. Everything else works. To use calendars with that build, remove and add each server again with `/calendar`; it stores those passwords in plain text. Other `/calendar` edits copy the encrypted values unchanged. When a build with encryption starts again with the same key, it reads the encrypted values, encrypts the plain-text ones and rewrites the file. Two limits:
 
 - A password that was added and removed again while the build without encryption ran leaves no plain-text value to encrypt, so the file is not rewritten and its text can remain. Stop Izzy and run `"$S" "$DB" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"` (success: `0|0|0`).
 - A password that begins with `enc:v` and a number and was added with that build is taken for an encrypted one, so calendars are off. Remove that server with the build that added it.
@@ -458,11 +484,12 @@ Changing `VECTOR_INDEX_MODEL_SLUG` or `VECTOR_INDEX_MODEL_QUANT` re-embeds every
 
 `pending_notices` has no expiry. After the conversation handshake Izzy receives pending notices again with their original timestamps, including ones whose approval or outbox row is gone. A successful turn clears the corresponding row; a quiet SDK acknowledgement alone does not. A crash before that write may repeat the notice. `Dropping malformed pending notice` identifies an unreadable row by ID; the app deletes it instead of retrying it on every start.
 
-The expiry job deletes rows whose `expires_at` has passed, in seven tables: `session_journal`, `outbox`, `allowlist_sagas`, `approved_actions`, `approved_action_admin_pings`, `bsky_rejections` and `memories`. It runs once when Izzy starts and then every hour (the timer does not keep an idle process alive). The first pass runs before anything can drain the outbox or send an approved action.
+The expiry job deletes rows whose `expires_at` has passed, in eight tables: `session_journal`, `outbox`, `allowlist_sagas`, `approved_actions`, `approved_action_admin_pings`, `bsky_rejections`, `bsky_approval_requests` and `memories`. It runs once when Izzy starts and then every hour (the timer does not keep an idle process alive). The first pass runs before anything can drain the outbox or send an approved action.
 
 - Each table except `outbox` is its own transaction (`outbox` uses several, see below). If one table's delete fails, the log says `Expiry job could not delete expired rows; continuing with the other tables` and the pass carries on. For that table the start-up guarantee does not hold: an expired outbox item whose delete failed can still be delivered. (An approved action cannot: it is never sent later than 3 days after its approval.) Each pass logs `Expiry pass complete` with `deleted` (rows per table) and `failed` (the tables whose delete failed); at start, `failed` should be empty.
 - Expired outbox rows are deleted through the outbox's own code. If the row held Izzy's own words (a reply or message, perch output or catch-up output) or an approval card, a notice to them is stored in `pending_notices` in the same transaction and the log says `Discarded outbox item` with reason `expired`, or the reason of a discard that was already pending (a pending `reply_target_deleted` is reported for every type of row). The notice for an expired message says that it may have been posted, because the database cannot prove otherwise. Each such row is its own transaction: `Failed to persist outbox discard notice` or `Failed to report expired outbox item; keeping it for the next pass` means that this row stays, can still be delivered, and does not put `outbox` in `failed`. The other rows are then deleted in one transaction and log `Expired outbox item`; if that fails, `outbox` is in `failed` and absent from `deleted`, although the reported rows are already gone. A row the outbox is delivering at that moment is left for a later pass.
 - An expired approved action is kept while it is still open or its outcome is still to be reported, and its admin ping with it. This happens after a long stop: the executor then closes the action as not sent (or as outcome unknown), the outcome is reported, and a later pass deletes the row. A row that nothing can finish, because it cannot be read, is deleted at once.
+- A Bluesky request expires 7 days after Izzy proposed it. Its card stays in Discord, but its buttons answer that the request is no longer open; a decision checks the time itself and does not wait for the pass. Izzy is not told, and has to propose it again.
 - Expired memories lose their vector row and their keyword index entry (by trigger) in the same transaction. An expired `identity`, `state` or `users` memory is kept as a `delete` revision, which the pass never expires (see "Memory revisions").
 - Each pass then wakes the embedding worker.
 - Reads of memories also ignore an expired row, so a memory disappears exactly on time, not at the next pass. Other tables depend on the job.

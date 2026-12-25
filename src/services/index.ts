@@ -33,6 +33,7 @@ export type {
     ApprovedOutboundActionType,
     ApprovedOutboundActionWriter,
     ApprovedOutboundActionExecutor,
+    ApprovedRequestWriter,
     DeliveryCheck,
     DeliveryCheckInput,
     DeliveryVerifier,
