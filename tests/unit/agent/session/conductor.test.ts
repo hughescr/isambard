@@ -17,7 +17,7 @@ import { createLedgerStore, type LedgerStore } from '@/agent/session/ledger';
 import { createTaskLaunchRegistry } from '@/agent/session/task-launch-registry';
 import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, JournalEntry, QueryEnvelope, SessionQueryFn, TaskFinishedOutcome } from '@/agent/session/types';
 import { createChannelId, createUserId } from '@/agent/types';
-import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
 import { ResponseUnavailableError } from '@/errors';
 import type { ErrorClassification, RetryPolicy } from '@/utils';
@@ -5356,10 +5356,8 @@ describe('createConductor', () => {
     });
 
     it('is_error retry uses classifyClaudeError by default (no classifyError override needed)', async () => {
-        // Sanity check that the default parameter is wired: an unclassified default retryPolicy
-        // from DEFAULT_RETRY_CONFIG.claude is also accepted as-is (shape check only).
-        expect(DEFAULT_RETRY_CONFIG.claude.maxAttempts).toBeGreaterThanOrEqual(1);
-        const h = build({ retryPolicy: DEFAULT_RETRY_CONFIG.claude });
+        // Sanity check that the default parameter is wired: the default retry policy is accepted as-is.
+        const h = build({ retryPolicy: retryConfigSchema.parse({}).claude });
         await openWith(h);
         const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
         await flush();

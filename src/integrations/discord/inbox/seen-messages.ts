@@ -29,9 +29,4 @@ export class SeenMessages {
     connectionOf(messageId: string): number | undefined {
         return this.added.get(messageId)?.connection;
     }
-
-    /** How many ids are kept. */
-    get size(): number {
-        return this.added.size;
-    }
 }

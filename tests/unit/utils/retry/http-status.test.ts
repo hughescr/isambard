@@ -7,6 +7,8 @@ const rateLimited = { category: 'rate_limited', message: 'HTTP 429' } as const;
 describe('classifyHttpStatus', () => {
     it.each<[number | string, ErrorCategory]>([
         [400, 'permanent'],
+        [428, 'permanent'],
+        [430, 'permanent'],
         [499, 'permanent'],
         [500, 'transient'],
         ['500', 'transient'],

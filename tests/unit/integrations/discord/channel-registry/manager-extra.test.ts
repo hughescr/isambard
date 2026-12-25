@@ -48,17 +48,17 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
     beforeEach(() => {
         // Create mock backend
         backend = {
-            getAllChannels:         mock(() => Promise.resolve([])),
-            getChannel:             mock(() => Promise.resolve(null)),
-            readChannel:            mock(() => null),
-            upsertChannel:          mock(() => Promise.resolve()),
+            getAllChannels: mock(() => Promise.resolve([])),
+            getChannel:     mock(() => Promise.resolve(null)),
+            readChannel:    mock(() => null),
+
             refreshChannelMetadata: mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
             deleteChannel:          mock(() => Promise.resolve()),
             getChannelsByScope:     mock(() => Promise.resolve([])),
             getWellKnownChannel:    mock(() => Promise.resolve(null)),
             muteChannel:            mock(() => Promise.resolve()),
             unmuteChannel:          mock(() => Promise.resolve()),
-            markAsWellKnown:        mock(() => Promise.resolve()),
+
         } as unknown as ChannelRegistryBackend;
 
         // Create mock Discord client
@@ -123,8 +123,8 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
             const wellKnown = createMockChannel({ channelId: createChannelId('well-known'), isWellKnown: 'general' });
 
             await manager.upsertChannel(regular);
+            backend.refreshChannelMetadata = mock(input => Promise.resolve({ ...input, isWellKnown: 'general' }));
             await manager.upsertChannel(wellKnown);
-            await manager.markAsWellKnown(wellKnown.channelId, 'general');
 
             // Verify well-known is tracked
             let result = await manager.getWellKnownChannel('general');
@@ -168,8 +168,8 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
             await manager.getChannelsByScope(homeGuildId);
             expect(backend.getChannelsByScope).toHaveBeenCalledTimes(2); // Still only 2 from warmCache
 
-            // Clear cache
-            manager.clearCache();
+            // The cache is no longer taken to be complete
+            manager.stop();
 
             // Now should use backend
             backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord(channel)]));
@@ -216,32 +216,12 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
         });
     });
 
-    describe('conditional expression mutations', () => {
-        it('should test clearCache sets cacheWarmed to exactly false', async () => {
-            const channel = createMockChannel({ guildId: homeGuildId });
-            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord(channel)]));
-            await manager.warmCache();
-            expect(backend.getChannelsByScope).toHaveBeenCalledTimes(2); // warmCache queries homeGuildId + DM
-
-            // Cache is warmed - getChannelsByScope uses cache
-            await manager.getChannelsByScope(homeGuildId);
-            expect(backend.getChannelsByScope).toHaveBeenCalledTimes(2); // Still 2, used cache
-
-            manager.clearCache();
-
-            // If cacheWarmed was set to true instead of false, this would fail
-            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord(channel)]));
-            await manager.getChannelsByScope(homeGuildId);
-            expect(backend.getChannelsByScope).toHaveBeenCalled();
-        });
-    });
-
     describe('mutation-killing tests for surviving mutants', () => {
         describe('internal state mutation killing tests', () => {
             it('removes wellKnownCache entry on invalidate', async () => {
                 const wk = createMockChannel();
+                backend.refreshChannelMetadata = mock(input => Promise.resolve({ ...input, isWellKnown: 'general' }));
                 await manager.upsertChannel(wk);
-                await manager.markAsWellKnown(wk.channelId, 'general');
 
                 const cache = (manager as unknown as { wellKnownCache: Map<string, string> }).wellKnownCache;
                 expect(cache.has('general')).toBe(true);

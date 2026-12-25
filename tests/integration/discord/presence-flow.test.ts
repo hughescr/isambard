@@ -64,8 +64,8 @@ describe('Discord Presence Flow (Integration)', () => {
         const presenceManager = new PresenceManager({
             discordClient: mockDiscordClient,
             config:        {
-                updateThrottleMs:      50,
-                idleTimeoutMs:         200,
+                updateThrottleMs: 50,
+
                 idleRefreshIntervalMs: 5000,
             },
             activeStatusGenerator,
@@ -120,7 +120,7 @@ describe('Discord Presence Flow (Integration)', () => {
         };
         const presenceManager = new PresenceManager({
             discordClient:         mockDiscordClient,
-            config:                { updateThrottleMs: 50, idleTimeoutMs: 200, idleRefreshIntervalMs: 5000 },
+            config:                { updateThrottleMs: 50,  idleRefreshIntervalMs: 5000 },
             activeStatusGenerator: createActiveStatusGenerator({ activityType: ActivityType.Custom, logger }),
             idleStatusGenerator:   createIdleStatusGenerator({ logger, activityType: ActivityType.Custom, identityContext: () => Promise.resolve('Test Bot') }),
             logger,
@@ -171,7 +171,7 @@ describe('Discord Presence Flow (Integration)', () => {
             ledger = createLedgerStore('conversation', { logger: { error: mock() } });
             presence = setupConductorPresence({
                 identityContext:   async () => 'Test Bot',
-                presenceConfig:    { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 },
+                presenceConfig:    { updateThrottleMs: 12_000, idleRefreshIntervalMs: 300_000 },
                 readyClient:       mockDiscordClient,
                 ledgers:           [ledger],
                 throttle:          createPresenceThrottle(12_000, () => Date.now()),

@@ -8,11 +8,11 @@ import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
     asRollbackJournalImage,
     checkFtsIntegrity,
-    checkMemoryFtsIntegrity,
+
     ensureMemoryFts,
     FTS_TOKENIZER,
     inspectMemoryFts,
-    MEMORY_FTS_OBJECTS,
+
     MEMORY_FTS_SPEC,
     MEMORY_FTS_TABLE,
     MEMORY_FTS_TRIGGERS
@@ -54,14 +54,13 @@ function totalChanges(): number {
 
 /** Fails when the index disagrees with the `memories` table. */
 function expectConsistent(): void {
-    expect(checkMemoryFtsIntegrity(db)).toBeUndefined();
+    expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC])).toEqual([undefined]);
 }
 
 describe('the index objects', () => {
     it('are one table and three triggers', () => {
         expect(MEMORY_FTS_TABLE).toBe('memory_fts');
         expect(MEMORY_FTS_TRIGGERS).toEqual(['memory_fts_ai', 'memory_fts_ad', 'memory_fts_au']);
-        expect(MEMORY_FTS_OBJECTS).toEqual(['memory_fts', 'memory_fts_ai', 'memory_fts_ad', 'memory_fts_au']);
     });
 });
 
@@ -77,9 +76,9 @@ describe('the shared tokenizer', () => {
 describe('ensureMemoryFts', () => {
     it('builds the table and the three triggers, and indexes the rows that already exist', () => {
         const id = insert('/state/old', 'glacier trip');
-        expect(inspectMemoryFts(db)).toEqual({ present: [], missing: [...MEMORY_FTS_OBJECTS] });
+        expect(inspectMemoryFts(db)).toEqual({ present: [], missing: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS] });
         expect(ensureMemoryFts(db)).toBe(true);
-        expect(inspectMemoryFts(db)).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [] });
+        expect(inspectMemoryFts(db)).toEqual({ present: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS], missing: [] });
         expect(schemaNames()).toEqual([
             'memory_fts', 'memory_fts_ad', 'memory_fts_ai', 'memory_fts_au',
             'memory_fts_config', 'memory_fts_data', 'memory_fts_docsize', 'memory_fts_idx',
@@ -131,7 +130,7 @@ describe('ensureMemoryFts', () => {
         db.run('DROP TRIGGER memory_fts_au');
         expect(inspectMemoryFts(db).present).toEqual(['memory_fts', 'memory_fts_ad']);
         expect(ensureMemoryFts(db)).toBe(true);
-        expect(inspectMemoryFts(db).present).toEqual([...MEMORY_FTS_OBJECTS]);
+        expect(inspectMemoryFts(db).present).toEqual([MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS]);
     });
 
     it('is not fooled by an ordinary table with the name of a missing trigger, and leaves that table alone', () => {
@@ -163,7 +162,7 @@ describe('ensureMemoryFts', () => {
         ['a virtual table of another module', 'CREATE VIRTUAL TABLE memory_fts USING fts4(path, content)'],
     ])('does not count %s of the name memory_fts as the keyword index table', (_label, create) => {
         db.run(create);
-        expect(inspectMemoryFts(db).missing).toEqual([...MEMORY_FTS_OBJECTS]);
+        expect(inspectMemoryFts(db).missing).toEqual([MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS]);
     });
 
     it('leaves no index object behind when it fails part-way, and the connection usable', () => {
@@ -345,35 +344,35 @@ describe('asRollbackJournalImage', () => {
     });
 });
 
-describe('checkMemoryFtsIntegrity', () => {
+describe('checkFtsIntegrity', () => {
     it('is clean for a consistent index', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');
-        expect(checkMemoryFtsIntegrity(db)).toBeUndefined();
+        expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC])).toEqual([undefined]);
     });
 
     it('names the failure when the index disagrees with the memories', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');
         db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
-        expect(checkMemoryFtsIntegrity(db)).toMatch(/malformed/);
+        expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC])[0]).toMatch(/malformed/);
     });
 
     it('reports the failure as the error\'s string form, its class name first', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');
         db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
-        expect(checkMemoryFtsIntegrity(db)).toMatch(/^\w*Error: .*malformed/);
+        expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC])[0]).toMatch(/^\w*Error: .*malformed/);
     });
 
     it('closes its private copy, whether the check passes or fails', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');
         const close = spyOn(Database.prototype, 'close');
-        checkMemoryFtsIntegrity(db);
+        checkFtsIntegrity(db, [MEMORY_FTS_SPEC]);
         expect(close).toHaveBeenCalledTimes(1);
         db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
-        checkMemoryFtsIntegrity(db);
+        checkFtsIntegrity(db, [MEMORY_FTS_SPEC]);
         expect(close).toHaveBeenCalledTimes(2);
     });
 
@@ -383,7 +382,7 @@ describe('checkMemoryFtsIntegrity', () => {
             throw failure;
         });
         const close = spyOn(Database.prototype, 'close');
-        expect(() => checkMemoryFtsIntegrity(db)).toThrow(failure);
+        expect(() => checkFtsIntegrity(db, [MEMORY_FTS_SPEC])).toThrow(failure);
         expect(close).not.toHaveBeenCalled();
     });
 
@@ -413,9 +412,9 @@ describe('checkMemoryFtsIntegrity', () => {
         // The writer stays open, so the last rows are in the log and the file alone does not hold them.
         const readOnly = new Database(file, { readonly: true });
         try {
-            expect(checkMemoryFtsIntegrity(readOnly)).toBeUndefined();
+            expect(checkFtsIntegrity(readOnly, [MEMORY_FTS_SPEC])).toEqual([undefined]);
             writer.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
-            expect(checkMemoryFtsIntegrity(readOnly)).toMatch(/malformed/);
+            expect(checkFtsIntegrity(readOnly, [MEMORY_FTS_SPEC])[0]).toMatch(/malformed/);
         } finally {
             readOnly.close();
             writer.close();
@@ -427,7 +426,7 @@ describe('checkMemoryFtsIntegrity', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');
         const before = totalChanges();
-        checkMemoryFtsIntegrity(db);
+        checkFtsIntegrity(db, [MEMORY_FTS_SPEC]);
         expect(totalChanges()).toBe(before);
         expect(db.inTransaction).toBe(false);
     });
@@ -443,7 +442,7 @@ describe('checkMemoryFtsIntegrity', () => {
         writer.close();
         const readOnly = new Database(file, { readonly: true });
         try {
-            expect(checkMemoryFtsIntegrity(readOnly)).toBeUndefined();
+            expect(checkFtsIntegrity(readOnly, [MEMORY_FTS_SPEC])).toEqual([undefined]);
         } finally {
             readOnly.close();
             rmSync(dir, { recursive: true, force: true });

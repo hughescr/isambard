@@ -31,7 +31,7 @@ interface ChannelRegistryManagerConfig {
  * - warmCache(): Load all channels from the database on startup
  * - Cache-first reads: Check cache before the database
  * - Write-through: Update both cache and the database (a channel upsert refreshes metadata only: it
- *   never writes the cached role, or the mute setting of a stored channel; only the mute and mark methods do)
+ *   never writes the cached role, or the mute setting of a stored channel; only the mute methods change that)
  */
 export class ChannelRegistryManager {
     // In-memory caches
@@ -51,12 +51,8 @@ export class ChannelRegistryManager {
      */
     ready:                           Promise<void>;
     private resolveReady!:           () => void;
-    /**
-     * Registered callbacks that fire each time the ready promise resolves (including after a stop/restart cycle).
-     * Each entry carries a `cancelled` flag that offReady() sets to prevent the callback from firing
-     * even after a `.then()` handler has already been attached to the current ready promise.
-     */
-    private readonly readyCallbacks: { fn: () => void | Promise<void>, cancelled: boolean }[] = [];
+    /** Registered callbacks that fire each time the ready promise resolves (including after a stop/restart cycle). */
+    private readonly readyCallbacks: (() => void | Promise<void>)[] = [];
 
     constructor(config: ChannelRegistryManagerConfig) {
         this.backend = config.backend;
@@ -83,18 +79,20 @@ export class ChannelRegistryManager {
             this.resolveReady = resolve;
         });
         // Re-attach all registered callbacks so they fire on the next hydration cycle.
-        for(const entry of this.readyCallbacks) {
-            void promise.then(() => {
-                if(entry.cancelled) {
-                    return;
-                }
-                // Stryker disable next-line LlmIdentifier: Promise.resolve(entry.fn()) differs only in microtask timing, and only when a callback returns a Promise subclass (native promises are returned as-is by Promise.resolve); no caller passes one, and the order of two rejection logs is not a contract.
-                return entry.fn();
-            }).catch((err: unknown) => {
-                logger.error({ err, msg: 'onReady callback rejected' });
-            });
+        for(const callback of this.readyCallbacks) {
+            this.callWhenReady(promise, callback);
         }
         return promise;
+    }
+
+    /** Calls `listener` once `ready` resolves, and logs its failure. */
+    private callWhenReady(ready: Promise<void>, listener: () => void | Promise<void>): void {
+        void ready.then(() => {
+            // Stryker disable next-line LlmIdentifier: Promise.resolve(listener()) differs only in microtask timing, and only when a listener returns a Promise subclass (native promises are returned as-is by Promise.resolve); no caller passes one, and the order of two rejection logs is not a contract.
+            return listener();
+        }).catch((err: unknown) => {
+            logger.error({ err, msg: 'onReady callback rejected' });
+        });
     }
 
     /**
@@ -109,40 +107,9 @@ export class ChannelRegistryManager {
      * @param callback - Called (without arguments) each time hydration succeeds
      */
     onReady(callback: () => void | Promise<void>): void {
-        const entry = { fn: callback, cancelled: false };
-        this.readyCallbacks.push(entry);
+        this.readyCallbacks.push(callback);
         // Attach to the current pending (or already-resolved) ready promise.
-        // The `cancelled` flag allows offReady() to prevent this handler from firing
-        // even after the .then() has already been queued.
-        void this.ready.then(() => {
-            if(entry.cancelled) {
-                return;
-            }
-            // Stryker disable next-line LlmIdentifier: Promise.resolve(entry.fn()) differs only in microtask timing, and only when a callback returns a Promise subclass (native promises are returned as-is by Promise.resolve); no caller passes one, and the order of two rejection logs is not a contract.
-            return entry.fn();
-        }).catch((err: unknown) => {
-            logger.error({ err, msg: 'onReady callback rejected' });
-        });
-    }
-
-    /**
-     * Unregister a previously registered onReady callback.
-     * Removes the first occurrence of `callback` from the registered list and marks
-     * it cancelled so that any already-queued `.then()` handler will not invoke it.
-     * After unregistration, the callback will not fire on future hydration cycles.
-     * Has no effect if `callback` was never registered.
-     *
-     * @param callback - The callback function to remove
-     */
-    offReady(callback: () => void | Promise<void>): void {
-        // Stryker disable next-line llm: == equals === for two function references, and `|| e.cancelled` is unreachable because offReady sets cancelled and splices that entry in the same synchronous block
-        const idx = this.readyCallbacks.findIndex(e => e.fn === callback);
-        // Stryker disable next-line llm: findIndex returns -1 or >= 0, so `idx > -1` is exactly `idx !== -1`
-        if(idx !== -1) {
-            // Stryker disable next-line llm: dropping the non-null assertion is type-only; `!` is erased at runtime
-            this.readyCallbacks[idx]!.cancelled = true;
-            this.readyCallbacks.splice(idx, 1);
-        }
+        this.callWhenReady(this.ready, callback);
     }
 
     /**
@@ -249,16 +216,6 @@ export class ChannelRegistryManager {
         if(channel.isWellKnown) {
             this.wellKnownCache.delete(channel.isWellKnown);
         }
-    }
-
-    /**
-     * Clear entire cache.
-     * Use for cache reset or during testing.
-     */
-    clearCache(): void {
-        this.channelCache.clear();
-        this.wellKnownCache.clear();
-        this.cacheWarmed = false;
     }
 
     /**
@@ -566,61 +523,6 @@ export class ChannelRegistryManager {
             // Re-throw to inform caller of failure
             throw error;
         }
-    }
-
-    /**
-     * Mark a channel as well-known (admin operation).
-     * Updates both cache and backend.
-     */
-    async markAsWellKnown(channelId: ChannelId, type: WellKnownChannel): Promise<void> {
-        // Update backend
-        await this.backend.markAsWellKnown(channelId, type);
-
-        // Update cache: the role leaves its cached previous holder and the channel takes it. A role
-        // mapping left pointing at a channel that no longer carries that role is harmless:
-        // getWellKnownChannel rejects a cached hit whose record's role differs.
-        for(const cached of this.channelCache.values()) {
-            if(cached.isWellKnown === type) {
-                cached.isWellKnown = undefined;
-            }
-        }
-        const channel = this.channelCache.get(channelId);
-        if(channel) {
-            channel.isWellKnown = type;
-            this.wellKnownCache.set(type, channelId);
-        }
-    }
-
-    /**
-     * Remove well-known designation from a channel (admin operation).
-     * Updates both cache and backend.
-     * If backend update fails, cache is invalidated to prevent inconsistency.
-     */
-    async unmarkAsWellKnown(channelId: ChannelId): Promise<void> {
-        try {
-            // Update backend
-            await this.backend.unmarkAsWellKnown(channelId);
-
-            // Update cache only on success
-            const channel = this.channelCache.get(channelId);
-            if(channel) {
-                // Its role mapping may stay: getWellKnownChannel rejects a hit whose record has no role.
-                channel.isWellKnown = undefined;
-                channel.updatedAt = new Date().toISOString();
-            }
-        } catch (error) {
-            // Invalidate cache to prevent stale data
-            this.invalidateCache(channelId);
-            // Re-throw to inform caller of failure
-            throw error;
-        }
-    }
-
-    /**
-     * Get the home guild ID.
-     */
-    get homeGuild(): GuildId {
-        return this.homeGuildId;
     }
 
     /**

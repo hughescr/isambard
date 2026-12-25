@@ -705,36 +705,6 @@ export class InboxManager {
         });
     }
 
-    /**
-     * Returns the total count of unread messages across all channels.
-     *
-     * @example
-     * ```typescript
-     * console.log(`You have ${inboxManager.totalUnread} unread messages`);
-     * ```
-     */
-    get totalUnread(): number {
-        let total = 0;
-        for(const messages of this.unreadMessages.values()) {
-            total += messages.filter(m => !m.isRead).length;
-        }
-        return total;
-    }
-
-    /**
-     * Checks if there are any unread messages.
-     *
-     * @example
-     * ```typescript
-     * if (inboxManager.hasUnread) {
-     *   console.log('You have unread messages!');
-     * }
-     * ```
-     */
-    get hasUnread(): boolean {
-        return this.totalUnread > 0;
-    }
-
     /** The unread messages of all channels. Take them together with an overview, for {@link recordUnreadReported}. */
     listUnread(): UnreadMessage[] {
         return [...this.unreadMessages.values()].flat().filter(message => !message.isRead);
@@ -743,23 +713,6 @@ export class InboxManager {
     /** Whether there is unread mail of which Izzy does not know yet: see {@link recordUnreadReported}. */
     get hasUnreported(): boolean {
         return this.listUnread().some(message => !this.reported.has(message));
-    }
-
-    /**
-     * Gets the channel name for a channel ID from the metadata cache.
-     * Returns undefined if no metadata is cached for this channel.
-     *
-     * @param channelId - Discord channel ID
-     * @returns Channel name or undefined if not in cache
-     *
-     * @example
-     * ```typescript
-     * const name = inboxManager.getChannelName(channelId);
-     * console.log(name ?? 'Unknown channel');
-     * ```
-     */
-    getChannelName(channelId: ChannelId): string | undefined {
-        return this.channelMetadata.get(channelId)?.channelName;
     }
 
     /**

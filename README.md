@@ -98,7 +98,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    | `zotero-api-key` | `ZOTERO_API_KEY` | Optional. When set, both sessions get the `zotero` MCP server for the shared group library. See [docs/zotero.md](docs/zotero.md) |
    | `database-encryption-key` | `DATABASE_ENCRYPTION_KEY` | Calendars. Encrypts the CalDAV passwords in the database: 32 random bytes in base64. Without a usable key calendars are off and everything else runs. Keep it: a restored database needs it. See [The database encryption key](docs/storage-operations.md#the-database-encryption-key) |
 
-   Every reference in `isambard.op.env` must resolve, so create all seven fields in the 1Password item, even for an integration you do not use, and before you deploy a version that names a new one. To switch off email, leave `EMAIL_USER` empty in `isambard.local.env`. To switch off Bluesky, leave `BSKY_HANDLE` empty there. TypeSafe and Zotero are switched off only by their key. Leave their field empty in 1Password; the loader treats an empty value as not configured. Whether `op run` accepts a reference to a field that exists but is empty is unverified. If `op run` refuses to start, remove that integration's reference line from `isambard.op.env` in this checkout. That is a local edit of a tracked file. It blocks the fast-forward deploy when that file changes upstream, so never commit it. `NODE_ENV`, `LOG_LEVEL` and `PORT` are in neither file: unset, they are `development`, `debug` and `3000`.
+   Every reference in `isambard.op.env` must resolve, so create all seven fields in the 1Password item, even for an integration you do not use, and before you deploy a version that names a new one. To switch off email, leave `EMAIL_USER` empty in `isambard.local.env`. To switch off Bluesky, leave `BSKY_HANDLE` empty there. TypeSafe and Zotero are switched off only by their key. Leave their field empty in 1Password; the loader treats an empty value as not configured. Whether `op run` accepts a reference to a field that exists but is empty is unverified. If `op run` refuses to start, remove that integration's reference line from `isambard.op.env` in this checkout. That is a local edit of a tracked file. It blocks the fast-forward deploy when that file changes upstream, so never commit it.
 
    **Other optional environment variables** (export them in the shell that runs `bun run start`; `bun --no-env-file` does not read `.env`):
    ```bash
@@ -121,7 +121,6 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    | Variable | Needed for |
    |----------|------------|
    | `DISCORD_HOME_GUILD_ID` | Required. The Discord home guild (server) ID |
-   | `DISCORD_APPLICATION_ID` | Required. The Discord application ID of the bot |
    | `ADMIN_DISCORD_USER_ID` | Required, whichever integrations are enabled. The admin's Discord user ID |
    | `ADMIN_DISCORD_CHANNEL_ID` | Required, whichever integrations are enabled. The admin review channel, which receives every outbound approval (email sends, Bluesky replies and DMs, contact changes) |
    | `ISAMBARD_MAIN_MODEL` | Main model; unset means `opus` |

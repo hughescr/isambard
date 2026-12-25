@@ -6,7 +6,7 @@ import { channelIdSchema, userIdSchema } from '@/agent/types';
 import { guildIdSchema, type GuildId  } from '@/config';
 
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- direct re-export from agent/types.ts breaks circular dep (see import above)
-export { channelIdSchema, type ChannelId, userIdSchema, type UserId, createChannelId, createUserId, isChannelId, isUserId } from '@/agent/types';
+export { channelIdSchema, type ChannelId, userIdSchema, type UserId, createChannelId, createUserId } from '@/agent/types';
 export { guildIdSchema, type GuildId } from '@/config';
 
 /** Fixed channel scope for direct messages, which do not have a Discord guild. */
@@ -65,12 +65,4 @@ export type DiscordMessageContext = z.infer<typeof discordMessageContextSchema>;
  */
 export function createGuildId(id: string): GuildId {
     return guildIdSchema.parse(id);
-}
-
-/**
- * Type guard to check if a value is a valid GuildId.
- */
-export function isGuildId(value: unknown): value is GuildId {
-    const result = guildIdSchema.safeParse(value);
-    return result.success;
 }

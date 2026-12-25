@@ -86,11 +86,6 @@ export class InputQueue {
         this.wakeIterator();
     }
 
-    /** Number of messages currently queued but not yet drained. */
-    size(): number {
-        return this.queue.length;
-    }
-
     /**
      * Removes and returns every message queued here but not yet drained by the consumer.
      *

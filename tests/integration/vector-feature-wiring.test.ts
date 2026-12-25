@@ -25,14 +25,14 @@ const encode = (texts: readonly string[]): Promise<storage.EmbedResult> => Promi
 const revisionPorts = { listRevisions: expect.any(Function), getRevision: expect.any(Function) };
 
 const appConfig: Config = {
-    app:     { nodeEnv: 'test', logLevel: 'info', port: 3000 },
+
     agent:   { oauthToken: 'test-oauth-token', mainModel: 'sonnet', fallbackModel: 'sonnet', quota: { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] } },
     session: sessionConfigSchema.parse({}),
     storage: { dbPath: TEST_APP_DB_PATH },
     discord: {
-        botToken:      'test-bot-token',
-        applicationId: '123456789012345678',
-        homeGuildId:   createGuildId('111222333444555666'),
+        botToken: 'test-bot-token',
+
+        homeGuildId: createGuildId('111222333444555666'),
     },
     adminDiscordUserId:    '123456789',
     adminDiscordChannelId: createChannelId('987654321098765432'),
@@ -88,14 +88,14 @@ describe('Vector feature wiring', () => {
 
     it('loadConfig enables vector search by default on the explicitly configured database', () => {
         const environment = {
-            NODE_ENV:                 'test',
-            LOG_LEVEL:                'info',
-            PORT:                     '3000',
-            CLAUDE_CODE_OAUTH_TOKEN:  'tok',
-            ISAMBARD_MAIN_MODEL:      'sonnet',
-            ISAMBARD_FALLBACK_MODEL:  'sonnet',
-            DISCORD_BOT_TOKEN:        appConfig.discord.botToken,
-            DISCORD_APPLICATION_ID:   appConfig.discord.applicationId,
+            NODE_ENV:                'test',
+            LOG_LEVEL:               'info',
+            PORT:                    '3000',
+            CLAUDE_CODE_OAUTH_TOKEN: 'tok',
+            ISAMBARD_MAIN_MODEL:     'sonnet',
+            ISAMBARD_FALLBACK_MODEL: 'sonnet',
+            DISCORD_BOT_TOKEN:       appConfig.discord.botToken,
+
             DISCORD_HOME_GUILD_ID:    appConfig.discord.homeGuildId,
             ADMIN_DISCORD_USER_ID:    appConfig.adminDiscordUserId,
             ADMIN_DISCORD_CHANNEL_ID: appConfig.adminDiscordChannelId,

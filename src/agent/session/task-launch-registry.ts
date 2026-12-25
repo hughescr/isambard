@@ -124,35 +124,12 @@ export function parseTaskNotification(prompt: string): { taskId: string, toolUse
 export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams = {}): TaskLaunchRegistry {
     const { journal, capacity = DEFAULT_TASK_LAUNCH_CAPACITY } = params;
 
+    /** The launches, oldest first: a `Map` keeps the order of first insertion, also when a launch is recorded again. */
     const byTaskId = new Map<string, TaskLaunch>();
     const byToolUseId = new Map<string, string>();
-    /** `taskId`s in insertion order, for FIFO eviction. */
-    const order: string[] = [];
 
     /**
-     * Evicts the oldest entries until the registry is back within `capacity`. Relies on the
-     * invariant `insert`/`forget` maintain: every `taskId` in `order` has exactly one live entry
-     * in `byTaskId`, and vice versa (`insert` only pushes to `order` for a genuinely new
-     * `taskId`; `forget` removes from both `byTaskId`/`byToolUseId` AND splices `order` in the
-     * same call) — so both defensive checks below are unreachable-false in practice, kept only
-     * in case that invariant is ever broken by a future change.
-     */
-    function evictOverCapacity(): void {
-        while(order.length > capacity) {
-            const oldestTaskId = order.shift();
-            if(oldestTaskId === undefined) {
-                break;
-            }
-            const evicted = byTaskId.get(oldestTaskId);
-            byTaskId.delete(oldestTaskId);
-            if(evicted !== undefined) {
-                byToolUseId.delete(evicted.toolUseId);
-            }
-        }
-    }
-
-    /**
-     * Inserts/overwrites `launch` in both indexes and enforces `capacity`. Shared by
+     * Inserts/overwrites `launch` in both indexes, then evicts the oldest launches down to `capacity`. Shared by
      * `record`/`seed`. When `taskId` was already present under a DIFFERENT `toolUseId` (a launch
      * re-recorded with a new tool-use id), the superseded `toolUseId` index entry is removed
      * first — otherwise it would outlive `forget(taskId)` and let a later, unrelated wake query
@@ -160,16 +137,19 @@ export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams 
      */
     function insert(launch: TaskLaunch): void {
         const existing = byTaskId.get(launch.taskId);
-        if(existing === undefined) {
-            order.push(launch.taskId);
-        } else {
+        if(existing !== undefined) {
             // Re-adding the same mapping below is harmless, while removing a
             // superseded tool-use id prevents stale wake routing.
             byToolUseId.delete(existing.toolUseId);
         }
         byTaskId.set(launch.taskId, launch);
         byToolUseId.set(launch.toolUseId, launch.taskId);
-        evictOverCapacity();
+        for(const oldestTaskId of byTaskId.keys()) {
+            if(byTaskId.size <= capacity) {
+                break;
+            }
+            forget(oldestTaskId);
+        }
     }
 
     function record(launch: TaskLaunch): void {
@@ -205,10 +185,6 @@ export function createTaskLaunchRegistry(params: CreateTaskLaunchRegistryParams 
         }
         byTaskId.delete(taskId);
         byToolUseId.delete(launch.toolUseId);
-        // Stryker disable next-line llm: order has unique task IDs, so first/last indexes match; indexOf returns integers with 0 as its sole falsy value, making || 0 an identity.
-        const index = order.indexOf(taskId);
-        // Every byTaskId entry was inserted into order exactly once.
-        order.splice(index, 1);
     }
 
     return { record, lookup, seed, forget };

@@ -4,7 +4,7 @@ import { createChannelId } from '../../../../src/agent/types';
 import { ChannelNotAccessibleError, ChannelNotFoundByIdError, withReaderText } from '../../../../src/errors';
 import { DiscordCapabilityImpl, sendApprovalCard, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
-import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
+import { createOutboxReplayDeliverFn,  deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
 import type { OutboxBackend, OutboxItem } from '../../../../src/services/outbox';
 import { appendDeliveryCode, decodeDeliveryCode, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
@@ -153,7 +153,6 @@ describe('deliveryTokenFor', () => {
         const item = makeOutboxItem({ progress: { attemptCount: 0, deliveryToken: '1234567890abcdefgh' } });
 
         expect(deliveryTokenFor(item, 35)).toBe('iz1234567890abcdefg00000z');
-        expect(deliveryTokenFor(item, 35)).toHaveLength(DELIVERY_TOKEN_MAX_LENGTH);
     });
 
     test('never produces a token longer than Discord\'s 25-character nonce limit', () => {

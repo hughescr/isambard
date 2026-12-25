@@ -42,22 +42,6 @@ export function createUserId(id: string): UserId {
 }
 
 /**
- * Type guard to check if a value is a valid ChannelId.
- */
-export function isChannelId(value: unknown): value is ChannelId {
-    const result = channelIdSchema.safeParse(value);
-    return result.success;
-}
-
-/**
- * Type guard to check if a value is a valid UserId.
- */
-export function isUserId(value: unknown): value is UserId {
-    const result = userIdSchema.safeParse(value);
-    return result.success;
-}
-
-/**
  * Union type representing all possible events from the Agent SDK stream.
  *
  * These events are emitted as the agent processes a query, allowing

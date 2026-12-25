@@ -307,9 +307,20 @@ describe('createTaskLaunchRegistry', () => {
         expect(registry.lookup({ taskId: 'task-200', toolUseId: 'tool-200' })).toBeDefined();
     });
 
-    it('a fractional capacity evicts once length strictly EXCEEDS it, not only once length reaches the next whole number above it', () => {
-        // order.length > capacity is not the same as order.length >= capacity + 1 when capacity
-        // is not a whole number: with capacity 2.5, a length of 3 must already evict (3 > 2.5),
+    it('a launch that is recorded again keeps its place in the order, so it is still the first to be evicted', () => {
+        const registry = createTaskLaunchRegistry({ capacity: 2 });
+        registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));
+        registry.record(launch({ taskId: 'task-2', toolUseId: 'tool-2' }));
+        registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));
+        registry.record(launch({ taskId: 'task-3', toolUseId: 'tool-3' }));
+
+        expect(registry.lookup({ taskId: 'task-1', toolUseId: 'tool-1' })).toBeUndefined();
+        expect(registry.lookup({ taskId: 'task-2', toolUseId: 'tool-2' })).toBeDefined();
+    });
+
+    it('a fractional capacity evicts once the number of launches strictly EXCEEDS it, not only once it reaches the next whole number above it', () => {
+        // size > capacity is not the same as size >= capacity + 1 when capacity
+        // is not a whole number: with capacity 2.5, a size of 3 must already evict (3 > 2.5),
         // even though 3 >= 2.5 + 1 (3.5) is false.
         const registry = createTaskLaunchRegistry({ capacity: 2.5 });
         registry.record(launch({ taskId: 'task-1', toolUseId: 'tool-1' }));

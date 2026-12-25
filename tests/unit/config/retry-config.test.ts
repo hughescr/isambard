@@ -1,8 +1,8 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
     retryConfigSchema,
-    loadRetryConfig,
-    DEFAULT_RETRY_CONFIG
+    loadRetryConfig
+
 } from '@/config/retry-config';
 
 describe('retryConfigSchema', () => {
@@ -106,7 +106,7 @@ describe('loadRetryConfig', () => {
 
         const config = loadRetryConfig();
 
-        expect(config).toEqual(DEFAULT_RETRY_CONFIG);
+        expect(config).toEqual({ claude: { maxAttempts: 2, baseDelayMs: 1000, maxDelayMs: 30_000, backoffMultiplier: 2, jitterFraction: 0.1 } });
     });
 
     test('should return independent default category objects across loader calls', () => {
@@ -116,7 +116,7 @@ describe('loadRetryConfig', () => {
         const second = loadRetryConfig();
         first.claude.maxAttempts = 5;
 
-        expect(second.claude.maxAttempts).toBe(DEFAULT_RETRY_CONFIG.claude.maxAttempts);
+        expect(second.claude.maxAttempts).toBe(2);
     });
 
     test('should override Claude maxAttempts from env var', () => {
@@ -144,7 +144,7 @@ describe('loadRetryConfig', () => {
 
         const config = loadRetryConfig();
 
-        expect(config.claude.maxAttempts).toBe(DEFAULT_RETRY_CONFIG.claude.maxAttempts);
+        expect(config.claude.maxAttempts).toBe(2);
     });
 
     test('should preserve other retry policy fields when overriding', () => {
@@ -153,16 +153,9 @@ describe('loadRetryConfig', () => {
         const config = loadRetryConfig();
 
         expect(config.claude.maxAttempts).toBe(4);
-        expect(config.claude.baseDelayMs).toBe(DEFAULT_RETRY_CONFIG.claude.baseDelayMs);
-        expect(config.claude.maxDelayMs).toBe(DEFAULT_RETRY_CONFIG.claude.maxDelayMs);
-        expect(config.claude.backoffMultiplier).toBe(DEFAULT_RETRY_CONFIG.claude.backoffMultiplier);
-        expect(config.claude.jitterFraction).toBe(DEFAULT_RETRY_CONFIG.claude.jitterFraction);
-    });
-});
-
-describe('DEFAULT_RETRY_CONFIG', () => {
-    test('should match schema defaults', () => {
-        const schemaDefaults = retryConfigSchema.parse({});
-        expect(DEFAULT_RETRY_CONFIG).toEqual(schemaDefaults);
+        expect(config.claude.baseDelayMs).toBe(1000);
+        expect(config.claude.maxDelayMs).toBe(30_000);
+        expect(config.claude.backoffMultiplier).toBe(2);
+        expect(config.claude.jitterFraction).toBe(0.1);
     });
 });

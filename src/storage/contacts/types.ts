@@ -103,14 +103,6 @@ export function createPersonId(id: string): PersonId {
 }
 
 /**
- * Type guard to check if a value is a valid PersonId.
- */
-export function isPersonId(value: unknown): value is PersonId {
-    const result = personIdSchema.safeParse(value);
-    return result.success;
-}
-
-/**
  * Internal fields stored with the contact but stripped before returning to the agent.
  * These hold platform-specific IDs that the agent should never see directly.
  */

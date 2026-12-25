@@ -66,7 +66,7 @@ describe('nextTriggerAfter', () => {
 describe('createPerchScheduler', () => {
     const logger = { info: jest.fn(), debug: jest.fn() };
     const onPerchTrigger = jest.fn();
-    const config: PerchConfig = { enabled: true, timezone: ZONE, intervalMinutes: 60, slotWindowMinutes: 45 };
+    const config: PerchConfig = { enabled: true, timezone: ZONE,  slotWindowMinutes: 45 };
     let scheduler: PerchScheduler;
 
     /** Moves the clock to `iso` and fires every timer that is due by then. */
@@ -105,7 +105,7 @@ describe('createPerchScheduler', () => {
     test('logs the start and each next trigger', () => {
         scheduler.start();
 
-        expect(logger.info.mock.calls).toEqual([[{ timezone: ZONE, intervalMinutes: 60 }, 'Perch scheduler started with one trigger per hour']]);
+        expect(logger.info.mock.calls).toEqual([[{ timezone: ZONE  }, 'Perch scheduler started with one trigger per hour']]);
         // 1319.6 seconds: rounded, not cut off.
         expect(logger.debug.mock.calls).toEqual([[{ delaySeconds: 1320, nextTrigger: '2026-12-01T10:22:00-08:00' }, 'Next perch trigger scheduled']]);
 

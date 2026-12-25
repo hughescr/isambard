@@ -1,6 +1,6 @@
 /**
  * Source-agnostic notification submission seam (Q5 / plan amendments B1-B2): every notification
- * source (health outages — {@link import('./health-notification').createHealthOutageCoalescer} —
+ * source (health changes — {@link import('./health-notification').createHealthNotifier} —
  * email, Bluesky, ...) calls one shared `notify()` rather than hand-rolling its own conductor
  * plumbing, so one dedupe set and one routing decision govern every source.
  *
@@ -25,7 +25,7 @@
  *
  * One notify contract (plan amendment B2): `notify({ source, text, wake, key, at? }): boolean`.
  * `key` is REQUIRED and unique only within its `source`: the bridge owns the namespace, deduping
- * every source (and Q5's own `createHealthOutageCoalescer`) on the `(source, key)` pair, so no
+ * every source (and Q5's own `createHealthNotifier`) on the `(source, key)` pair, so no
  * producer prefixes its keys with its own source tag. The boolean return is `true` once this
  * `(source, key)` has been (or was already) handed to the conductor, and `false` only when
  * delivery could not be attempted right now (see the readiness paragraph above) — a caller with
@@ -85,7 +85,7 @@ export interface NotifyParams {
  * been (or was already, via an earlier call) handed to the conductor, and `false` only when it
  * could not be attempted right now — no conductor attached, or one is attached whose lifecycle
  * cannot accept work (see `createNotificationBridge`'s module doc) — so a caller with its own
- * retry memory (e.g. {@link import('./health-notification').createHealthOutageCoalescer}) knows
+ * retry memory (e.g. {@link import('./health-notification').createHealthNotifier}) knows
  * to try again on the next occurrence instead of treating a dropped notification as delivered.
  * For durable sources, onConsumed fires on a completed turn (even a quiet append must reach one),
  * not at handoff. Repeating a deduped call does not register another callback.
@@ -170,7 +170,7 @@ export function createNotificationBridge(params: CreateNotificationBridgeParams)
         // conductor.submit() would only reject and conductor.appendWithoutTurn() would refuse,
         // and on the wake path the dedupe key below would already be burned by the time that
         // was discovered. Returning `false` here (see the module doc / review finding) lets a
-        // caller with its own "already reported" memory — e.g. the health-outage coalescer —
+        // caller with its own "already reported" memory — e.g. the health notifier —
         // hold off marking this occurrence handled, so the outage is retried on its next
         // occurrence instead of being silently and permanently dropped for the life of the
         // current epoch.

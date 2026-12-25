@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { channelIdSchema, channelScopeSchema } from '../types';
+import { channelIdSchema, channelScopeSchema, type ChannelId, type ChannelScope } from '../types';
 
 /**
  * Well-known channel types that have special meaning in the system.
@@ -43,41 +43,23 @@ export type ChannelStorageRecord = z.infer<typeof channelStorageRecordSchema>;
  * Full channel metadata for runtime use.
  * Merges stored data with channel info from Discord API.
  */
-export const channelMetadataSchema = z.object({
+export interface ChannelMetadata {
     /** Discord channel ID */
-    channelId:    channelIdSchema,
+    channelId:    ChannelId
     /** Channel scope: a guild ID or the direct-message sentinel. */
-    guildId:      channelScopeSchema,
+    guildId:      ChannelScope
     /** Human-readable channel name (from Discord API) */
-    channelName:  z.string().min(1),
+    channelName:  string
     /** Discord user ID of the other person in a DM channel (from Discord API) */
-    recipientId:  z.string().optional(),
+    recipientId?: string | undefined
     /** Whether the channel is muted (from storage) */
-    isMuted:      z.boolean().default(false),
+    isMuted:      boolean
     /** Optional well-known channel designation (from storage) */
-    isWellKnown:  wellKnownChannelSchema.optional(),
+    isWellKnown?: WellKnownChannel | undefined
     /** ISO 8601 timestamp when the channel was first discovered */
-    discoveredAt: z.iso.datetime(),
+    discoveredAt: string
     /** ISO 8601 timestamp when the channel was last seen active */
-    lastSeenAt:   z.iso.datetime(),
+    lastSeenAt:   string
     /** ISO 8601 timestamp when the metadata was last updated */
-    updatedAt:    z.iso.datetime(),
-});
-
-export type ChannelMetadata = z.infer<typeof channelMetadataSchema>;
-
-/**
- * Creates a validated ChannelMetadata object from unknown data.
- * @throws {z.ZodError} If the data is invalid
- */
-export function createChannelMetadata(data: unknown): ChannelMetadata {
-    return channelMetadataSchema.parse(data);
-}
-
-/**
- * Type guard to check if a value is a valid ChannelMetadata.
- */
-export function isChannelMetadata(value: unknown): value is ChannelMetadata {
-    const result = channelMetadataSchema.safeParse(value);
-    return result.success;
+    updatedAt:    string
 }

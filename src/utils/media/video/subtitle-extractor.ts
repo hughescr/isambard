@@ -3,15 +3,7 @@ import { MediaProcessingError } from '@/errors';
 
 /** Parse an HH:MM:SS.mmm timestamp string to seconds. */
 function parseTimestamp(ts: string): number {
-    const parts   = ts.split(':');
-    // Stryker disable next-line StringLiteral: matched timestamp components cannot use this fallback
-    const hours   = Number(parts[0] ?? '0');
-    // Stryker disable next-line StringLiteral: matched timestamp components cannot use this fallback
-    const minutes = Number(parts[1] ?? '0');
-    // Stryker disable next-line StringLiteral: fallback default — never reached for well-formed timestamps
-    const rawSeconds = parts[2] ?? '0';
-    const seconds = Number(rawSeconds.replace(',', '.'));
-    return hours * 3600 + minutes * 60 + seconds;
+    return ts.replace(',', '.').split(':').reduce((total, part) => total * 60 + Number(part), 0);
 }
 
 /** Parse WhisperKit CLI output into a discriminated transcription outcome. */

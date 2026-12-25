@@ -6,15 +6,7 @@ import { VectorIndexError } from '@/errors';
 const pending = `FROM memories m LEFT JOIN memory_embeddings b ON b.memory_id = m.id
     WHERE (m.expires_at IS NULL OR m.expires_at > $nowSeconds)
       AND (b.memory_id IS NULL OR b.content_hash <> m.content_hash OR b.model <> $activeModel)`;
-const orphans = 'FROM memory_vec WHERE memory_id NOT IN (SELECT id FROM memories)';
-
-export function countPendingEmbeddings({ db }: VecDatabase, activeModel: string, nowSeconds: number): number {
-    return db.query<{ n: number }, [{ activeModel: string, nowSeconds: number }]>(`SELECT count(*) AS n ${pending}`).get({ activeModel, nowSeconds })!.n;
-}
-
-export function countOrphanVectors({ db }: VecDatabase): number {
-    return db.query<{ n: number }, []>(`SELECT count(*) AS n ${orphans}`).get()!.n;
-}
+const deleteOrphans = 'DELETE FROM memory_vec WHERE memory_id NOT IN (SELECT id FROM memories)';
 
 interface PendingMemory {
     id:           number
@@ -107,7 +99,7 @@ export function createEmbeddingWorker(options: EmbeddingWorkerOptions): Embeddin
     async function pass(): Promise<void> {
         const { ceiling } = db.query<{ ceiling: number }, []>('SELECT coalesce(MAX(id), 0) AS ceiling FROM memories').get()!;
         if(startup) {
-            immediateTransaction(db, () => db.query(`DELETE ${orphans}`).run());
+            immediateTransaction(db, () => db.query(deleteOrphans).run());
             startup = false;
         }
         // Failed items stay pending; neither they nor newly added ids can extend this walk.

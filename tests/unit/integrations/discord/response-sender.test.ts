@@ -17,7 +17,6 @@ import { WellKnownChannelNotFoundError } from '@/errors/discord';
 import { DiscordCapabilityImpl, type DiscordCapability } from '@/integrations/discord/capability';
 import { ResponseRouter } from '@/integrations/discord/channel-registry/response-router';
 import { DISCORD_MAX_LENGTH } from '@/integrations/discord/messages';
-import { DELIVERY_TOKEN_MAX_LENGTH } from '@/integrations/discord/outbox-replay';
 import { sendEnvelopeResponse } from '@/integrations/discord/response-sender';
 import type { ChannelId } from '@/integrations/discord/types';
 import type { OutboxItem } from '@/services';
@@ -301,7 +300,7 @@ describe('sendEnvelopeResponse', () => {
     });
 
     test('a multi-part offline response persists one complete text row and returns one outbox ID', async () => {
-        const content = 'a'.repeat(maxContentLengthForDeliveryCode('0'.repeat(DELIVERY_TOKEN_MAX_LENGTH), DISCORD_MAX_LENGTH) + 1);
+        const content = 'a'.repeat(maxContentLengthForDeliveryCode('0'.repeat(25), DISCORD_MAX_LENGTH) + 1);
         const { capability, fetch, enqueue } = realCapability(false);
         routeTo(TARGET, content);
 

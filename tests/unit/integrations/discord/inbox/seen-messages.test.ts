@@ -30,11 +30,9 @@ describe('SeenMessages', () => {
         seen.add('c', 0);
         jest.setSystemTime(1000);
         seen.add('d', 0);
-        expect(seen.size).toBe(4);
 
         jest.setSystemTime(1001);
         seen.add('e', 0);
         expect(['a', 'b', 'c', 'd', 'e'].filter(id => seen.has(id))).toEqual(['c', 'd', 'e']);
-        expect(seen.size).toBe(3);
     });
 });

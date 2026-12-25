@@ -5,16 +5,6 @@ import { channelIdSchema, discordSnowflakeSchema } from './discord-ids';
 import { SLOT_CONFIGS } from './perch-slots';
 import { resolveTimezone } from '@/utils';
 
-// Log level enum schema
-const logLevelSchema = z.enum(['debug', 'info', 'warn', 'error']);
-
-// App config: nodeEnv (enum), logLevel (default 'info'), port (coerced number)
-export const appConfigSchema = z.object({
-    nodeEnv:  z.enum(['development', 'production', 'test']),
-    logLevel: logLevelSchema.default('info'),
-    port:     z.coerce.number().int().positive(),
-});
-
 /**
  * Subscription-quota thresholds and the perch ceiling. Percents are 0-100, matching
  * `src/agent/session/ledger.ts`'s `QuotaWindow.utilization` (the SDK's 0-1 fraction is
@@ -126,9 +116,6 @@ export const PresenceConfigSchema = z.object({
      */
     updateThrottleMs: z.number().int().positive().default(12_000), // 12 seconds (Discord rate limit)
 
-    /** Milliseconds to wait before showing idle status after last activity */
-    idleTimeoutMs: z.number().int().positive().default(60_000), // 1 minute
-
     /** How often to refresh idle status text (milliseconds) */
     idleRefreshIntervalMs: z.number().int().positive().default(300_000), // 5 minutes
 
@@ -191,12 +178,11 @@ export const DEFAULT_TASK_BOARD_CONFIG: TaskBoardConfig = {
 
 // Discord config
 export const discordConfigSchema = z.object({
-    botToken:      z.string().min(1),
-    applicationId: z.string().min(1),
-    homeGuildId:   guildIdSchema,
-    presence:      PresenceConfigSchema.optional(),
-    inbox:         inboxConfigSchema.optional(),
-    taskBoard:     TaskBoardConfigSchema.optional(),
+    botToken:    z.string().min(1),
+    homeGuildId: guildIdSchema,
+    presence:    PresenceConfigSchema.optional(),
+    inbox:       inboxConfigSchema.optional(),
+    taskBoard:   TaskBoardConfigSchema.optional(),
 });
 
 // Bluesky config
@@ -232,8 +218,6 @@ export const perchConfigSchema = z.object({
     enabled:               z.boolean().default(true),
     /** Timezone for schedule (default: system timezone) */
     timezone:              z.string().default(resolveTimezone()),
-    /** Minutes between perch triggers (default: 60) */
-    intervalMinutes:       z.number().int().positive().default(60),
     /** Scheduled slot duration in minutes (default: 45) */
     slotWindowMinutes:     z.number().int().positive().default(45),
     /** Grace period after a slot's endsAt before the driver stops the slot, in minutes (default: 2) */
@@ -296,7 +280,6 @@ export const sessionConfigSchema = z.object({
      * lists the tasks still running as cut off.
      */
     reopenTaskWaitMs:        z.number().int().positive().default(120_000),
-    debounceMs:              z.number().int().positive().default(250),
     /** Daily USD spend ceiling that pauses perch (never Discord) once crossed (Q3 / plan amendment B4). Undefined disables the ceiling entirely. */
     dailyCostCeilingUsd:     z.number().positive().optional(),
     /** IANA timezone the daily cost ceiling's local-calendar-day bucket is computed in (default: system timezone), independent of whether perch is configured. */
@@ -305,7 +288,6 @@ export const sessionConfigSchema = z.object({
 
 // Full config schema (planned integrations are optional)
 export const configSchema = z.object({
-    app:                   appConfigSchema,
     agent:                 agentConfigSchema,
     discord:               discordConfigSchema,
     perch:                 perchConfigSchema,

@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { MemorySearchVectors } from '../../../src/agent/memory-content-search';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import { createIndexLayer, createMemoryPath } from '../../../src/storage/memory-tool/types';
+import { pathNamespaceSchema, createMemoryPath } from '../../../src/storage/memory-tool/types';
 import { callSdkTool, getTool, registeredTools, type RegisteredTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { withReaderText } from '@/errors';
@@ -39,7 +39,7 @@ function keywordHit(path: string, excerpt: string, extra: { namespace?: string, 
     return {
         id:        1,
         path:      createMemoryPath(path),
-        namespace: createIndexLayer(extra.namespace ?? path.split('/')[1]),
+        namespace: pathNamespaceSchema.parse(extra.namespace ?? path.split('/')[1]),
         content:   extra.content ?? excerpt,
         excerpt,
     };
@@ -48,7 +48,7 @@ function keywordHit(path: string, excerpt: string, extra: { namespace?: string, 
 function vectorHit(path: string, distance: number, extra: { namespace?: string, content?: string } = {}): storage.MemoryVectorHit {
     return {
         path:      createMemoryPath(path),
-        namespace: createIndexLayer(extra.namespace ?? path.split('/')[1]),
+        namespace: pathNamespaceSchema.parse(extra.namespace ?? path.split('/')[1]),
         content:   extra.content ?? `content of ${path}`,
         distance,
     };

@@ -6,9 +6,9 @@ import { createGuildId } from '@/integrations/discord/types';
 
 describe('createDiscordClient', () => {
     const validConfig: DiscordConfig = {
-        botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-        applicationId: '123456789012345678',
-        homeGuildId:   createGuildId('111222333444555666'),
+        botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+        homeGuildId: createGuildId('111222333444555666'),
     };
 
     /**

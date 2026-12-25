@@ -34,9 +34,6 @@ export const SECRET_ENV_VAR_NAMES = [
  * setting by accident; adding a read means adding its name to one list or the other.
  */
 export const PLAIN_ENV_VAR_NAMES = [
-    'NODE_ENV',
-    'LOG_LEVEL',
-    'PORT',
     'ISAMBARD_MAIN_MODEL',
     'ISAMBARD_FALLBACK_MODEL',
     'AGENT_QUOTA_POLL_INTERVAL_MS',
@@ -45,7 +42,6 @@ export const PLAIN_ENV_VAR_NAMES = [
     'UTRAQUE_ENABLED',
     'ANTHROPIC_BASE_URL',
     'UTRAQUE_REPORT_TIMEOUT_MS',
-    'DISCORD_APPLICATION_ID',
     'DISCORD_HOME_GUILD_ID',
     'PERCH_ENABLED',
     'PERCH_INTERRUPT_GRACE_MINUTES',
@@ -83,31 +79,21 @@ type PlainEnvVarName = (typeof PLAIN_ENV_VAR_NAMES)[number];
 /**
  * One reader over one `EnvSource`, shared by every read the loader makes. The unrestricted
  * `env-var` reader stays inside this function; the loader sees only the two typed accessors.
- * `plain` starts a read of a setting, `secret` returns a secret's value exactly as set: an empty
+ * `plain` starts a read of a setting and counts exactly the empty string as unset, so a template line
+ * without a value gives the default. `secret` returns a secret's value exactly as set: an empty
  * secret needs no special case, since each one is either validated as non-empty or only switches
  * its feature on when it is truthy.
  */
 function envReader(source: EnvSource) {
-    const variables = env.from(source);
     return {
-        plain:  (name: PlainEnvVarName) => variables.get(name),
-        secret: (name: SecretEnvVarName): string | undefined => variables.get(name).asString(),
+        plain: (name: PlainEnvVarName) => {
+            const value = source[name];
+            return env.from({ [name]: value === '' ? undefined : value }).get(name);
+        },
+        secret: (name: SecretEnvVarName): string | undefined => source[name],
     };
 }
 type EnvReader = ReturnType<typeof envReader>;
-
-/** An env var's value, with an empty string counted as unset. */
-function nonEmptyEnv(reader: EnvReader, name: PlainEnvVarName): string | undefined {
-    // Stryker disable next-line LlmNullish: an unset variable reads as undefined, and `?? ''` would turn that into '' which the next line maps straight back to undefined, so the result is identical
-    const value = reader.plain(name).asString();
-    return value === '' ? undefined : value;
-}
-
-/** A positive-integer env var, with an empty string counted as unset (env-var throws on ''). */
-function positiveIntEnv(reader: EnvReader, name: PlainEnvVarName): number | undefined {
-    // Stryker disable next-line LlmNullish: the two reads of the variable agree for any EnvSource that holds values (a plain record, process.env), so once the first read is non-empty asIntPositive() returns a number or throws and never undefined; `?? 0` could differ only for a source whose getter returns different values on successive reads, which is not a source this loader is given.
-    return nonEmptyEnv(reader, name) === undefined ? undefined : reader.plain(name).asIntPositive();
-}
 
 /**
  * The raw draft preview settings (#158). Every one is optional, an empty value counts as unset,
@@ -116,18 +102,18 @@ function positiveIntEnv(reader: EnvReader, name: PlainEnvVarName): number | unde
 function rawEmailPreviewConfig(reader: EnvReader): Record<string, unknown> {
     const allowedLogins = reader.plain('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
     return {
-        mode:            nonEmptyEnv(reader, 'EMAIL_PREVIEW'),
-        port:            nonEmptyEnv(reader, 'EMAIL_PREVIEW_PORT'),
-        publicBaseUrl:   nonEmptyEnv(reader, 'EMAIL_PREVIEW_PUBLIC_BASE_URL'),
-        ttlHours:        nonEmptyEnv(reader, 'EMAIL_PREVIEW_TTL_HOURS'),
-        inboundTtlHours: nonEmptyEnv(reader, 'EMAIL_PREVIEW_INBOUND_TTL_HOURS'),
+        mode:            reader.plain('EMAIL_PREVIEW').asString(),
+        port:            reader.plain('EMAIL_PREVIEW_PORT').asString(),
+        publicBaseUrl:   reader.plain('EMAIL_PREVIEW_PUBLIC_BASE_URL').asString(),
+        ttlHours:        reader.plain('EMAIL_PREVIEW_TTL_HOURS').asString(),
+        inboundTtlHours: reader.plain('EMAIL_PREVIEW_INBOUND_TTL_HOURS').asString(),
         allowedLogins:   allowedLogins?.length ? allowedLogins : undefined,
     };
 }
 
 /** The raw storage settings (#155): the database path, with an empty value counted as unset. */
 function rawStorageConfig(reader: EnvReader): Record<string, unknown> {
-    return { dbPath: nonEmptyEnv(reader, 'ISAMBARD_DB_PATH') };
+    return { dbPath: reader.plain('ISAMBARD_DB_PATH').asString() };
 }
 
 /**
@@ -148,28 +134,22 @@ export function loadStorageDbPath(source: EnvSource = process.env): string {
  * environment is supplied at start by `scripts/start.sh` (`bun run start`), which runs
  * `op run --env-file=isambard.op.env --env-file=isambard.local.env`
  * (the secret references, then the plain settings); every read below goes through the one reader
- * made from `source`. An empty value counts as unset.
+ * made from `source`. An empty setting counts as unset; an empty secret is passed on as it is.
  */
 export function loadConfig(source: EnvSource = process.env): Config {
     const reader = envReader(source);
-    const emailUser = nonEmptyEnv(reader, 'EMAIL_USER');
-    const bskyHandle = nonEmptyEnv(reader, 'BSKY_HANDLE');
+    const emailUser = reader.plain('EMAIL_USER').asString();
+    const bskyHandle = reader.plain('BSKY_HANDLE').asString();
     const bskyAppPassword = reader.secret('BSKY_APP_PASSWORD');
     const typesafeApiKey = reader.secret('TYPESAFE_API_KEY');
     const zoteroApiKey = reader.secret('ZOTERO_API_KEY');
     const emailPassword = reader.secret('EMAIL_PASSWORD');
     const rawConfig = {
-        // Defaults for an unset or empty value: development, debug and port 3000.
-        app: {
-            nodeEnv:  nonEmptyEnv(reader, 'NODE_ENV') ?? 'development',
-            logLevel: nonEmptyEnv(reader, 'LOG_LEVEL') ?? 'debug',
-            port:     nonEmptyEnv(reader, 'PORT') ?? '3000',
-        },
         agent: {
             oauthToken:    reader.secret('CLAUDE_CODE_OAUTH_TOKEN'),
-            mainModel:     nonEmptyEnv(reader, 'ISAMBARD_MAIN_MODEL'),
+            mainModel:     reader.plain('ISAMBARD_MAIN_MODEL').asString(),
             // Left unset, agentConfigSchema supplies the default 'sonnet'.
-            fallbackModel: nonEmptyEnv(reader, 'ISAMBARD_FALLBACK_MODEL'),
+            fallbackModel: reader.plain('ISAMBARD_FALLBACK_MODEL').asString(),
             // Session-peers block 5: quota thresholds and the perch ceiling. Every field is an
             // optional env-var override — left unset, Zod's quotaConfigSchema fills the default.
             quota:         {
@@ -190,14 +170,12 @@ export function loadConfig(source: EnvSource = process.env): Config {
             },
         },
         discord: {
-            botToken:      reader.secret('DISCORD_BOT_TOKEN'),
-            applicationId: nonEmptyEnv(reader, 'DISCORD_APPLICATION_ID'),
-            homeGuildId:   nonEmptyEnv(reader, 'DISCORD_HOME_GUILD_ID'),
+            botToken:    reader.secret('DISCORD_BOT_TOKEN'),
+            homeGuildId: reader.plain('DISCORD_HOME_GUILD_ID').asString(),
             // Discord presence configuration controls how bot status updates are displayed.
             // These values balance responsiveness with API rate limit compliance.
-            presence:      {
+            presence:    {
                 updateThrottleMs:      12_000,       // Throttle Discord API calls to avoid rate limiting (12s cooldown)
-                idleTimeoutMs:         60_000,        // Transition to idle after 1 minute of inactivity
                 idleRefreshIntervalMs: 300_000,       // Refresh idle status every 5 minutes to maintain visibility
                 idleSignals:           {
                     bskyDiscoverEnabled:      true,
@@ -212,7 +190,6 @@ export function loadConfig(source: EnvSource = process.env): Config {
             ? {
                 enabled:               true,
                 timezone:              resolveTimezone(),
-                intervalMinutes:       60,
                 slotWindowMinutes:     45,
                 interruptGraceMinutes: reader.plain('PERCH_INTERRUPT_GRACE_MINUTES').default('2').asIntPositive(),
                 testMode:              reader.plain('PERCH_TEST_MODE_TRIGGER_ON_STARTUP').default('false').asBool()
@@ -231,14 +208,14 @@ export function loadConfig(source: EnvSource = process.env): Config {
             dailyCostCeilingUsd:     reader.plain('SESSION_DAILY_COST_CEILING_USD').asFloatPositive(),
             timezone:                resolveTimezone(),
         },
-        adminDiscordUserId:    nonEmptyEnv(reader, 'ADMIN_DISCORD_USER_ID'),
-        adminDiscordChannelId: nonEmptyEnv(reader, 'ADMIN_DISCORD_CHANNEL_ID'),
+        adminDiscordUserId:    reader.plain('ADMIN_DISCORD_USER_ID').asString(),
+        adminDiscordChannelId: reader.plain('ADMIN_DISCORD_CHANNEL_ID').asString(),
         // Email is on when EMAIL_USER is set; it then needs the password and the API URL.
         email:                 emailUser
             ? {
                 user:           emailUser,
                 password:       emailPassword,
-                wildDuckApiUrl: nonEmptyEnv(reader, 'WILDDUCK_API_URL'),
+                wildDuckApiUrl: reader.plain('WILDDUCK_API_URL').asString(),
                 preview:        rawEmailPreviewConfig(reader),
             }
             : undefined,
@@ -256,10 +233,10 @@ export function loadConfig(source: EnvSource = process.env): Config {
         zotero: zoteroApiKey
             ? {
                 apiKey:             zoteroApiKey,
-                groupId:            positiveIntEnv(reader, 'ZOTERO_GROUP_ID'),
-                userId:             positiveIntEnv(reader, 'ZOTERO_USER_ID'),
-                maxStoredFileBytes: positiveIntEnv(reader, 'ZOTERO_MAX_STORED_FILE_BYTES'),
-                crossrefMailto:     nonEmptyEnv(reader, 'ZOTERO_CROSSREF_MAILTO'),
+                groupId:            reader.plain('ZOTERO_GROUP_ID').asIntPositive(),
+                userId:             reader.plain('ZOTERO_USER_ID').asIntPositive(),
+                maxStoredFileBytes: reader.plain('ZOTERO_MAX_STORED_FILE_BYTES').asIntPositive(),
+                crossrefMailto:     reader.plain('ZOTERO_CROSSREF_MAILTO').asString(),
             }
             : undefined,
         // Vector index config: provide env-var overrides or let Zod fill in all defaults.

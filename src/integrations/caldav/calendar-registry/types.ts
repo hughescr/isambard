@@ -62,7 +62,6 @@ export const calendarRegistryScopeSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('personal'), userId: z.string().min(1) }),
     z.strictObject({ kind: z.literal('shared') }),
 ]);
-export type CalendarRegistryScope = z.infer<typeof calendarRegistryScopeSchema>;
 
 // Full registry record for either scope
 export const calendarRegistryRecordSchema = z.object({

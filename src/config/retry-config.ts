@@ -31,6 +31,3 @@ export function loadRetryConfig(): RetryConfig {
 
     return retryConfigSchema.parse(envOverrides);
 }
-
-// Export default config (useful for testing)
-export const DEFAULT_RETRY_CONFIG: RetryConfig = retryConfigSchema.parse({});

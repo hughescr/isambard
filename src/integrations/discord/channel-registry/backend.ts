@@ -50,32 +50,6 @@ export class ChannelRegistryBackend {
     ) {}
 
     /**
-     * Creates or updates a channel as a whole-record write (its creation time is never rewritten).
-     * A record with a well-known role takes that role from any other channel in the same
-     * transaction; a record without one clears the channel's stored role. Writers that hold
-     * only channel metadata, not the role, use {@link refreshChannelMetadata} instead.
-     */
-    async upsertChannel(record: ChannelStorageRecord): Promise<void> {
-        const result = channelStorageRecordSchema.safeParse(record);
-        if(!result.success) {
-            throw new ValidationError(result.error.issues);
-        }
-
-        const { channelId, guildId, isMuted, isWellKnown, createdAt, updatedAt } = result.data;
-        immediateTransaction(this.db, () => {
-            if(isWellKnown !== undefined) {
-                this.#clearPreviousHolder(channelId, isWellKnown, updatedAt);
-            }
-            this.db.query(`
-                INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
-                VALUES ($channelId, $guildId, $isMuted, $wellKnown, $createdAt, $updatedAt)
-                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope,
-                    is_muted = excluded.is_muted, well_known = excluded.well_known, updated_at = excluded.updated_at
-            `).run({ channelId, guildId, isMuted: isMuted ? 1 : 0, wellKnown: isWellKnown ?? null, createdAt, updatedAt });
-        });
-    }
-
-    /**
      * Refreshes a channel's metadata (scope, update time) for a writer that does not own its settings,
      * such as channel discovery or the DM tracker working from its cached copy. An absent channel is
      * inserted with the given mute flag and no role; an existing channel keeps its mute flag, role and
@@ -112,7 +86,10 @@ export class ChannelRegistryBackend {
     async assignWellKnownChannel(channelId: ChannelId, guildId: ChannelScope, wellKnown: WellKnownChannel): Promise<void> {
         const now = this.now().toISOString();
         immediateTransaction(this.db, () => {
-            this.#clearPreviousHolder(channelId, wellKnown, now);
+            this.db.query(`
+                UPDATE discord_channels SET well_known = NULL, updated_at = $now
+                WHERE well_known = $wellKnown AND channel_id <> $channelId
+            `).run({ channelId, wellKnown, now });
             this.db.query(`
                 INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
                 VALUES ($channelId, $guildId, 0, $wellKnown, $now, $now)
@@ -180,14 +157,6 @@ export class ChannelRegistryBackend {
         this.#setMuted(channelId, 0);
     }
 
-    async markAsWellKnown(channelId: ChannelId, type: WellKnownChannel): Promise<void> {
-        this.#setWellKnown(channelId, type);
-    }
-
-    async unmarkAsWellKnown(channelId: ChannelId): Promise<void> {
-        this.#setWellKnown(channelId, null);
-    }
-
     async deleteChannel(channelId: ChannelId): Promise<void> {
         immediateTransaction(this.db, () => {
             this.db.query('DELETE FROM discord_channels WHERE channel_id = $channelId').run({ channelId });
@@ -203,27 +172,5 @@ export class ChannelRegistryBackend {
                 throw new ItemNotFoundError(channelId);
             }
         });
-    }
-
-    #setWellKnown(channelId: ChannelId, wellKnown: WellKnownChannel | null): void {
-        immediateTransaction(this.db, () => {
-            const updatedAt = this.now().toISOString();
-            if(wellKnown !== null) {
-                this.#clearPreviousHolder(channelId, wellKnown, updatedAt);
-            }
-            const { changes } = this.db.query(`
-                UPDATE discord_channels SET well_known = $wellKnown, updated_at = $updatedAt WHERE channel_id = $channelId
-            `).run({ channelId, wellKnown, updatedAt });
-            if(changes === 0) {
-                throw new ItemNotFoundError(channelId);
-            }
-        });
-    }
-
-    #clearPreviousHolder(channelId: ChannelId, wellKnown: WellKnownChannel, updatedAt: string): void {
-        this.db.query(`
-            UPDATE discord_channels SET well_known = NULL, updated_at = $updatedAt
-            WHERE well_known = $wellKnown AND channel_id <> $channelId
-        `).run({ channelId, wellKnown, updatedAt });
     }
 }

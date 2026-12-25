@@ -7,9 +7,6 @@ export const MEMORY_FTS_TABLE = 'memory_fts';
 /** The triggers that keep the table in step: after insert, after delete, after a real change of path or content. */
 export const MEMORY_FTS_TRIGGERS = ['memory_fts_ai', 'memory_fts_ad', 'memory_fts_au'] as const;
 
-/** Every object of the keyword index; the index is complete only when all of them exist. */
-export const MEMORY_FTS_OBJECTS = [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS] as const;
-
 /** The tokenizer of every keyword index, so a word matches the same way in the live memories and in the revisions. */
 export const FTS_TOKENIZER = 'unicode61 remove_diacritics 2';
 
@@ -167,10 +164,4 @@ export function checkFtsIntegrity(db: Database, specs: readonly FtsIndexSpec[]):
     } finally {
         copy.close();
     }
-}
-
-/** {@link checkFtsIntegrity} for the live memories' keyword index alone. */
-export function checkMemoryFtsIntegrity(db: Database): string | undefined {
-    const [failure] = checkFtsIntegrity(db, [MEMORY_FTS_SPEC]);
-    return failure;
 }

@@ -105,8 +105,8 @@ describe('PresenceManager', () => {
         };
 
         config = {
-            updateThrottleMs:      100, // 100ms throttle for testing
-            idleTimeoutMs:         100,
+            updateThrottleMs: 100, // 100ms throttle for testing
+
             idleRefreshIntervalMs: 200,
         };
     });

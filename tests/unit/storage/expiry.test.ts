@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import * as storage from '@/storage';
-import { createEpochSeconds, epochSecondsSchema, expiresAt, isEpochSeconds } from '@/storage/expiry';
+import { createEpochSeconds, epochSecondsSchema, expiresAt  } from '@/storage/expiry';
 
 describe('storage/expiry', () => {
     test('re-exports the expiry helpers from the storage barrel', () => {
         expect(storage.epochSecondsSchema).toBe(epochSecondsSchema);
         expect(storage.createEpochSeconds).toBe(createEpochSeconds);
-        expect(storage.isEpochSeconds).toBe(isEpochSeconds);
+
         expect(storage.expiresAt).toBe(expiresAt);
     });
 
@@ -21,12 +21,6 @@ describe('storage/expiry', () => {
     test('createEpochSeconds brands a valid value and throws a ZodError otherwise', () => {
         expect(createEpochSeconds(1_700_000_000)).toBe(epochSecondsSchema.parse(1_700_000_000));
         expect(() => createEpochSeconds(-1)).toThrow(z.ZodError);
-    });
-
-    test('isEpochSeconds tells valid from invalid', () => {
-        expect(isEpochSeconds(1_700_000_000)).toBe(true);
-        expect(isEpochSeconds(-1)).toBe(false);
-        expect(isEpochSeconds('1700000000')).toBe(false);
     });
 
     describe('expiresAt', () => {

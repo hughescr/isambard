@@ -31,8 +31,6 @@ export interface PerchConfig {
     enabled:                boolean
     /** Timezone for schedule (default: system timezone) */
     timezone:               string
-    /** Minutes between perch triggers (default: 60) */
-    intervalMinutes:        number
     /** Scheduled slot duration in minutes (default: 45) */
     slotWindowMinutes:      number
     /**

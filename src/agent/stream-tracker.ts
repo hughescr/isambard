@@ -121,14 +121,4 @@ export class StreamTracker {
             sessionId:      this.sessionId,
         };
     }
-
-    /**
-     * Reset all accumulated state back to initial values.
-     */
-    reset(): void {
-        this.thinking = '';
-        this.text = '';
-        this.pendingToolUse = null;
-        this.sessionId = undefined;
-    }
 }

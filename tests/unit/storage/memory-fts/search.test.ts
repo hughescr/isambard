@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:te
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { ensureMemoryFts } from '@/storage/memory-fts/fts-index';
 import { boundExcerpt, EXCERPT_MAX_CHARS, MATCH_CLOSE, MATCH_OPEN, searchMemoryKeywords } from '@/storage/memory-fts/search';
-import { createIndexLayer, createMemoryPath } from '@/storage/memory-tool/types';
+import { pathNamespaceSchema, createMemoryPath } from '@/storage/memory-tool/types';
 
 const OPEN = MATCH_OPEN;
 const CLOSE = MATCH_CLOSE;
@@ -58,7 +58,7 @@ describe('searchMemoryKeywords', () => {
         expect(search('glacier')).toEqual([{
             id,
             path:      createMemoryPath('/state/trip'),
-            namespace: createIndexLayer('state'),
+            namespace: pathNamespaceSchema.parse('state'),
             content:   'we saw a glacier today',
             excerpt:   'we saw a glacier today',
         }]);

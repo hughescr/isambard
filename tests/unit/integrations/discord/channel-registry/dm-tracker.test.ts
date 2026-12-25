@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { Client, DMChannel } from 'discord.js';
 import type { ResolvedUser, UserResolveResult } from '../../../../../src/agent/types';
-import { DMTracker, formatDMChannelName, isDMChannelName } from '../../../../../src/integrations/discord/channel-registry/dm-tracker';
+import { DMTracker, formatDMChannelName  } from '../../../../../src/integrations/discord/channel-registry/dm-tracker';
 import type { ChannelRegistryManager } from '../../../../../src/integrations/discord/channel-registry/manager';
 import { createChannelId, createUserId } from '../../../../../src/integrations/discord/types';
 
@@ -25,36 +25,6 @@ describe('DM Tracker Utilities', () => {
             expect(formatDMChannelName('')).toBe('@');
         });
     });
-
-    describe('isDMChannelName', () => {
-        test('should return true for valid DM channel name', () => {
-            expect(isDMChannelName('@alice')).toBe(true);
-        });
-
-        test('should return true for DM with empty username', () => {
-            expect(isDMChannelName('@')).toBe(true);
-        });
-
-        test('should return false for non-DM channel name', () => {
-            expect(isDMChannelName('general')).toBe(false);
-        });
-
-        test('should return false for empty string', () => {
-            expect(isDMChannelName('')).toBe(false);
-        });
-
-        test('should return false for partial prefix', () => {
-            expect(isDMChannelName('DM')).toBe(false);
-        });
-
-        test('should return false for case variation', () => {
-            expect(isDMChannelName('dm - alice')).toBe(false);
-        });
-
-        test('should return false when the at-sign is not the first character', () => {
-            expect(isDMChannelName('user@example.com')).toBe(false);
-        });
-    });
 });
 
 describe('DMTracker', () => {
@@ -70,48 +40,6 @@ describe('DMTracker', () => {
 
         // Mock Discord.js Client
         mockClient = {} as Client;
-    });
-
-    describe('getDMChannel', () => {
-        beforeEach(() => {
-            tracker = new DMTracker(mockManager, mockClient);
-        });
-
-        test('should return undefined when channel not tracked', () => {
-            const userId = createUserId('123456789');
-
-            const result = tracker.getDMChannel(userId);
-
-            expect(result).toBeUndefined();
-        });
-
-        test('should return channelId when channel is tracked', async () => {
-            const userId = createUserId('123456789');
-            const channelId = createChannelId('987654321');
-            const username = 'alice';
-
-            // Mock Discord.js User and DMChannel
-            const mockDMChannel = {
-                id: channelId,
-            } as unknown as DMChannel;
-
-            const mockUser = {
-                id:       userId,
-                username,
-                createDM: mock(async () => mockDMChannel),
-            } as unknown as { id: string, username: string, createDM: () => Promise<DMChannel> };
-
-            mockClient.users = {
-                fetch: mock(async () => mockUser),
-            } as unknown as typeof mockClient.users;
-
-            // Track the DM first
-            await tracker.trackFromMessage(userId, channelId, username);
-
-            const result = tracker.getDMChannel(userId);
-
-            expect(result).toBe(channelId);
-        });
     });
 
     describe('getOrCreateDM', () => {

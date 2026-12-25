@@ -319,52 +319,6 @@ describe('StreamTracker', () => {
         });
     });
 
-    describe('reset', () => {
-        test('should clear all accumulated state', () => {
-            // Set up: assistant event with thinking + text + tool_use
-            const assistantWithThinking: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'thinking', thinking: 'Some thinking' },
-                        { type: 'text', text: 'Some text' },
-                        {
-                            type:  'tool_use',
-                            id:    'tool_123',
-                            name:  'some_tool',
-                            input: { arg: 'value' },
-                        },
-                    ],
-                },
-            };
-            const systemEvent: SystemEvent = {
-                type:       'system',
-                subtype:    'init',
-                session_id: 'session_xyz',
-            };
-
-            tracker.update(assistantWithThinking);
-            tracker.update(systemEvent);
-
-            // Verify thinking/text/tool state
-            let progress = tracker.getProgress();
-            expect(progress.thinking).toBe('Some thinking');
-            expect(progress.text).toBe('Some text');
-            expect(progress.pendingToolUse).not.toBeNull();
-            expect(progress.sessionId).toBe('session_xyz');
-
-            // Now reset
-            tracker.reset();
-
-            // Verify all state is cleared
-            progress = tracker.getProgress();
-            expect(progress.thinking).toBe('');
-            expect(progress.text).toBe('');
-            expect(progress.pendingToolUse).toBeNull();
-            expect(progress.sessionId).toBeUndefined();
-        });
-    });
-
     describe('getProgress immutability', () => {
         test('should return a copy, not the internal object', () => {
             const event: AssistantEvent = {
@@ -766,21 +720,6 @@ describe('StreamTracker', () => {
                 session_id: 'session_abc123',
             };
             tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(false);
-        });
-
-        test('should return false after reset even if progress was made', () => {
-            const event: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'text', text: 'Some text' },
-                    ],
-                },
-            };
-            tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(true);
-            tracker.reset();
             expect(tracker.hasMeaningfulProgress()).toBe(false);
         });
     });

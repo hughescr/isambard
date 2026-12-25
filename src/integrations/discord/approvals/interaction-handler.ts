@@ -1,6 +1,5 @@
-import { LabelBuilder, ModalBuilder, TextInputBuilder } from '@discordjs/builders';
 import { logger } from '@hughescr/logger';
-import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, EmbedBuilder, TextInputStyle } from 'discord.js';
+import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, EmbedBuilder, LabelBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
 import { CLICK_FAILED, replyPrivately } from './private-reply';
 import type { ApprovalCardRef } from '@/services';

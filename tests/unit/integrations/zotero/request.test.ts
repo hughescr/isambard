@@ -114,7 +114,6 @@ describe('ZoteroRequester construction and URLs', () => {
         await requester.request('GET', ITEMS, { idempotent: true });
 
         expect(calls.map(call => call.url)).toEqual([expected]);
-        expect(requester.groupId).toBe(5);
     });
 
     test.each([0, -1, 1.5, Number.NaN, 2 ** 53, 1e300])('rejects group id %p', (groupId) => {

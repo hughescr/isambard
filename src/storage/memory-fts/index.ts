@@ -7,7 +7,6 @@
 export {
     MEMORY_FTS_TABLE,
     MEMORY_FTS_TRIGGERS,
-    MEMORY_FTS_OBJECTS,
     MEMORY_FTS_SPEC,
     FTS_TOKENIZER,
     inspectFtsIndex,
@@ -15,7 +14,6 @@ export {
     checkFtsIntegrity,
     inspectMemoryFts,
     ensureMemoryFts,
-    checkMemoryFtsIntegrity,
     type FtsIndexSpec,
     type MemoryFtsInspection
 } from './fts-index.js';

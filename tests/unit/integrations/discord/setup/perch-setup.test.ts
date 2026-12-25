@@ -18,9 +18,9 @@ import { setupPerchDriverAndScheduler } from '@/integrations/discord/setup/perch
 type SetupParams = Parameters<typeof setupPerchDriverAndScheduler>[0];
 
 const PERCH_CONFIG: PerchConfig = {
-    enabled:               true,
-    timezone:              'America/Los_Angeles',
-    intervalMinutes:       60,
+    enabled:  true,
+    timezone: 'America/Los_Angeles',
+
     slotWindowMinutes:     45,
     interruptGraceMinutes: 2,
 };

@@ -27,12 +27,12 @@ describe('createDiscordInfrastructure', () => {
     let spies: ReturnType<typeof spyOn>[];
 
     const mockDiscordConfig: DiscordConfig = {
-        botToken:      'test-bot-token',
-        applicationId: 'test-app-id',
-        homeGuildId:   createGuildId('123456789012345678'),
-        presence:      {
-            updateThrottleMs:      5000,
-            idleTimeoutMs:         60_000,
+        botToken: 'test-bot-token',
+
+        homeGuildId: createGuildId('123456789012345678'),
+        presence:    {
+            updateThrottleMs: 5000,
+
             idleRefreshIntervalMs: 300_000,
         },
         inbox: {

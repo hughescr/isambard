@@ -8,7 +8,6 @@
 export {
     MEMORY_REVISIONS_FTS_TABLE,
     MEMORY_REVISIONS_FTS_TRIGGERS,
-    MEMORY_REVISIONS_FTS_OBJECTS,
     MEMORY_REVISIONS_FTS_SPEC,
     inspectMemoryRevisionsFts,
     ensureMemoryRevisionsFts,

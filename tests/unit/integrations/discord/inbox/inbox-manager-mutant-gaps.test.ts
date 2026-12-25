@@ -95,8 +95,7 @@ describe('InboxManager mutation gap contracts', () => {
         await manager.loadUnread();
 
         // The getter sums unread across channels, matching the overview.
-        expect(manager.totalUnread).toBe(2);
-        expect(manager.hasUnread).toBe(true);
+
         const overview = manager.getUnreadOverview();
         expect(overview.totalUnread).toBe(2);
         expect(overview.channels).toHaveLength(2);

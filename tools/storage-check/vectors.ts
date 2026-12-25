@@ -18,8 +18,7 @@ export interface VectorCheckResult {
 
 /** Only reads the ordinary bookkeeping table and memories, even on a connection without sqlite-vec. */
 export function checkVectors(db: Database, { model, nowSeconds = Math.floor(Date.now() / 1000) }: VectorCheckOptions): VectorCheckResult {
-    // The worker's countPendingEmbeddings requires a VecDatabase (issued only after loading
-    // sqlite-vec). Count the complement of that query for all requested models in one statement:
+    // Count the memories that wait for a vector, for all requested models in one statement:
     // live memories minus the ones with a bookkeeping row for that model and the current hash.
     const pending = db.query<PendingCount, { model: string | null, nowSeconds: number }>(`
         WITH models AS (
@@ -37,7 +36,7 @@ export function checkVectors(db: Database, { model, nowSeconds = Math.floor(Date
         FROM models LEFT JOIN fresh ON fresh.model = models.model
         ORDER BY models.model
     `).all({ model: model ?? null, nowSeconds });
-    // countOrphanVectors reads the virtual table. Its actual rows are not inspected here.
+    // Orphans are counted in the bookkeeping table. The rows of the virtual table are not inspected here.
     const { n: orphans } = db.query<{ n: number }, []>(`
         SELECT count(*) AS n FROM memory_embeddings b WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = b.memory_id)
     `).get()!;
