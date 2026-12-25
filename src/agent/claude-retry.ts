@@ -57,7 +57,7 @@ export function classifyClaudeError(error: unknown): ErrorClassification {
     }
 
     // Check for HTTP status errors (includes header-based retry-after)
-    const httpStatus = classifyHttpStatus(error, []);
+    const httpStatus = classifyHttpStatus(error);
     if(httpStatus) {
         return httpStatus;
     }

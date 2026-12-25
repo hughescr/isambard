@@ -1,5 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { chain, isPlainObject } from 'lodash-es';
+import { isPlainObject } from 'lodash-es';
 
 /** Assistant frame emitted by the Claude Agent SDK. */
 export type AssistantFrame = Extract<SDKMessage, { type: 'assistant' }>;
@@ -11,33 +11,6 @@ export type TextBlock = Extract<AssistantContentBlock, { type: 'text' }>;
 export type ThinkingBlock = Extract<AssistantContentBlock, { type: 'thinking' }>;
 /** Tool-use content block from an SDK assistant frame. */
 export type ToolUseBlock = Extract<AssistantContentBlock, { type: 'tool_use' }>;
-
-export function extractAssistantText(message: SDKMessage): string {
-    if(message.type !== 'assistant') {
-        return '';
-    }
-
-    // Stryker disable MethodExpression,ConditionalExpression: Removing the text type filter maps undefined for non-text blocks; changing its predicate to true likewise retains only undefined because only text blocks have text, and compact drops those values before joining.
-    const textBlocks = (message.message.content).filter((block): block is TextBlock => block.type === 'text');
-    // Stryker restore MethodExpression,ConditionalExpression
-    return chain(textBlocks).map('text').compact().join('\n').trim().value();
-}
-
-/**
- * Extract thinking content from an assistant message.
- * @param message SDK message with potential content blocks
- * @returns Extracted thinking text or empty string
- */
-export function extractThinkingContent(message: SDKMessage): string {
-    if(message.type !== 'assistant') {
-        return '';
-    }
-
-    // Stryker disable MethodExpression,ConditionalExpression: Removing the thinking type filter maps undefined for non-thinking blocks; changing its predicate to true likewise retains only undefined because only thinking blocks have thinking, and compact drops those values before joining.
-    const thinkingBlocks = (message.message.content).filter((block): block is ThinkingBlock => block.type === 'thinking');
-    // Stryker restore MethodExpression,ConditionalExpression
-    return chain(thinkingBlocks).map('thinking').compact().join('\n').trim().value();
-}
 
 /**
  * Parsed tool name with module and tool components.
@@ -126,12 +99,4 @@ export function redactSensitiveArgs(input: unknown): unknown {
 
     // Return primitives unchanged
     return input;
-}
-
-/** Extract tool-use blocks from an assistant SDK message. */
-export function extractToolUses(message: SDKMessage): ToolUseBlock[] {
-    if(message.type !== 'assistant') {
-        return [];
-    }
-    return message.message.content.filter((block): block is ToolUseBlock => block.type === 'tool_use');
 }

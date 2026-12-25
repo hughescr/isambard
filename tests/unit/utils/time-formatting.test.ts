@@ -1,108 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import {
-    formatRelativeTime,
-    formatMemoryTimestamp,
-    formatShortRelativeTime,
-    formatEnvelopeStamp
-} from '@/utils/time';
-
-describe('formatRelativeTime', () => {
-    const baseDate = new Date('2025-01-15T12:00:00.000Z');
-
-    test.each([
-        ['same time', baseDate, 'just now'],
-        ['59 seconds ago', new Date('2025-01-15T11:59:01.000Z'), 'just now']
-    ])('should return "%s" for %s', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test.each([
-        [1, new Date('2025-01-15T11:59:00.000Z'), '1 minute ago'],
-        [59, new Date('2025-01-15T11:01:00.000Z'), '59 minutes ago']
-    ])('should return "%d minutes ago" for %d minutes', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test.each([
-        [1, new Date('2025-01-15T11:00:00.000Z'), '1 hour ago'],
-        [23, new Date('2025-01-14T13:00:00.000Z'), '23 hours ago']
-    ])('should return "%d hours ago" for %d hours', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test.each([
-        [1, new Date('2025-01-14T12:00:00.000Z'), '1 day ago'],
-        [6, new Date('2025-01-09T12:00:00.000Z'), '6 days ago']
-    ])('should return "%d days ago" for %d days', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test.each([
-        [1, new Date('2025-01-08T12:00:00.000Z'), '1 week ago'],
-        [4, new Date('2024-12-18T12:00:00.000Z'), '4 weeks ago']
-    ])('should return "%d weeks ago" for %d weeks', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test('should transition from weeks to months at 5 weeks (35 days)', () => {
-        // 35 days = 5 weeks = WEEKS_THRESHOLD, should transition to months
-        const date = new Date('2024-12-11T12:00:00.000Z');
-        expect(formatRelativeTime(date, baseDate)).toBe('1 month ago');
-    });
-
-    test.each([
-        [1, new Date('2024-12-15T12:00:00.000Z'), '1 month ago'],
-        [11, new Date('2024-02-15T12:00:00.000Z'), '11 months ago']
-    ])('should return "%d months ago" for %d months', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test.each([
-        [1, new Date('2024-01-15T12:00:00.000Z'), '1 year ago'],
-        [2, new Date('2023-01-15T12:00:00.000Z'), '2 years ago']
-    ])('should return "%d years ago" for %d years', (_, date, expected) => {
-        expect(formatRelativeTime(date, baseDate)).toBe(expected);
-    });
-
-    test('should use current time when now is not provided', () => {
-        const recentDate = new Date(Date.now() - 30_000);
-        expect(formatRelativeTime(recentDate)).toBe('just now');
-    });
-});
-
-describe('formatMemoryTimestamp', () => {
-    const baseDate = new Date('2025-01-15T12:00:00.000Z');
-
-    test('should format timestamp with relative time and ISO string', () => {
-        const updatedAt = '2025-01-13T10:00:00.000Z';
-        const result = formatMemoryTimestamp(updatedAt, baseDate);
-        expect(result).toBe('(2 days ago, 2025-01-13T10:00:00.000Z)');
-    });
-
-    test('should use current time when now is not provided', () => {
-        const recentDate = new Date(Date.now() - 30_000).toISOString();
-        const result = formatMemoryTimestamp(recentDate);
-        expect(result).toMatch(/^\(just now, /);
-    });
-
-    test('should format with local + UTC when timezone is provided', () => {
-        const updatedAt = '2025-01-13T10:00:00.000Z';
-        const result = formatMemoryTimestamp(updatedAt, baseDate, 'America/Los_Angeles');
-        expect(result).toBe('(2 days ago, 2025-01-13T02:00:00 America/Los_Angeles | UTC: 2025-01-13T10:00:00.000Z)');
-    });
-
-    test('should show correct local time for different timezones', () => {
-        const updatedAt = '2025-01-13T14:30:45.000Z';
-
-        // UTC+9 (Tokyo)
-        const tokyoResult = formatMemoryTimestamp(updatedAt, baseDate, 'Asia/Tokyo');
-        expect(tokyoResult).toBe('(1 day ago, 2025-01-13T23:30:45 Asia/Tokyo | UTC: 2025-01-13T14:30:45.000Z)');
-
-        // UTC+0 (London)
-        const londonResult = formatMemoryTimestamp(updatedAt, baseDate, 'Europe/London');
-        expect(londonResult).toBe('(1 day ago, 2025-01-13T14:30:45 Europe/London | UTC: 2025-01-13T14:30:45.000Z)');
-    });
-});
+import { formatShortRelativeTime, formatEnvelopeStamp } from '@/utils/time';
 
 describe('formatShortRelativeTime', () => {
     const baseDate = new Date('2025-01-15T12:00:00.000Z');
@@ -195,13 +92,13 @@ describe('formatEnvelopeStamp', () => {
     });
 });
 
-describe('formatRelativeTime fractional-unit boundaries', () => {
+describe('formatShortRelativeTime fractional-unit boundaries', () => {
     test.each([
-        ['seconds', new Date('2025-07-01T11:59:00.500Z'), new Date('2025-07-01T12:00:00.000Z'), 'just now'],
-        ['minutes', new Date('2025-07-01T11:58:30.000Z'), new Date('2025-07-01T12:00:00.000Z'), '1 minute ago'],
-        ['hours', new Date('2025-07-01T10:30:00.000Z'), new Date('2025-07-01T12:00:00.000Z'), '1 hour ago'],
-        ['years', new Date('2024-01-01T00:00:00.000Z'), new Date('2025-07-01T00:00:00.000Z'), '1 year ago'],
+        ['seconds', new Date('2025-07-01T11:59:00.500Z'), new Date('2025-07-01T12:00:00.000Z'), 'now'],
+        ['minutes', new Date('2025-07-01T11:58:30.000Z'), new Date('2025-07-01T12:00:00.000Z'), '1m ago'],
+        ['hours', new Date('2025-07-01T10:30:00.000Z'), new Date('2025-07-01T12:00:00.000Z'), '1h ago'],
+        ['years', new Date('2024-01-01T00:00:00.000Z'), new Date('2025-07-01T00:00:00.000Z'), '1y ago'],
     ])('rounds fractional %s elapsed time down', (_, date, now, expected) => {
-        expect(formatRelativeTime(date, now)).toBe(expected);
+        expect(formatShortRelativeTime(date, now)).toBe(expected);
     });
 });

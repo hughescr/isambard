@@ -70,14 +70,3 @@ export function buildMultimodalContent(
 
     return blocks;
 }
-
-/**
- * Check if images array contains any images.
- *
- * @param images Optional array of fetched images
- * @returns true if images array is non-empty, false otherwise
- */
-export function hasImages(images?: PlatformImage[]): boolean {
-    // Stryker disable next-line llm: images is typed PlatformImage[] | undefined, so `!= null` and the extra `!== null` conjunct agree with `!== undefined` on undefined and on every array; only a type-forbidden null differs.
-    return images !== undefined && images.length > 0;
-}

@@ -57,7 +57,6 @@ export {
 
 export {
     retryAsync,
-    retryAsyncGenerator,
     retryPolicySchema,
     setupRetryContext,
     calculateDelay,
@@ -67,7 +66,6 @@ export {
     classifyHttpStatus,
     type ErrorClassification,
     type ErrorClassifier,
-    type RetryLogger,
     type RetryDeps,
     type RetryPolicy
 } from './retry';
