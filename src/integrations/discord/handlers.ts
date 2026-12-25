@@ -13,7 +13,7 @@ import { isUnknownMessageError } from './outbox-replay';
 import { sendEnvelopeResponse } from './response-sender';
 import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
-import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type DiscordQueryEnvelope, type TimeHeaderProvider, type TurnResult } from '@/agent';
+import { buildDiscordEnvelope, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type DiscordQueryEnvelope, type TimeHeaderProvider, type TurnResult } from '@/agent';
 import { raceDeadline } from '@/services';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
@@ -182,10 +182,9 @@ export interface PerchRoutingDeps {
     /**
      * Session-peers block 4: renders the perch-channel envelope's time header, called with the
      * author's resolved timezone. The composition root supplies the perch role's provider (which
-     * appends the ambient other-session/quota lines); omitted, this falls back to the bare
-     * `formatTimeHeader`, exactly as before that block.
+     * appends the ambient other-session/quota lines).
      */
-    timeHeader?:       TimeHeaderProvider
+    timeHeader:        TimeHeaderProvider
 }
 
 /**
@@ -484,8 +483,7 @@ async function buildPerchEnvelope(message: Message, perch: PerchRoutingDeps): Pr
         isDM:        false,
         now:         new Date(),
         timezone,
-        // Stryker disable next-line llm: timeHeader is a function or undefined, so ?? and || are identical.
-        timeHeader:  (perch.timeHeader ?? formatTimeHeader)(timezone),
+        timeHeader:  perch.timeHeader(timezone),
     });
 }
 
