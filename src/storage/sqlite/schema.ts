@@ -1,14 +1,12 @@
 /**
  * The SQLite schema of Izzy's storage (#155): every store's tables, and the schema's versioning.
  *
- * `PRAGMA user_version` holds the schema version. Each version is one step; pending steps and the
- * version change run in one `BEGIN IMMEDIATE` transaction, so a failed step leaves the file at its
- * old version. A schema change makes no copy of the file: the backup is Time Machine. Once a file
- * has been migrated, an older build refuses it as too new, so going back to older code means
- * restoring the database from a backup.
+ * Pending steps and the change of `PRAGMA user_version` run in one transaction, so a failed step leaves
+ * the file at its old version. A schema change makes no copy of the file: the backup is Time Machine.
+ * An older build refuses a migrated file, so going back to older code means restoring a backup.
  *
- * The two vector tables (`memory_vec`, `memory_embeddings`) are not here: they are created by the vector feature whenever it is
- * enabled and they are missing, independently of the schema version.
+ * The two vector tables (`memory_vec`, `memory_embeddings`) are not here: the vector feature creates
+ * them when it is enabled, independently of the schema version.
  */
 import type { Database } from 'bun:sqlite';
 import { immediateTransaction, refuseThenable } from './transaction';

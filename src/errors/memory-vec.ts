@@ -46,13 +46,9 @@ interface RequiredLlamaCppRelease {
 }
 
 /**
- * Error thrown when the llama.cpp release node-llama-cpp loaded is not known to
- * support Qwen3 non-causal embedding correctly: it comes from a repo other than
- * upstream llama.cpp, or predates the fix (requires ≥ b8950 or ≥ v0.1.0).
- *
- * Remediation: node-llama-cpp's own prebuilt binaries are new enough, so clear
- * any llama.cpp source download that overrides them, or upgrade node-llama-cpp:
- *   bunx node-llama-cpp source clear
+ * Error thrown when the llama.cpp release that node-llama-cpp loaded is not known to
+ * support Qwen3 non-causal embedding correctly. The message says how to repair that.
+ * `src/storage/memory-vec/version-check.ts` holds the rule.
  */
 export class IncompatibleLlamaCppError extends MemoryVecError {
     declare public readonly context: {

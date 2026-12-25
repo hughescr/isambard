@@ -42,11 +42,8 @@ export interface BskyEmbedExternal {
 /**
  * Normalized embedded record (forwarded/quoted post).
  *
- * Note: facets from the quoted post's record value are not extracted.
- * Facet normalization requires async DID→handle resolution, but embedded
- * records are normalized synchronously within the embed chain.
- * The raw text is provided as-is; consumers should use the `text` field
- * for display without expecting resolved @mentions.
+ * It has no facets, so do not expect resolved @mentions: that needs an async DID→handle lookup, and
+ * embeds are normalized synchronously.
  */
 export interface BskyEmbeddedRecord {
     uri:          string

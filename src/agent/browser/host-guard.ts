@@ -1,12 +1,7 @@
 /**
- * Browser URL Host Guard
- *
- * Validates the URL given against a security policy before navigation, not
- * redirects or name resolution. Rejects dangerous schemes and literal
- * loopback/private IPs and cloud metadata endpoints, and enforces optional allowlists.
- *
- * Returns a discriminated union — callers use type narrowing. Does NOT throw.
- * The MCP tool layer converts { ok: false } results to mcpErrorResult().
+ * The check of a URL before the browser or a fetch opens it. {@link validateUrl} sees only the URL
+ * that it is given, not redirects or name resolution: {@link checkResolvedAddress} checks an address
+ * that a name resolved to.
  */
 import { BlockList, isIP } from 'node:net';
 import type { BrowserHostPolicy } from './types';
@@ -106,10 +101,9 @@ const MALFORMED_ADDRESS = 'resolver returned a malformed address';
  * Checks one DNS answer against the same range logic as {@link validateUrl}.
  *
  * The range checks assume the URL parser's normalised form (`::ffff:7f00:1`), but a resolver can
- * return `::ffff:127.0.0.1` or `0:0:0:0:0:0:0:1` verbatim. So the answer is canonicalised first,
- * exactly as `validateUrl` sees an IP literal: IPv4 only in strict dotted-decimal form, IPv6
- * through the URL parser. Zone ids, hostnames and anything else are rejected as malformed. The
- * returned `address` is the canonical string that was checked, so callers pin what they validated.
+ * return `::ffff:127.0.0.1` or `0:0:0:0:0:0:0:1` verbatim, so the answer is put in that form first.
+ * Zone ids, hostnames and anything else are malformed. Callers must connect to the returned
+ * `address`, which is the string that was checked, not to `raw`.
  */
 export function checkResolvedAddress(raw: string): ResolvedAddressResult {
     let canonical = raw;
@@ -132,13 +126,8 @@ export function checkResolvedAddress(raw: string): ResolvedAddressResult {
 // ============================================================================
 
 /**
- * Validate a URL string against the browser security policy.
- *
- * Returns { ok: true, url } on success, or { ok: false, reason } on failure.
- * Never throws.
- *
- * @param rawUrl - The URL string to validate.
- * @param policy - Optional host policy (allowlist patterns).
+ * Checks a URL against the browser policy: its scheme, literal loopback, private and metadata
+ * addresses, and the optional allowlist. Never throws.
  */
 
 export function validateUrl(rawUrl: string, policy: BrowserHostPolicy): ValidateUrlResult {

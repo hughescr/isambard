@@ -148,18 +148,15 @@ function urlProperties(url: URL): string[] {
  * Find links that are not what they look like, in the text Izzy reads, where a link is
  * `label [url]`:
  * - the words just before the bracket (same line, after any earlier bracketed URL) name a host
- *   that is not the URL's host: the host names are compared exactly, after the WHATWG `URL` parse
- *   (so a name written with accented letters compares in its punycode form), lower case, without a
- *   leading "www." or a trailing dot;
+ *   that is not the URL's host. Both are compared in punycode, without a leading "www." or a
+ *   trailing dot;
  * - the URL, bracketed or bare, has a user name or password, a raw IP address host, or a punycode
  *   host name;
  * - a URL over 2 048 units is not parsed: it is reported as too long to check.
- * A bracketed URL may have spaces just inside the brackets. A URL that does not parse is skipped.
- * At most 500 findings are listed; one `analysis-incomplete` finding counts the rest.
+ * A URL that does not parse is skipped. At most 500 findings are listed; one `analysis-incomplete`
+ * finding counts the rest.
  *
- * Linear in the body: one pass over the `scheme://` starts, and the label of a link is searched for
- * its line break only within the text since the previous bracketed URL, so no stretch of text is
- * searched twice.
+ * It must stay linear in the body, so no stretch of text may be searched twice.
  */
 export function findLinkFindings(body: string): Finding[] {
     const cap = createFindingCap();

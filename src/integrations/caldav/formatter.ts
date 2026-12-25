@@ -3,13 +3,9 @@ import { dayOrderMs, displayDay, resolveToInstant } from './time-range';
 import type { CalendarEvent, CalendarTimeRange, FailedCalendarEvent, UnreadCalendars } from './types';
 
 /**
- * Format calendar events for context injection.
- * Groups by day, shows relative timing, includes all details since events are small.
+ * Format calendar events for the model's context, by day, with all details, since events are small.
  *
- * @param events - Calendar events to format
- * @param now - Current time reference
  * @param displayTimezone - IANA zone the agenda is rendered in (Izzy's local zone for perch context, the viewer's for a DM)
- * @returns Formatted calendar context string
  */
 export function formatCalendarContext(
     events:          CalendarEvent[],
@@ -173,13 +169,9 @@ export function formatUnparsedEventsNote(failed: readonly FailedCalendarEvent[])
 
 /**
  * The one-line note that says which calendars an agenda leaves out, so that a gap is never taken
- * for an empty or cancelled schedule. It holds only the user-entered calendar and server labels,
- * on one line, never the failure reason, which can carry a URL or credentials. Each distinct label
- * is named once: several users can share a calendar, and different calendars can share a label, so
- * the note gives no count.
- *
- * @param unread - What the read could not cover
- * @returns The note, or `undefined` when every calendar was read
+ * for an empty or cancelled schedule; `undefined` when every calendar was read. It must not hold the
+ * failure reason, which can carry a URL or credentials. It gives no count, because several users can
+ * share a calendar and different calendars can share a label.
  */
 export function formatUnreadCalendarsNote(unread: UnreadCalendars): string | undefined {
     if(unread === 'all') {

@@ -1,11 +1,6 @@
 /**
- * Sign-bit packing: converts float32 vectors to packed binary (ubinary) format.
- *
- * Each positive value becomes a 1-bit, each non-positive value becomes a 0-bit.
- * Bits are packed MSB-first within each byte.
- *
- * This matches the ubinary format used by FAISS and common ANN libraries.
- * 1024 floats → 128 bytes (1024 bits).
+ * Packs float32 vectors into the ubinary format that FAISS and common ANN libraries use: a positive
+ * value is a 1-bit, any other a 0-bit, most significant bit first. 1024 floats → 128 bytes.
  */
 
 import { InvariantViolationError } from '@/errors';
@@ -13,13 +8,9 @@ import { InvariantViolationError } from '@/errors';
 const BIT_POSITIONS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 
 /**
- * Packs sign bits from a float32 array into a compact Uint8Array.
+ * Packs the sign bits of `batchSize` vectors that lie one after another in `input`.
  *
- * @param input - Float32Array with layout [batch_0_dim_0, ..., batch_0_dim_{dim-1}, batch_1_dim_0, ...]
- * @param batchSize - Number of vectors in the batch
- * @param dim - Dimensionality of each vector (must be a multiple of 8)
- * @returns Uint8Array of length (batchSize * dim / 8)
- * @throws Error if dim is not a positive multiple of 8
+ * @throws {InvariantViolationError} if `dim` is not a positive multiple of 8
  */
 export function packSignBits(input: Float32Array, batchSize: number, dim: number): Uint8Array {
     const bytesPerVector = dim / 8;

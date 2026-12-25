@@ -35,15 +35,8 @@ function unavailableFromHealth(healthRegistry: Pick<ServiceHealthRegistry, 'getS
 }
 
 /**
- * Creates an MCP server for fetching cross-platform person context.
- *
- * Provides one tool:
- * - getPersonContext: fetches interaction history across all connected platforms for a named person
- *
- * The tool returns a JSON object with the matched contact, the formatted history string
- * (null when nothing was observed), and a coverage block naming the platforms consulted,
- * failed, not configured, or not applicable, so "no history" is distinguishable from
- * "could not look".
+ * Creates the MCP server with the tool that fetches a person's history on all platforms. Its answer
+ * always says which platforms were read, so that "no history" can be told from "could not look".
  */
 export function createPersonContextMCPServer(options: PersonContextMCPServerOptions) {
     const { coordinator, healthRegistry } = options;

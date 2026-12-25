@@ -1,11 +1,9 @@
 /**
- * The `zotero` MCP server (#157, design §8): eleven tools over the shared Zotero group library
- * "Izzy-Craig Collab". The client can reach only that group, has no DELETE verb, writes in batches,
- * and checks versions on every overwrite, so a stale edit is reported as a conflict rather than
- * overwriting Craig's change. Deleting means moving to the group Trash, which Craig can restore from.
+ * The `zotero` MCP server (#157): tools over the shared Zotero group library "Izzy-Craig Collab". A
+ * stale edit is reported as a conflict and never overwrites Craig's change. Deleting means moving to
+ * the group Trash, which Craig can restore from.
  *
- * There is no health guard: Zotero is a stateless HTTPS API, so each call reports its own typed
- * error (design §8.3).
+ * There is no health guard: Zotero is a stateless HTTPS API, so each call reports its own error.
  */
 
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';

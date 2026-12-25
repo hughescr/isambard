@@ -23,17 +23,9 @@ function stripInternal(contact: Contact): Omit<Contact, '_internal'> {
 }
 
 /**
- * Creates an MCP server for contact/address book operations.
- *
- * Provides tools for:
- * - Looking up contacts by any identifier (name, email, handle, etc.)
- * - Looking up a specific platform identifier for a contact
- * - Requesting creation of a new contact (routes to admin for approval)
- * - Requesting update to an existing contact (routes to admin for approval)
- * - Listing all known contacts
- *
- * All results strip the `_internal` field so Izzy never sees Discord user IDs
- * or Bluesky DIDs directly — those are internal implementation details.
+ * Creates the MCP server with the contact tools. A new or changed contact is only requested: an admin
+ * approves it. Every result must leave out `_internal`, so that Izzy never sees Discord user ids or
+ * Bluesky DIDs.
  */
 export function createContactsMCPServer(options: ContactsMCPServerOptions) {
     const { backend, sendContactApprovalRequest } = options;

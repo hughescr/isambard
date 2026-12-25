@@ -1,20 +1,14 @@
 /**
  * Opening the SQLite database (#155).
  *
- * `openDatabase` creates the parent directory (mode 0700) and the file (mode 0600, exclusively)
- * when absent; SQLite gives the `-wal` and `-shm` files the database file's mode. It then refuses
- * to open when the directory, the file or an existing `-wal`/`-shm` file has any group or other
- * permission bit set (the file holds private data), naming the `chmod` that fixes
- * it; it never changes the mode of anything that already existed. Every connection then sets,
- * in this order: `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = FULL`,
- * `fullfsync = ON` (a real disk flush per commit on macOS), `foreign_keys = ON`. The open fails
- * closed with guidance specific to the reason when WAL cannot be set, when `quick_check` or
- * `foreign_key_check` reports a problem or cannot run, or when the file's schema is newer than
- * the code knows; otherwise the schema is brought up to date.
+ * The file holds private data, so a directory, file or `-wal`/`-shm` file that is open to other users
+ * is refused, with the `chmod` that fixes it; the mode of anything that already existed is never
+ * changed. SQLite gives the `-wal` and `-shm` files the database file's mode.
  *
- * `:memory:` (tests) is the one explicit exception, keyed on the path: no file is prepared or
- * checked, and its journal mode is `memory`, which cannot be WAL. A real file that does not report
- * `wal` is refused.
+ * The open also fails when WAL cannot be set, when a check reports a problem or cannot run, or when
+ * the file's schema is newer than the code knows. `fullfsync` is on because only that gives a real
+ * disk flush per commit on macOS. `:memory:` (tests) is the one exception: it has no file to check, and
+ * its journal mode cannot be WAL.
  *
  * Connections use bun:sqlite's strict mode: named parameters bind without their prefix, and a
  * missing parameter is an error instead of NULL.

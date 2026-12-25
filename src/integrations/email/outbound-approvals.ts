@@ -68,29 +68,23 @@ const DECIDED = 'The draft was already approved or rejected';
 const NO_ANSWER = `no answer within ${FINGERPRINT_READ_TIMEOUT_MS / 1000}s`;
 
 /**
- * The outbound-email approval operations an admin decision triggers, independent of the UI
- * that collected the decision (the Discord adapter lives in src/integrations/discord/approvals).
- * Inputs are draft UIDs and decisions, never interactions.
+ * What an admin's decision about an outbound email does, independent of the UI that collected it.
  *
- * This class is the only writer of an existing draft's WildDuck metaData (#158). WildDuck
- * replaces metaData wholesale, so every write — the approval marker, the rejection and
- * `supersededBy` — runs under the draft's key `email-draft:<uid>` on the shared gate
- * (taken here, except for `supersededBy`, whose caller — the amend — already holds it) and
- * merges into a read taken inside that lock, never into an earlier snapshot. Decisions read
- * and write under the same key, so of two decisions for one UID — from one card or two — the
- * first wins and the second sees it.
+ * This class must stay the only writer of an existing draft's WildDuck metaData (#158). WildDuck
+ * replaces metaData wholesale, so every write must run under the draft's key `email-draft:<uid>` on
+ * the shared gate (taken here, except for `supersededBy`, whose caller, the amend, already holds it)
+ * and merge into a read taken inside that lock. So of two decisions for one UID the first wins and
+ * the second sees it.
  */
 export class EmailOutboundApprovals {
     constructor(private readonly deps: EmailOutboundApprovalsDeps) {}
 
     /**
-     * Approve the send of draft `uid`, holding its lock from the read through the row write:
-     * refuse when the draft is gone, superseded, lacks its fingerprint or is already decided;
-     * otherwise mark the draft approved in its metaData FIRST, then record the `email_send` row
-     * (id = the marker's actionId) carrying the fingerprint and the approval card. A marker left
-     * by a failed row write is resumed by the next approve with the same actionId (only when no
-     * row exists), or cleared by a reject. The rate limiter is not charged: the admin's manual
-     * approval is itself the rate control for non-allowlisted sends.
+     * Approve the send of draft `uid`, holding its lock from the read through the row write. The draft
+     * is marked approved in its metaData FIRST, then the `email_send` row is recorded with the
+     * marker's actionId as its id. When the row write fails, the marker stays: the next approve goes on
+     * with the same actionId, and a reject clears it. The rate limiter is not charged, because the
+     * admin's approval is itself the rate control.
      */
     async approveSend(uid: number, via: EmailApprovalRoute, card: ApprovalCardRef): Promise<ApproveSendResult> {
         return this.withDraftLock(uid, async (): Promise<ApproveSendResult> => {

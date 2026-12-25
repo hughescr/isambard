@@ -48,14 +48,10 @@ export interface SingleFlightLoop<T> {
 }
 
 /**
- * A polling loop whose passes never overlap. Every pass — timer, wake or manual `runOnce()` —
- * starts in `beginRun()`, which is only reached after checking that no pass is in flight and
- * which records the new pass in the same synchronous step, so no timer, wake, start/stop or
- * caller can slip a second pass in between. The in-flight marker is cleared only when that pass
- * has settled. Every other trigger that finds a pass in flight only asks for a rerun, and every
- * pass — whoever started it — ends in `settle()`, which turns that request into an immediate
- * timer or, failing that, keeps the poll timer armed. `arm()` clears the previous timer before
- * setting a new one, so at most one timer is ever pending.
+ * A polling loop whose passes never overlap. To keep that true, the check that no pass is in flight and
+ * the start of the new one in `beginRun()` must stay in one synchronous step. A trigger that finds a
+ * pass in flight only asks for a rerun, which `settle()` starts when that pass ends. At most one timer
+ * is ever pending.
  */
 export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): SingleFlightLoop<T> {
     const { run, baseIntervalMs, backoff, logger, label } = deps;

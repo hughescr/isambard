@@ -1,11 +1,9 @@
 /**
- * Single-flight, cancellable startup: one start, then one stop.
+ * One start that can be cancelled, then one stop. A failed start is not tried again, and a start
+ * after a stop is an error. `stop()` aborts at once and waits for a startup that is in flight.
  *
- * The callable chain memoizes startup, including failure. `stop()` aborts synchronously and
- * joins any startup already in flight. `createApp` uses one chain for the whole application,
- * with its shutdown steps as the final callback. The session startup inside it has its own
- * chain without that callback, because `stopSessions` orders the teardown of the sessions.
- * A start after a stop is an error: nothing is ever built or started again.
+ * `createApp` uses one chain for the whole application. The session startup inside it has its own
+ * chain without a shutdown callback, because `stopSessions` orders the teardown of the sessions.
  *
  * @module app/startup-chain
  */

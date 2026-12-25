@@ -1,15 +1,11 @@
 /**
- * Zotero Web API v3 client for the shared group library (#157, design §4.2–§4.5).
+ * Zotero Web API v3 client for the shared group library (#157). Both sessions must share one client,
+ * because its `ZoteroRequester` holds the Backoff/Retry-After deadline.
  *
- * Every request goes through `ZoteroRequester`, which pins it to `/groups/<id>` and owns the shared
- * Backoff/Retry-After deadline, so one client is shared by both sessions.
- *
- * - **Reads never silently truncate.** Keyed reads send an explicit `limit=50` (Zotero's default is
- *   25) and check `Total-Results`; child and collection lists page to `Total-Results`; past a bound
- *   they throw rather than return part of the list.
- * - **Writes are batched.** Creates and updates are one `POST` per 50 objects, sequential (each write
- *   bumps the library version), each with a fresh `Zotero-Write-Token`. Per-object failures are
- *   returned, not thrown.
+ * - **Reads never silently truncate.** Past a bound they throw rather than return part of the list.
+ *   Keyed reads need an explicit `limit=50`, because Zotero's default is 25.
+ * - **Writes are batched**, 50 objects per `POST`, one after the other, because each write bumps the
+ *   library version. Per-object failures are returned, not thrown.
  * - **Updates are read-modify-write with per-object versions.** A caller-supplied expected version
  *   that no longer matches is a conflict with nothing written, and a 412 from Zotero is re-read and
  *   reported, never re-applied: Craig's edits are never overwritten blind. The written object omits

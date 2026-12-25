@@ -1,17 +1,3 @@
-/**
- * Discord Infrastructure Module
- *
- * Provides factory function for creating all Discord-related infrastructure:
- * - Discord client
- * - Channel registry (backend + manager)
- * - Message history (fetcher + summarizer + search service)
- * - Inbox system (checkpoint manager + inbox manager)
- *
- * This module wires together the Discord integration subsystems that are
- * required for the bot to function. It does NOT create MCP servers - those
- * are created separately in Phase 5.
- */
-
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
@@ -62,32 +48,10 @@ interface DiscordInfrastructure {
 }
 
 /**
- * Creates all Discord infrastructure components.
+ * Creates the Discord client and what is built directly on it: the channel registry, the message
+ * search and the inbox. The client is NOT logged in; the caller does that when it is ready.
  *
- * This factory wires together:
- * 1. Discord client (for Discord API access)
- * 2. Channel registry (backend + manager with caching)
- * 3. Message history chain (fetcher → summarizer → search service)
- * 4. Inbox system (checkpoint manager + inbox manager)
- *
- * The Discord client is created but NOT logged in - the caller must call
- * client.login(token) when ready to connect to Discord.
- *
- * @param options - Configuration options
- * @returns Discord infrastructure components
  * @throws If any component fails to initialize
- *
- * @example
- * ```typescript
- * const discordInfra = createDiscordInfrastructure({
- *   discordConfig,
- *   db,
- *   operationalStateStore,
- * });
- *
- * // Later: log in to Discord
- * await discordInfra.discordClient.login(discordConfig.botToken);
- * ```
  */
 export function createDiscordInfrastructure(options: DiscordInfrastructureOptions): DiscordInfrastructure {
     const { discordConfig, db, operationalStateStore, onClientCreated } = options;

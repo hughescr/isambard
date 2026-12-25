@@ -12,14 +12,10 @@ interface RetryAsyncOptions {
 /**
  * Runs an async operation, and repeats it with exponential backoff and jitter while `repeatAfter` allows it.
  *
- * @param operation - The async operation to retry
- * @param options - Configuration options
- * @returns The result of the operation
  * @throws The last error, when the attempts are used up or `repeatAfter` says no
  *
- * @warning Total wall-clock time grows exponentially with maxAttempts due to exponential backoff.
- * With default settings (1s base delay), maxAttempts=3 takes ~3s total, maxAttempts=10 takes
- * ~17 minutes. Consider the total wall-clock time impact when setting maxAttempts.
+ * @warning The waits add up: with the default delays (1 s base, 30 s cap) about 3 s for 3 attempts and
+ * 2.5 minutes for 10, and longer when `repeatAfter` asks for more.
  */
 export async function retryAsync<T>(
     operation: () => Promise<T>,

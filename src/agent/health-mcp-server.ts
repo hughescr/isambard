@@ -11,15 +11,8 @@ interface HealthMCPServerOptions {
 }
 
 /**
- * Creates a read-only MCP server exposing {@link ServiceHealthRegistry} state to the agent.
- *
- * Provides one tool:
- * - getServiceHealth: returns every registered service's current health entry
- *   (state/epoch/lastError) plus a human-readable status summary when one is available.
- *
- * Deliberately made without a service that it `needs` — this tool's entire
- * purpose is to answer during an outage, so it must stay reachable no matter which (or how many)
- * services are `'offline'`/`'disabled'`.
+ * Creates the MCP server that shows the agent the state of every service. Its tool must not have a
+ * service that it `needs`: its purpose is to answer during an outage.
  */
 export function createHealthMCPServer(options: HealthMCPServerOptions) {
     const { healthRegistry } = options;

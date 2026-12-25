@@ -197,21 +197,6 @@ interface NewDraftContent {
 }
 
 /**
- * Creates an MCP server for email operations.
- *
- * Provides tools for:
- * - Checking the CleanInbox for unread messages
- * - Fetching full email content by Mailbox:UID reference and marking as read
- * - Searching the readable mailboxes a page at a time, and listing a message's thread
- * - Archiving emails by moving them from their current mailbox to Archive
- *
- * Access control: getEmailContent and getEmailThread read CleanInbox, Archive, Drafts and Sent
- * Mail, and searchEmail searches only those. Access to restricted mailboxes (Quarantine, Junk,
- * Trash, etc.) triggers an admin notification and returns an error.
- *
- * This server wraps WildDuckClient for use with the Claude Agent SDK.
- */
-/**
  * Normalizes a to-address argument (string, object, array, or undefined) to an array or undefined.
  */
 
@@ -240,6 +225,13 @@ function uploadAddresses(addresses: z.infer<typeof emailAddressSchema>[] | undef
     return addresses?.map(addr => (typeof addr === 'string' ? { address: addr } : { name: addr.name, address: addr.email_address }));
 }
 
+/**
+ * Creates the MCP server with the email tools.
+ *
+ * Access control: getEmailContent and getEmailThread read CleanInbox, Archive, Drafts and Sent
+ * Mail, and searchEmail searches only those. A request for a restricted mailbox (Quarantine, Junk,
+ * Trash, etc.) notifies the admin and returns an error.
+ */
 export function createEmailMCPServer(options: EmailMCPServerOptions) {
     const { sendAdminNotification, wildDuckClient, rateLimiter, allowlist, approvalCards, healthRegistry, reconnectionLoop } = options;
     const needs = { service: 'email', healthRegistry, reconnectionLoop } as const;
@@ -454,17 +446,14 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     }
 
     /**
-     * Run `fn` holding draft `uid`'s key when a gate is configured (released on every path), else
-     * directly, with one signal that aborts `budgetMs` after the key is taken, for every WildDuck
-     * call `fn` makes under it. The budget stands down when `fn` settles.
+     * Run `fn` holding draft `uid`'s key (or none when no gate is configured), with a signal that
+     * aborts `budgetMs` after the key is taken. `fn` must pass it to every WildDuck call it makes.
      *
-     * Accepted limits (#211, closed as WONTFIX): the wait to acquire the key has no time limit of
-     * its own, and the budget only starts once the key is taken. A waiter is bounded in practice by
-     * the holder's budget (AMEND_DEADLINE_MS 120 s for an amend, DELETE_DRAFT_DEADLINE_MS 45 s for
-     * a delete), so several queued waiters add up, and nothing tells the caller why it waits. An
-     * amend's supersede write (`removeReplacedDraft` in email-amend.ts) runs outside the 120 s
-     * budget, under its own request deadlines. Both fail closed: a waiting amend or delete has
-     * sent nothing.
+     * Accepted limits (#211): the wait for the key has no time limit of its own, and nothing tells the
+     * caller why it waits. In practice each holder's budget limits it (AMEND_DEADLINE_MS or
+     * DELETE_DRAFT_DEADLINE_MS, plus an amend's supersede write, `removeReplacedDraft` in
+     * email-amend.ts), so several waiters add up. It fails closed: a waiting amend or delete has sent
+     * nothing.
      */
     async function withDraftLock<T>(uid: number, budgetMs: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
         const release = await options.draftLocks?.acquire(draftLockKey(uid));

@@ -127,14 +127,8 @@ export function formatLocalDateTime(isoString: string, timezone: string): string
 }
 
 /**
- * Gets the time of day category based on local hour in the specified timezone.
- * - morning: 5:00-11:59
- * - afternoon: 12:00-16:59
- * - evening: 17:00-20:59
- * - night: 21:00-4:59
- * @param date - The date to categorize
+ * Gets the time of day category of the local hour in the timezone.
  * @param timezone - Optional IANA timezone (defaults to server timezone)
- * @returns Time of day category
  */
 export function getTimeOfDay(date: Date, timezone?: string): TimeOfDay {
     const tz = timezone ?? resolveTimezone();
@@ -199,12 +193,8 @@ export interface TimeHeaderFormatterDeps {
 }
 
 /**
- * Builds a time header formatter with UTC, the caller-labelled server timezone, and optionally
- * the user's timezone. Always includes UTC and the server-timezone lines.
- * Includes a user timezone line only if provided and different from the server timezone.
- * @param deps - See {@link TimeHeaderFormatterDeps}
- * @returns A function taking an optional IANA user timezone string and returning a formatted
- * time header with 2-3 lines depending on timezone configuration
+ * Builds a formatter of the time header. The user's line is there only when their timezone differs
+ * from the server's.
  * @example
  * ```
  * const formatTimeHeader = createTimeHeaderFormatter({ selfLabel: 'Assistant' });
@@ -256,10 +246,7 @@ const ENVELOPE_ZONE_ABBREVIATION_FOLD: Record<string, string> = {
 };
 
 /**
- * Formats the timestamp stamped onto every header-rendering envelope: a `yyyy-MM-dd HH:mm`
- * local wall-clock time in `timezone`, followed by a short zone label. US zone abbreviations
- * (PST/PDT, EST/EDT, CST/CDT, MST/MDT) fold to their one-letter form (PT/ET/CT/MT); every
- * other abbreviation (UTC, GMT, JST, GMT+9, ...) is passed through verbatim.
+ * Formats the timestamp of an envelope header: the local time in `timezone` and a short zone label.
  * @param now Envelope creation time
  * @param timezone IANA timezone string
  * @returns Stamp like '2026-09-04 14:07 PT'

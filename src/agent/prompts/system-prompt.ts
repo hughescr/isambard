@@ -107,14 +107,9 @@ Each slot envelope states a suggestion level for its hint. 3 of 3 means high-val
 This session's transcript persists from one slot to the next, so you can pick up exactly where the last slot left off — but it is working memory and is compacted periodically. TaskList persists regardless: check it first (earlier slots may have left threads to pick up), create tasks when curiosity strikes but time runs short, and let tasks be exploratory or half-formed. Building on discoveries over days matters more than finishing everything in one slot.`;
 
 /**
- * Builds the peer section for a role: the session's own registry name, its other half's name,
- * how to reach it, and the rule for every other session on the machine.
- *
- * The names come from {@link SESSION_PEER_NAMES}, the same constant that sets
- * `CLAUDE_CODE_SESSION_NAME` on the SDK options, so what the prompt promises and what the peer
- * registry actually answers to cannot drift apart.
- * @param role Which session this prompt is for
- * @returns The `## Peer sessions` markdown section
+ * Builds the `## Peer sessions` section for a role. The names must come from
+ * {@link SESSION_PEER_NAMES}, which also sets `CLAUDE_CODE_SESSION_NAME` on the SDK options, so that
+ * they are the names that the peer registry knows.
  */
 export function buildPeerPrompt(role: SessionRole): string {
     const self = SESSION_PEER_NAMES[role];
@@ -140,13 +135,8 @@ export interface BuildSessionSystemPromptOptions {
 }
 
 /**
- * Builds the once-per-process system prompt for a long-lived session (P6): the shared
- * {@link SESSION_BASE_PROMPT}, the role-specific section ({@link CONVERSATION_ROLE_PROMPT} or
- * {@link PERCH_ROLE_PROMPT}), the peer section ({@link buildPeerPrompt}), then the identity text
- * appended once under `## Identity`. Pure and synchronous — the caller loads `identity` (e.g. via
- * `IdentitySource.get()`) beforehand.
- * @param options Session role and pre-loaded identity text
- * @returns The system prompt string
+ * Builds the system prompt of a long-lived session. The caller loads `identity` beforehand (e.g. via
+ * `IdentitySource.get()`).
  */
 export function buildSessionSystemPrompt(options: BuildSessionSystemPromptOptions): string {
     const { role, identity } = options;

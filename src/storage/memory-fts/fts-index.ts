@@ -91,10 +91,8 @@ export function inspectMemoryFts(db: Database): MemoryFtsInspection {
 
 /**
  * Makes an index exist and be complete, in one write transaction. The index is derived data and
- * lives outside the schema version. When the table and every trigger exist nothing else happens;
- * when any is missing, whatever remains is dropped, all are created and the index is rebuilt from the
- * source table, so a half-removed index never serves stale postings. A failure rolls everything back
- * and propagates.
+ * lives outside the schema version. When any part is missing, all of it is dropped and rebuilt from
+ * the source table, so that a half-removed index never serves stale postings.
  *
  * @returns whether the index was (re)built
  */
@@ -134,16 +132,13 @@ export function asRollbackJournalImage(image: Uint8Array): Uint8Array {
 }
 
 /**
- * Verifies complete indexes against their source tables with FTS5's `integrity-check`, which
- * writes, so it runs on one private in-memory copy made from a single `serialize()` of the source:
- * the source is only read, and works from a read-only connection. Call it only for indexes
- * {@link inspectFtsIndex} found nothing missing in.
+ * Verifies complete indexes against their source tables. Call it only for indexes
+ * {@link inspectFtsIndex} found nothing missing in. It works from a read-only connection.
  *
- * Nothing here depends on the SQLite build's URI-filename support, which differs between the system
- * library on macOS and the one bundled with Bun on Linux. A serialized file in write-ahead-log mode
- * cannot be opened in memory, so the two header version bytes are set to the rollback-journal value;
- * a copy has no log to share. Tables of virtual-table modules that are not registered on the source
- * connection (sqlite-vec's `vec0`) are carried as schema text only and are never touched.
+ * FTS5's `integrity-check` writes, so it runs on a private in-memory copy. The copy comes from
+ * `serialize()` and not from a URI filename, because support for those differs between the system
+ * library on macOS and the one bundled with Bun on Linux. Nothing here may touch the tables of modules
+ * that can be absent from the connection (sqlite-vec's `vec0`).
  *
  * @returns for each spec, in order, the failure FTS5 reported, or `undefined` when the index matches its source
  */

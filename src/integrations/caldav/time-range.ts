@@ -1,13 +1,9 @@
 /**
- * The one display-zone policy for {@link CalendarTimeRange}s, shared by the calendar context
- * formatter and the session agenda.
+ * The one rule for showing a {@link CalendarTimeRange} in a display zone.
  *
- * - `timed` ranges are instants; the display zone only changes how they are rendered.
- * - `floating` wall-clock times are interpreted in the display zone. A wall time that falls in a
- *   DST gap shifts forward by the gap (Luxon's rule); a repeated wall time resolves to the earlier
- *   of its two instants. Neither depends on the host zone or on the current date.
- * - `all_day` ranges stay date-valued: they group under their own start date and are never
- *   converted to an instant.
+ * A `floating` wall-clock time is read in the display zone, never in the host zone. One that falls in
+ * a DST gap shifts forward by the gap (Luxon's rule), and one that occurs twice is the earlier of the
+ * two. An `all_day` range is never converted to an instant.
  *
  * @module integrations/caldav/time-range
  */
@@ -41,11 +37,8 @@ export function resolveToInstant(range: Exclude<CalendarTimeRange, { kind: 'all_
 /**
  * The `YYYY-MM-DD` day a range starts on for a viewer in `displayZone`; all-day dates never move.
  *
- * The `timed` case is deliberately kept immediately after `all_day` (rather than beside the
- * similar-looking `floating` slice): an `all_day` start is always exactly 10 chars, so a fallthrough
- * into `floating`'s `slice(0, 10)` would be a byte-for-byte equivalent mutant. Falling into `timed`'s
- * `DateTime.fromJSDate` instead feeds it a string where a `Date` is expected, which is observably
- * `Invalid DateTime` — so a mutant collapsing the `all_day` case is caught by the existing assertion.
+ * Keep `timed` directly after `all_day`: an `all_day` start that fell through into `floating` would
+ * give the same result, so no test could catch a mutant that removes the `all_day` case.
  */
 export function displayDay(range: CalendarTimeRange, displayZone: string): string {
     switch(range.kind) {

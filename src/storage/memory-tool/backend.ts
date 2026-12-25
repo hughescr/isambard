@@ -1,19 +1,15 @@
 /**
  * The memory store on SQLite (#155): tables `memories` and `memory_tags`. Every write
- * is one `BEGIN IMMEDIATE` transaction covering the memory and its tag rows; after-commit effects
- * (the identity reload callback and the embedding worker's wake) run only once it has committed.
+ * is one transaction over the memory and its tag rows; the identity reload callback and the embedding
+ * worker's wake must run only once it has committed.
  *
  * Rules:
  * - An expired row (`expires_at <= now`, epoch seconds) reads as absent everywhere; `create`
  *   overwrites one that the expiry job has not yet pruned.
  * - `create` over an existing path replaces the old tag rows and resets the access counters.
- * - Tags are stored lower-case only; `item.tags` reads back lower-case.
- * - The access counters are the columns `access_count` and `last_accessed_at`, never part of the
- *   stored `metadata`: on write the two keys `accessCount` and `lastAccessed` in caller-supplied
- *   metadata are ignored, on read they are added back from the columns, and `update` keeps them.
- *
- * The listing and search operations are added beside these, on top of {@link memoriesFromRows}
- * and {@link NOT_EXPIRED_SQL}.
+ * - Tags are stored lower-case only.
+ * - The access counters are columns, never part of the stored `metadata`: `accessCount` and
+ *   `lastAccessed` in a caller's metadata are ignored, and on read they come from the columns.
  */
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
@@ -531,14 +527,10 @@ export class MemoryToolBackend {
     }
 
     /**
-     * Puts the memory a revision recorded back, in one transaction; `ItemNotFoundError` when there is
-     * no such revision. Whether it was recorded by an update or a delete makes no difference. Over a
-     * live memory at the revision's path it replaces the content, content type and tags and stamps
-     * `updatedAt`, keeping the live created time, access counters, metadata and expiry; the displaced
-     * text is recorded as a revision in turn. With no live memory there (absent, or expired and not
-     * yet pruned) it creates one exactly as `create` does, with the revision's content, content
-     * type, tags and metadata. Returns the memory as stored and what the restore did (see
-     * {@link RestoreRevisionOutcome}).
+     * Puts the memory a revision recorded back; `ItemNotFoundError` when there is no such revision.
+     * Over a live memory it replaces only the content, content type and tags, and keeps the live
+     * created time, access counters, metadata and expiry; the displaced text is recorded as a revision
+     * in turn. With no live memory at the path it creates one as `create` does, from the revision.
      */
     async restoreRevision(id: number): Promise<RestoredRevision> {
         const { item, outcome, contentChanged } = immediateTransaction(this.db, () => {

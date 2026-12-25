@@ -1,15 +1,9 @@
 /**
- * Closed prefix vocabularies for the Discord interaction-route grammar encoded/parsed by
- * `encodeCustomId` / `parseCustomId` (`@/utils`). Each feature owns its own tuple, split by
- * button vs. modal vs. select where relevant, because `bot.ts`'s `routeButton`, `routeModal` and
- * select-menu branch are three independently-gated dispatch points that each register only the
- * prefixes belonging to it.
+ * All prefixes of the Discord custom ids that `encodeCustomId` / `parseCustomId` (`@/utils`) write
+ * and read. Buttons, modals and select menus have separate lists, because `bot.ts` routes each kind
+ * on its own and registers only the prefixes of that kind.
  *
- * These live in `config` (domain vocabulary) rather than `utils` (pure, domain-free codec).
- * Their consumers are `config` itself and the Discord layer, which owns every button, modal and
- * select route since #40 moved the approval UI out of `services`/`email`/`bsky`; keeping them
- * in `config` also keeps them reachable from any layer without a boundary violation (`utils`
- * is documented as "no domain knowledge" in boundaries.config.mjs).
+ * They are here and not in `utils`, which must have no domain knowledge.
  */
 
 /** `question:{questionId}:{value}` — the generic answer-button route. */

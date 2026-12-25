@@ -2,11 +2,8 @@
  * Prompt fragments that must read identically in the long-lived session prompt
  * (`./system-prompt.ts`) and the sub-agent prompt (`./subagent-prompt.ts`).
  *
- * A sub-agent is Isambard acting outward under Isambard's identity, so the rules that govern
- * how it spends the shared subscription, addresses Discord and finds durable memory have to be
- * the same rules the session itself runs under — one owner for the text, interpolated into both
- * builders, rather than two copies that drift. Deliberately NOT re-exported through
- * `./index.ts`: these are prompt internals, not part of the `@/agent` surface.
+ * A sub-agent acts as Isambard, so the same rules apply to it for the shared subscription, Discord
+ * and durable memory. Do not re-export these through `./index.ts`: they are internal to the prompts.
  *
  * @module agent/prompts/shared-sections
  */

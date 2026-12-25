@@ -1,24 +1,19 @@
 /**
- * Contained file access with no pathname I/O below the root (#157, design §6.5).
+ * Contained file access with no pathname I/O below the root (#157).
  *
- * `validateFilePath` checks containment lexically and `lstat`s only the final component, so a
- * symlinked ancestor escapes the root, and any check-then-open sequence can be raced by swapping a
- * directory for a symlink after the check. Node and Bun expose no `*at` calls, so these helpers bind
- * four libc symbols through `bun:ffi` (`openat`, `mkdirat`, `renameat`, `unlinkat`) and do every
- * operation below the root relative to a directory handle that was itself opened
- * `O_NOFOLLOW | O_DIRECTORY`. Swapping a directory after it has been opened cannot redirect anything,
- * because nothing below the root is resolved by path again.
+ * `validateFilePath` checks only the final component for a symlink, so a symlinked ancestor escapes
+ * the root, and any check before an open can be raced by swapping a directory for a symlink. So
+ * nothing below the root may be resolved by path: every operation there is relative to a directory
+ * handle that was itself opened no-follow. Node and Bun expose no `*at` calls, hence the libc bindings.
  *
- * - Every directory open is `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`.
- *   `O_NONBLOCK` stops a planted FIFO from hanging the (synchronous) FFI `open`; `O_CLOEXEC` keeps the
+ * - `O_NONBLOCK` stops a planted FIFO from hanging the (synchronous) FFI `open`; `O_CLOEXEC` keeps the
  *   fds out of the Claude CLI subprocesses (Bun's own opens do not set it, and `fs.constants` lacks it).
  * - `openat` is variadic and Apple's arm64 ABI passes variadic args on the stack, so the `mode` of a
- *   fixed-signature FFI call arrives as garbage on darwin arm64: the temp file is `fchmod`ed to 0600
- *   before any byte is written. `mkdirat` is not variadic, so directory modes are exact.
- * - No errno is read (it is not reliable across Bun's runtime between FFI calls); every decision is
- *   made from the return value, and an `lstat` is used only to word an error that is already decided.
- * - Data moves with the async callback forms of `fs.read`/`fs.write`/`fs.fdatasync` on the raw fds.
- * - Unsupported platforms, or a libc that will not load, fail closed with `unsupported_platform`.
+ *   fixed-signature FFI call arrives as garbage on darwin arm64: the temp file must be `fchmod`ed to
+ *   0600 before any byte is written. `mkdirat` is not variadic, so directory modes are exact.
+ * - Never read errno: it is not reliable across Bun's runtime between FFI calls. Decide from the
+ *   return value; an `lstat` may only word an error that is already decided.
+ * - Unsupported platforms, or a libc that will not load, fail with `unsupported_platform`.
  */
 
 import { dlopen, FFIType } from 'bun:ffi';
@@ -266,12 +261,9 @@ async function readUpTo(io: ContainedIo, fd: number, limit: number): Promise<Uin
  * Reads a regular file under `root` without following any symlink on the way. `relPath` may be
  * relative to `root`, or absolute under `root` or under `realpath(root)`.
  *
- * Rejects (`PathSecurityError`): a path outside the root (`outside_cwd`), a symlinked, missing or
- * non-directory ancestor (`not_directory`), a final symlink (`is_symlink`), a missing file
- * (`not_found`), a directory/FIFO/device (`not_file`), a hard link (`hardlinked`: it may name a file
- * outside the root), a file larger than `maxBytes` (`too_large`), and a file whose length on reading
- * differs from the size fstat reported, because it grew or shrank during the call
- * (`changed_during_read`).
+ * Rejects with `PathSecurityError`. Three reasons are not obvious: `not_directory` is also a symlinked
+ * or missing ancestor, `hardlinked` is refused because the file may have another name outside the
+ * root, and `changed_during_read` is a file that grew or shrank during the call.
  */
 export async function openContainedForRead(
     root: string,
@@ -382,12 +374,8 @@ async function stillSameDirectory(bound: Bound, rootFd: number, dirFd: number, d
 
 /**
  * Atomically writes `bytes` to `<root>/<dirSegments...>/<name>`, creating missing directories 0700,
- * with a 0600 file. Every component is opened no-follow relative to the previous handle, an
- * `O_EXCL` random-suffixed temp file is created in the held directory, and the commit is a
- * `renameat` within that handle: a directory swapped for a symlink at any point cannot redirect the
- * write, and a symlink at `name` is replaced, not followed.
- *
- * Two concurrent writers of one destination both succeed; the last rename wins.
+ * with a 0600 file. A symlink at `name` is replaced, not followed. Two concurrent writers of one
+ * destination both succeed; the last rename wins.
  *
  * Throws `not_directory` for a symlinked or non-directory segment, `not_file` when `name` is a
  * directory, and `changed_during_write` when a segment was moved or replaced during the call (the

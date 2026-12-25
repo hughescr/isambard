@@ -71,11 +71,8 @@ async function clearDirectory(dirPath: string): Promise<void> {
 }
 
 /**
- * Synchronizes agents and skills from source root to target root.
- *
- * Creates target/agents/ and target/skills/ if they don't exist.
- * Clears existing contents before copying.
- * Handles missing or empty source directories gracefully.
+ * Copies `agents/` and `skills/` from the source root to the target root. Everything that was in the
+ * target directory is deleted first, except when the source directory does not exist.
  *
  * @param sourceRoot - Absolute path to source directory containing agents/ and skills/
  * @param targetRoot - Absolute path to target directory (typically scratch/.claude/)

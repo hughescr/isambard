@@ -166,22 +166,14 @@ function classifyWildDuckFailure(err: WildDuckError): SendFailureClass {
 /**
  * Label a send failure (#108).
  *
- * `permanent` — retrying the same stored action cannot succeed: its params do not parse
- * (ZodError), Bluesky rejected the content (BskyValidationError), Bluesky answered with any
- * other 4xx status, or the send's own pre-send check found the approved email draft no longer
- * matching what was approved (ApprovedDraftChangedError), so nothing was submitted.
+ * `permanent` — retrying the same stored action cannot succeed, and nothing was sent.
  *
- * `transient` — the request was refused or never made, so it is tried again later: a missing
- * client (InvariantViolationError), a Bluesky auth or rate-limit refusal, a WildDuck request
- * refused for its login (kind `auth`: a 401, or a login that then failed in any way) or before it
- * was made (`invalid_request`), or a WildDuck 4xx other than 404.
+ * `transient` — the request was refused or never made, so it is tried again later. An
+ * InvariantViolationError counts here: it is a missing client.
  *
- * `ambiguous` — everything else, since it does not prove the message was not delivered: a
- * network failure, abort or unreadable response (Bluesky status 1 or 2, a status-less
- * BskyError, a fetch TypeError, a TimeoutError), any 5xx, a WildDuck 404 (the draft may already
- * have moved to Sent Mail), any other WildDuck error with no HTTP status (a timeout, an answer
- * the client cannot use), and anything unrecognised. The executor checks the destination
- * before deciding whether to resend.
+ * `ambiguous` — everything else, since it does not prove the message was not delivered. Two are easy
+ * to get wrong: a Bluesky status of 1 or 2 is not an HTTP status but a network failure or an unreadable
+ * answer, and after a WildDuck 404 the draft may already have moved to Sent Mail.
  */
 export function classifyFailure(err: unknown): SendFailureClass {
     if(err instanceof ZodError || err instanceof BskyValidationError || err instanceof ApprovedDraftChangedError) {
@@ -220,21 +212,16 @@ interface PendingSettle {
 
 /**
  * Build the executor: one lane per service (Bluesky, email), each its own
- * {@link createSingleFlightLoop} with its own poll timer and backoff, so a hung send in one
- * service never delays the other — including rows approved while the hang lasts. Within a lane,
+ * {@link createSingleFlightLoop}, so a hung send in one service never delays the other. Within a lane,
  * rows go strictly one at a time in listed order.
  *
  * Each lane pass:
  * 1. retries any outcome write that failed on an earlier pass — the write, never the send;
- * 2. lists the open rows (one query), settles its service's `sending` rows whose claim is older
- *    than the lease as `unverified`, outcome unknown, and closes every other row that is past its
- *    send window ({@link isPastSendWindow}), whether or not the service is available;
- * 3. while the service is available, checks its due `unverified` rows at their destination
- *    (see {@link createDeliveryVerification}): found is recorded as sent, definitely absent is
- *    reset to `approved` and sent again in this same pass, undecided waits for a later pass;
- * 4. for each of its service's `approved` rows and refused rows due for a retry: claims it
- *    (`→ sending`, conditional put with a fresh `claimId`), sends it with a per-send timeout, and
- *    settles the claim. A row whose send window passed meanwhile is closed instead.
+ * 2. settles the abandoned claims as unknown and closes the rows past their send window, whether or
+ *    not the service is available;
+ * 3. while the service is available, checks the due `unverified` rows at their destination; one that
+ *    is definitely absent is sent again in this same pass;
+ * 4. claims, sends and settles each `approved` row and each refused row that is due.
  *
  * A refused row is due once it has waited as long again as it had been failing, at least
  * {@link MIN_RETRY_DELAY_MS}, and until the time that the server named. When its service
@@ -242,12 +229,8 @@ interface PendingSettle {
  * scheduled tries: a login can succeed again and again while every send is refused. The server's
  * time and that one early try are remembered only in memory, so a restart may retry sooner.
  *
- * The claim is the cross-process guard: of two processes that list the same row, only the one
- * whose claim lands sends it. Single-flight lanes are defence in depth within a process.
- * A send that times out, or fails in a way that does not prove it was refused (see
- * {@link classifyFailure}), is settled `unverified` and checked before any resend (#108); a
- * timed-out send that later succeeds conditionally resolves only that settled revision to
- * `executed`, while a late failure is logged and left for destination checking.
+ * The claim is the guard between processes: of two that list the same row, only the one whose claim
+ * lands sends it. The lifecycle of a row is described at `approvedOutboundActionSchema`.
  */
 export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActionExecutorDeps): ApprovedOutboundActionExecutor {
     const {

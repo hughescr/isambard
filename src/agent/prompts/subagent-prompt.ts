@@ -2,18 +2,12 @@
  * The system prompt every Isambard sub-agent runs under (see {@link buildSubagentSystemPrompt}).
  *
  * Isambard's sessions set `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and install no `SubagentStart`
- * hook, so a sub-agent's whole world is: the SDK harness text, its tool schemas, this prompt,
- * and the launch prompt the session wrote. Everything a sub-agent needs in order to act AS
- * Isambard — how to report, where durable memory lives, that Discord ids are never guessed, what
- * a launch costs, who the peers are, and who it is — has to be in here.
+ * hook, so a sub-agent knows only the SDK's own text, its tool schemas, this prompt and the launch
+ * prompt that the session wrote. Everything it needs to act AS Isambard has to be in here.
  *
- * What is deliberately NOT here: working memory and compaction, the envelope catalogue,
- * notifications/`TaskList`/rejected drafts, either role section, the ambient time header, and any
- * live number. A sub-agent has none of that machinery, and a live number would defeat prompt
- * caching for every launch.
- *
- * The rules a sub-agent shares with the session that launched it come from
- * `./shared-sections.ts`, interpolated verbatim, so the two prompts cannot drift.
+ * Do not add what only a session has (working memory and compaction, envelopes, notifications,
+ * `TaskList`, rejected drafts, the role sections, the time header), nor any live number, which would
+ * defeat prompt caching for every launch. Rules that both share belong in `./shared-sections.ts`.
  *
  * @module agent/prompts/subagent-prompt
  */
@@ -66,15 +60,11 @@ export interface BuildSubagentSystemPromptOptions {
 }
 
 /**
- * Builds the system prompt an Isambard sub-agent runs under: the report contract, the rules it
- * shares with the launching session, and the identity it acts as.
+ * Builds the system prompt an Isambard sub-agent runs under. The caller builds it again when the
+ * identity changes.
  *
- * The identity comes LAST on purpose — it is the section that changes least often, so keeping
- * everything above it byte-stable leaves the whole prefix cacheable across launches. Pure and
- * synchronous: the caller loads `identity` beforehand, and rebuilds this prompt when the
- * identity behind it changes.
- * @param options Pre-loaded identity text
- * @returns The sub-agent system prompt string
+ * The identity comes LAST on purpose: it is the only part that can change, so everything above it
+ * stays cacheable.
  */
 export function buildSubagentSystemPrompt(options: BuildSubagentSystemPromptOptions): string {
     const { identity } = options;

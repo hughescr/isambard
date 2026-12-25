@@ -229,9 +229,9 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
 
     /**
      * Looks once, without sending, for an item that has no attempt left and an unknown outcome.
-     * Resolves when the whole item was posted; otherwise it always requests a discard, so the row
-     * leaves the queue or becomes a pending discard, and neither is looked for again. Only a crash,
-     * or a failed write of that result, leaves the row for another look.
+     * Resolves when the whole item was posted; otherwise it always requests a discard. The row is
+     * not looked for again once it is removed or marked as a pending discard; after a crash or a failed
+     * write before that, it can be.
      *
      * A miss proves nothing, because history covers only the newest 100 messages and Discord never
      * rejected the send. So the outcome stays unknown, `lastError` says what the look found, and a

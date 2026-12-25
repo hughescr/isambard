@@ -1,15 +1,12 @@
 /**
- * Fetching arbitrary URLs for the Zotero tools under the browser tool's own host policy (#157,
- * design §6.1). There is no second policy: every hop goes through `validateUrl`, and every DNS
- * answer through `checkResolvedAddress`, which applies the same range logic to the canonical form
- * of the address.
+ * Fetching arbitrary URLs for the Zotero tools under the browser tool's own host policy (#157). There
+ * must be no second policy: every hop goes through `validateUrl`, and every DNS answer through
+ * `checkResolvedAddress`.
  *
- * DNS rebinding is closed by resolving each hop exactly once and pinning the connection, through
- * `node:http(s)`'s `lookup` option (Bun's `fetch` cannot pin), to the validated canonical answers;
- * the transport's connect fallback chooses among them, so an unusable IPv6 answer can fall back to
- * IPv4 while connecting. Nothing is re-sent once a connection is established. TLS still verifies the
- * original hostname. Only the host policy is shared with the browser: Zotero owns the byte caps,
- * truncating HTML at its page cap and refusing PDFs over its configured file-size cap.
+ * Against DNS rebinding, each hop is resolved exactly once and the connection is pinned to the
+ * checked answers, through `node:http(s)`'s `lookup` option (Bun's `fetch` cannot pin). The transport
+ * chooses among them, so an unusable IPv6 answer can fall back to IPv4 while connecting. Nothing is
+ * sent again once a connection is established. TLS still verifies the original hostname.
  */
 
 import { lookup as dnsLookup } from 'node:dns/promises';

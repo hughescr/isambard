@@ -1,39 +1,7 @@
 /**
- * LiveSignals aggregator
- *
- * Exposes `snapshot(): Promise<Signal[]>` — a list of cheap, in-memory signals
- * representing "right now" context for idle-status generation.
- *
- * Each signal is { kind, label, content } where:
- *   kind    — identifies the signal type (e.g. 'perch', 'time', 'tool')
- *   label   — short bracket label used in the menu (e.g. 'perch')
- *   content — the body text that follows the bracket label
- *
- * Step 2 signals (in-memory only, no network):
- *   - perch            current slot hint text (or "between slots" line)
- *   - perch-next       next slot hint, prefixed with hours-until
- *   - time             time-of-day bucket (e.g. "late morning")
- *   - day              day-of-week + time-of-day descriptor
- *   - tool             most-recent tool name + relative time ago
- *   - channel          most-recent channel + relative time ago
- *   - previous         previous idle status text (anti-rut hint for Step 3)
- *
- * Step 4 signals (network-fetched, TTL-cached, feature-flag gated):
- *   - bsky-discover    top posts from Bluesky discover feed
- *   - bsky-notifications  recent unread Bluesky notifications (single summary)
- *   - activity         recent activity events (auto-logged and manual logEvent)
- *
- * Time-of-day bucket mapping (24-hour local time):
- *   0–4    deep night
- *   5–6    pre-dawn
- *   7–8    early morning
- *   9–11   late morning
- *   12–13  midday
- *   14–15  early afternoon
- *   16–17  late afternoon
- *   18–20  evening
- *   21–22  late evening
- *   23     late night
+ * What is going on "right now", as a list of short texts for the generation of the idle status: the
+ * perch slot, the time, the last tool and channel, the previous status (so that the new one differs),
+ * and, where they are switched on, Bluesky posts and notifications and recent activity.
  */
 
 import { logger } from '@hughescr/logger';
@@ -123,18 +91,6 @@ export interface LiveSignalsDepsInternal extends LiveSignalsDeps {
 
 /**
  * Map a local hour (0–23) to a short time-of-day descriptor string.
- *
- * Bucket boundaries:
- *   0–4    deep night
- *   5–6    pre-dawn
- *   7–8    early morning
- *   9–11   late morning
- *   12–13  midday
- *   14–15  early afternoon
- *   16–17  late afternoon
- *   18–20  evening
- *   21–22  late evening
- *   23     late night
  */
 function timeOfDayBucket(hour: number): string {
     // Stryker disable next-line llm: Luxon DateTime.hour is an integer (or NaN), so <= 4 and < 5 agree on every value.
@@ -318,15 +274,8 @@ class SignalCache<T> {
 // ============================================================================
 
 /**
- * Aggregates cheap in-memory signals for idle status generation.
- *
- * Construct via `new LiveSignals(deps)` and call `snapshot()` to get the
- * current signal list.  Each call to `snapshot()` re-reads the in-memory
- * sources; the fetched ones go through a {@link SignalCache} each.
- *
- * `snapshot()` is fail-soft: if any individual signal source throws, that
- * signal is omitted and a debug log is emitted, but the remaining signals
- * are still returned.
+ * Collects the signals. Each `snapshot()` reads the in-memory sources again; the fetched ones go
+ * through a {@link SignalCache} each. A source that throws is left out and logged at debug level.
  */
 export class LiveSignals {
     private readonly deps: LiveSignalsDepsInternal;

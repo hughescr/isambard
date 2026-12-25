@@ -55,16 +55,8 @@ interface CaldavMCPServerOptions {
 }
 
 /**
- * Creates an MCP server for CalDAV calendar operations.
- *
- * Provides tools for:
- * - Getting calendar events in a date range
- * - Getting upcoming events over the next N days
- * - Listing calendars configured for a user
- *
- * This server resolves human-readable user names to Discord user IDs internally,
- * then resolves userId → calendar records → CalDAV fetch,
- * so the agent never sees raw CalDAV URLs, credentials, or Discord user IDs.
+ * Creates the MCP server with the calendar tools. They take a person's name and find the Discord user
+ * id and the calendars themselves, so that the agent never sees CalDAV URLs, credentials or user ids.
  */
 export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
     const { client, registry, resolveUser, healthRegistry } = options;

@@ -1,16 +1,10 @@
 /**
- * memory-vec — production embedding library using node-llama-cpp.
- *
- * Produces 1024-bit packed binary embeddings from text using pplx-embed-v1 models.
+ * memory-vec — 1024-bit packed binary embeddings of text, from pplx-embed-v1 models.
  *
  * Quick start:
  *   const embedder = await loadEmbedder();
  *   const result = await embedder.encode(['hello world']);
  *   await embedder.close();
- *
- * NOTE: Requires llama.cpp ≥ b8950 (Qwen3 non-causal embedding fix). node-llama-cpp's
- * prebuilt binaries satisfy this; loadEmbedder() rejects an older loaded release, or
- * one from a repo other than ggml-org/llama.cpp.
  */
 
 // Core API

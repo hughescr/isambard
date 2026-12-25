@@ -457,11 +457,11 @@ export class WildDuckClient {
     /**
      * One page of a search: at most `limit` rows after the `next` cursor, and WildDuck's cursor for
      * the page after it (absent on the last page). A cursor is only valid with the filters it came
-     * from. An unknown mailbox, or a thread id WildDuck could not have issued, throws a
-     * WildDuckError (`invalid_request`) before any request; a page with a row from another mailbox
-     * than the one searched throws one (`bad_response`). WildDuck takes one mailbox id per search,
-     * so a search of several mailboxes is one request each (its `q` could name several, but see
-     * {@link searchQuery}). It ignores `header.<name>` parameters.
+     * from. WildDuck takes one mailbox id per search, so a search of several mailboxes is one request
+     * each (its `q` could name several, but see {@link searchQuery}). It ignores `header.<name>`
+     * parameters.
+     * @throws WildDuckError `invalid_request`, before any request, for an unknown mailbox or a malformed
+     *   thread id; `bad_response` for a page with a row from another mailbox
      */
     async searchPage(request: WildDuckSearchPageRequest): Promise<WildDuckSearchPage> {
         if(request.thread !== undefined && !THREAD_ID_PATTERN.test(request.thread)) {

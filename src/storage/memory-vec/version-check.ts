@@ -1,19 +1,10 @@
 /**
- * llama.cpp release validation for the binary node-llama-cpp actually loaded.
+ * Checks the llama.cpp release that node-llama-cpp actually loaded: its prebuilt binaries, or a local
+ * source build that replaced them.
  *
- * llama.cpp builds before b8950 have a Qwen3 non-causal embedding bug (present
- * in b8390, fixed in b8950), so the embedder refuses any older release.
- *
- * The repo and release come from `llama.llamaCppRelease` after `getLlama()`:
- * the prebuilt binaries', or those of a local source build when a
- * `node-llama-cpp source download` has overridden them. Release tags are only
- * meaningful for upstream llama.cpp, so any other repo (a fork, whose tags
- * could say anything) is rejected outright. Upstream releases take two forms:
- *   - `bNNNN` build tags: compatible when NNNN ≥ 8950.
- *   - `vX.Y.Z` semver releases: compatible from v0.1.0, upstream's first
- *     semver tag, 1513 commits after b8950. (node-llama-cpp 3.21.1's
- *     prebuilts report v0.4.0, which is b10816.)
- * Anything else is an unknown release and is rejected.
+ * llama.cpp builds before b8950 have a bug in Qwen3 non-causal embeddings, so an older release is
+ * refused. So is any repo but upstream's, because the tags of a fork could say anything, and any tag
+ * that is neither a `bNNNN` build nor a `vX.Y.Z` release.
  */
 import { IncompatibleLlamaCppError } from '@/errors';
 
@@ -55,13 +46,10 @@ function isCompatibleRelease(release: string): boolean {
 }
 
 /**
- * Asserts that the loaded llama.cpp is an upstream release carrying the b8950
- * Qwen3 non-causal embedding fix.
+ * Refuses a llama.cpp release that does not have the fix for Qwen3 embeddings. Both arguments come
+ * from `llama.llamaCppRelease`, after `getLlama()`.
  *
- * @param repo - The loaded release's GitHub repo, from `llama.llamaCppRelease.repo`.
- * @param release - The loaded release tag, from `llama.llamaCppRelease.release`.
- * @throws {IncompatibleLlamaCppError} If the repo is not upstream llama.cpp, or the
- *   release predates b8950 / v0.1.0 or is not a recognised tag.
+ * @throws {IncompatibleLlamaCppError}
  */
 export function assertLlamaCppCompatible(repo: string, release: string): void {
     if(repo !== UPSTREAM_LLAMA_CPP_REPO || !isCompatibleRelease(release)) {

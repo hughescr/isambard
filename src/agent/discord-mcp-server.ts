@@ -34,19 +34,12 @@ interface MCPVerifiedSender {
 }
 
 /**
- * Validates a tool-supplied requestingUserId against the person allowlist.
+ * The tool-supplied `requestingUserId` when it is on the person allowlist, else undefined, and the
+ * caller falls back to its own user id: the model can invent an id, which must not become the
+ * question's `triggerUserId`.
  *
- * Returns the validated UserId to use as currentUserId, or undefined to let the
- * caller fall back to client.user?.id ?? 'system'. Falls back (with a logged
- * warning) when requestingUserId is set but not allowlisted, rather than trusting
- * a hallucinated id as the question's triggerUserId. When no allowlist is
- * configured, any explicitly given requestingUserId is accepted (fail-open,
- * matching the bsky/email MCP servers' allowlist convention). An empty string is
- * treated the same as an absent argument (no warning) rather than reaching
- * createUserId, whose non-empty validation would otherwise throw.
- *
- * @param requestingUserId - Raw user id from the tool argument, if given
- * @param personAllowlist - Optional person allowlist to validate against
+ * Without an allowlist every given id is accepted (fail-open). An empty string counts as absent,
+ * because `createUserId` throws on it.
  */
 function validateRequestingUserId(
     requestingUserId: string | undefined,
@@ -679,18 +672,8 @@ async function sendViaOutbox(args: SendDiscordMessageArgs, options: DiscordMCPSe
 }
 
 /**
- * Creates an MCP server for Discord message history and message sending operations.
- *
- * Provides tools for:
- * - Searching messages by text, time range, or both
- * - Getting recent messages from a channel
- * - Fetching specific messages by ID
- * - Sending messages to Discord channels
- * - Asking questions and waiting for user responses
- *
- * This server wraps the MessageSearchService and Discord client for use with the Claude Agent SDK.
- *
- * @param options - All required dependencies for the Discord MCP server
+ * Creates the MCP server with the Discord tools: reading and searching messages, sending them, and
+ * asking the user a question.
  */
 export function createDiscordMCPServer(options: DiscordMCPServerOptions) {
     const { searchService, client, questionRegistry, channelRegistry, buttonBuilder, retryHelper, timezone, personAllowlist, healthRegistry, reconnectionLoop } = options;

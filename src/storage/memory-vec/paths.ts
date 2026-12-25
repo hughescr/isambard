@@ -1,28 +1,17 @@
 /**
- * Cache directory resolution and GGUF filename construction for pplx-embed-v1 models.
- *
- * GGUFs live in the llama.cpp shared cache, which is shared across tools
- * (homebrew llama-cli, node-llama-cpp, llama-server) to avoid duplication.
- *
- * Naming convention: local_<repo>_<file>.gguf where `local_` distinguishes
- * hand-built models from HF auto-downloaded ones.
+ * Where the GGUF files of the pplx-embed-v1 models are: in the llama.cpp cache that other tools
+ * (Homebrew's llama-cli, llama-server) share, so that a model is stored once. The prefix `local_`
+ * tells a model built by hand from one that a tool downloaded from Hugging Face.
  */
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ModelQuant, ModelSlug } from './types.js';
 
 /**
- * Returns the llama.cpp shared cache directory.
+ * Returns the llama.cpp shared cache directory. A relative `home` is made absolute, because
+ * `os.homedir()` is relative when Bun is started with a relative `HOME`.
  *
- * On macOS this is ~/Library/Caches/llama.cpp.
- * On Linux (if Izzy ever runs there), falls back to ${XDG_CACHE_HOME:-~/.cache}/llama.cpp.
- * Note: the Linux fallback only matters if Isambard is deployed on Linux.
- *
- * @param home - Home directory to build the cache path under. Defaults to `homedir()`;
- * overridable so tests can pin the absolute-path contract without relying on
- * `process.env.HOME`, which Bun only reads at startup. Resolved against the process cwd
- * before use so the returned path is always absolute, even if `home` itself is relative
- * (as `os.homedir()` can be when Bun is started with a relative `HOME`).
+ * @param home - A parameter for the tests, because Bun reads `process.env.HOME` only at startup.
  */
 export function cacheDir(home: string = homedir()): string {
     const resolvedHome = path.resolve(home);

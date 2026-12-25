@@ -96,14 +96,10 @@ function label(action: ApprovedOutboundAction, copy: TypeCopy): string {
 }
 
 /**
- * Describe the outcome of an executed, failed or unverified approved action, for the approval
- * card and for Izzy. An `unverified` row is an interim report (amber, not waking Izzy): the
- * send's outcome is unknown and its destination is being checked, and the check's result is
- * reported in turn. An escalated `unverified` row (#125) also offers the admin its controls and
- * carries the admin alert; an `executed` row the admin marked sent says so, and that the
- * destination never confirmed it. An expired row was not sent, or, if a send of it ever ended
- * unknown, may have been. Throws for an `approved` or `sending` row, which has no
- * outcome yet.
+ * Describe the outcome of an approved action, for the approval card and for Izzy. An `unverified` row
+ * is an interim report and does not wake Izzy; the result of its check is reported in turn. An
+ * expired row may still have been sent when a send of it ever ended unknown. Throws for an
+ * `approved` or `sending` row, which has no outcome yet.
  */
 export function describeApprovedActionOutcome(action: ApprovedOutboundAction): ApprovedActionOutcomeReport {
     if(action.state === 'approved' || action.state === 'sending') {

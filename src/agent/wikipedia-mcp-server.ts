@@ -11,14 +11,8 @@ const WIKIPEDIA_HEADERS = {
 };
 
 /**
- * Creates an MCP server for Wikipedia article discovery and retrieval.
- *
- * Provides two tools:
- * - getRandomArticle: Fetches a random Wikipedia article summary
- * - getArticle: Fetches a Wikipedia article's full source content by title
- *
- * This server is used during perch time for breadth exploration,
- * giving the agent a serendipitous entry point into unexpected topics.
+ * Creates the MCP server with the Wikipedia tools. The random article is there to give the agent an
+ * unexpected topic in perch time.
  */
 export function createWikipediaMCPServer() {
     const tool = createToolMaker();

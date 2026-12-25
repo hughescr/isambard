@@ -1,11 +1,6 @@
 /**
- * Continuation Prompt Builder Module
- *
- * {@link ContinuationContext} is `src/integrations/discord/message-coordinator.ts`'s own
- * interrupted-stream continuation-context shape (only its `partialWork` is read, by
- * `setup/conductor-processor.ts`, to render a `[RESUME NOTE]` block via
- * {@link buildContinuationNote}); that module builds the long-lived session core's short
- * continuation note.
+ * The `[RESUME NOTE]` that tells the model what an interrupted turn had already done. The session
+ * conductor (`./session/conductor.ts`) puts it into the envelope that continues the work.
  */
 import type { StreamProgress } from './stream-tracker';
 import type { EnvelopeSourceMessage } from './types';

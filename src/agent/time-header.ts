@@ -1,12 +1,6 @@
 /**
- * The product's bound time-header formatter.
- *
- * `src/utils/time.ts`'s `createTimeHeaderFormatter` is pure and has no product-name knowledge
- * (it takes `selfLabel` as a dependency) — this is the one place that binds it to "Izzy", the
- * identity vocabulary owned by the agent layer (see `SESSION_PEER_NAMES` in
- * `src/agent/session/query-options.ts`). Every producer of a time header in this codebase
- * imports {@link formatTimeHeader} from here (or from the `@/agent` barrel), never
- * `createTimeHeaderFormatter` directly.
+ * The one place that gives the time header the name "Izzy", which `src/utils/` must not know. Use
+ * {@link formatTimeHeader} from here, never `createTimeHeaderFormatter` directly.
  *
  * @module agent/time-header
  */

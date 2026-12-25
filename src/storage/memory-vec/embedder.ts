@@ -1,15 +1,6 @@
 /**
- * Embedder — wraps node-llama-cpp to produce 1024-bit packed binary embeddings.
- *
- * Usage:
- *   const embedder = await loadEmbedder({ slug: '0.6b', quant: 'Q8_0' });
- *   const result = await embedder.encode(['hello world', 'another text']);
- *   await embedder.close();
- *
- * NOTE: llama.cpp builds before b8950 have a Qwen3 non-causal embedding bug.
- * node-llama-cpp's prebuilt binaries are past it (3.21.1 ships llama.cpp v0.4.0 = b10816);
- * load() rejects any older release getLlama() reports, and any release from a repo
- * other than ggml-org/llama.cpp (see version-check.ts).
+ * The embedding model behind node-llama-cpp. `load()` refuses some llama.cpp releases; version-check.ts
+ * says which and why.
  */
 import { access } from 'node:fs/promises';
 import { getLlama, LlamaLogLevel, type LlamaEmbeddingContext, type Llama, type LlamaModel  } from 'node-llama-cpp';

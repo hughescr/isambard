@@ -1,13 +1,10 @@
 /**
- * Task-launch hooks: PostToolUse records a
- * background-work launch (Agent/Workflow/Bash `run_in_background`) into the {@link
- * import('../session').TaskLaunchRegistry} using the launching turn's own context (channel,
- * author, envelope), and UserPromptSubmit adopts the conductor's pending wake turn once the SDK
- * wakes the session with a `<task-notification>` prompt (real-SDK facts, probe
- * `probe-task-wake.ts`, SDK 0.3.258) — see {@link import('../session').Conductor.adoptWakeTurn}.
+ * Hooks that connect background work to the turn that launched it. PostToolUse records the launch with
+ * the channel, author and envelope of that turn. When the work ends, the SDK wakes the session with a
+ * `<task-notification>` prompt, and UserPromptSubmit announces that turn to the conductor
+ * ({@link import('../session').Conductor.adoptWakeTurn}).
  *
- * Both hooks always return `{ continue: true }` and never throw: a malformed tool response or
- * prompt degrades to a no-op (logged), never blocks the turn.
+ * Both hooks never throw and never block the turn: a failure is only logged.
  *
  * @module agent/hooks/task-launch
  */

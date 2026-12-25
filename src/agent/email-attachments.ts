@@ -176,13 +176,10 @@ export function tooManyAttachments(count: number): AttachmentProblem {
 }
 
 /**
- * Reads planned local files through the contained reader, two at a time, each capped at what is
- * left of `budget` when its read starts, and counts every file read against it, so the files
- * together can never pass it by more than the reads still running. Fails closed: a read the
- * contained reader refuses (a symbolic link, a missing or non-regular file, one over the cap) or
- * that fails any other way, or files that together pass the budget, is the problem — the first
- * failed read in the order given, else the overrun — and nothing is returned to upload. A file's
- * content type comes from its extension, else `application/octet-stream`.
+ * Reads planned local files through the contained reader and counts them against `budget`. Each read
+ * is capped at what is left when it starts, so the files together can pass the budget by no more
+ * than the reads still running. Fails closed: any refused or failed read (the first in the order
+ * given is reported), or an overrun, returns a problem and nothing to upload.
  */
 export async function readLocalAttachments(source: LocalAttachmentSource, plans: readonly LocalAttachmentPlan[], budget: { remaining: number }): Promise<{ attachments: WildDuckAttachment[] } | AttachmentProblem> {
     const limit = pLimit(2);
@@ -458,17 +455,14 @@ async function fetchCarried(wildDuckClient: Pick<WildDuckClient, 'openAttachment
 }
 
 /**
- * The original draft's attachments an amend keeps (all but `remove`), with their bytes fetched
- * from the draft in WildDuck — two at a time, under one {@link AMEND_ATTACHMENT_DEADLINE_MS}
- * deadline, sharing one {@link MAX_ATTACHMENT_BYTES} budget — how many were removed, and what is
- * left of the budget for the files the amend adds (named `change.adding`). Fails closed: a
- * filename the draft does not have, an attachment list it cannot carry
- * ({@link attachmentListRefusal}), added files it cannot take ({@link additionRefusal}), bytes
- * read past the budget (which aborts every fetch) or any fetch that fails returns an error
- * result, so nothing is uploaded and no partial set can be.
- * An inline (`related`) attachment is carried as an ordinary one: the new version is plain
- * text, so it has no HTML that could reference its cid. Runs holding `email-draft:<uid>`; the
- * amend's budget (`amendSignal`) aborts the fetches too.
+ * The original draft's attachments an amend keeps (all but `remove`), fetched from WildDuck, how many
+ * were removed, and how much of the {@link MAX_ATTACHMENT_BYTES} budget is left for the files that
+ * the amend adds (named `change.adding`). Fails closed: any refusal, overrun or failed fetch returns
+ * an error result, so no partial set can be uploaded.
+ *
+ * An inline (`related`) attachment is carried as an ordinary one: no HTML that an amend uploads
+ * refers to its cid. The caller holds `email-draft:<uid>`; {@link AMEND_ATTACHMENT_DEADLINE_MS} and
+ * the amend's budget (`amendSignal`) both limit how long.
  */
 export async function carriedAttachments(
     wildDuckClient: Pick<WildDuckClient, 'openAttachmentStream'>,

@@ -1,20 +1,11 @@
 /**
- * The operational-state store: integration state (Discord per-channel checkpoints, Bluesky
- * feed/notification/DM checkpoints) that must survive restarts but is not a memory.
+ * The operational-state store: integration state that must survive restarts but is not a memory. A
+ * replay cursor must never reach state scoring, hot state or semantic search (#57).
  *
- * Key scheme (the `operational_state` table, primary key `(owner, name)`):
- *
- * - `owner` — the owning integration (`discord`, `bsky`, `caldav`).
- * - `name` — the key's name, e.g. `channels/<channelId>/checkpoint`,
- *   `feeds/<sanitizedFeed>/checkpoint`, `notifications/checkpoint`, `dm/checkpoint`.
- *   `caldav` has one, `password-encryption`: how far the encryption of the stored passwords has
- *   come. The calendar registry reads and writes it with its own SQL, in the transaction that
- *   encrypts them.
- * - `content` holds the JSON-encoded value and `updated_at` the ISO write time.
- *
- * These rows are not memories: they carry no tags and no embedding, so a replay cursor never
- * reaches state scoring, hot state or semantic search the way the legacy checkpoint memory rows
- * did before #57.
+ * Names in use: `channels/<channelId>/checkpoint` (`discord`); `feeds/<sanitizedFeed>/checkpoint`,
+ * `notifications/checkpoint` and `dm/checkpoint` (`bsky`); `password-encryption` (`caldav`), how far
+ * the encryption of the stored passwords has come. The calendar registry reads and writes that last
+ * one with its own SQL, in the transaction that encrypts them.
  *
  * @module storage/operational-state
  */

@@ -145,8 +145,7 @@ export const DEFAULT_DETECTION_LIMITS: DetectionLimits = Object.freeze({
  * NFKC expands, such as a ligature, maps each of its units to the whole original character.
  *
  * Bounded: only the first 200 000 UTF-16 units of `original` are read, and reading stops at a
- * character boundary once the copy reaches 400 000 units. The copy is held as one UTF-16 buffer and
- * two `Uint32Array` offset maps sized to what can be written, never as an array of strings.
+ * character boundary once the copy reaches 400 000 units.
  */
 export function detectionCopy(
     original: string,

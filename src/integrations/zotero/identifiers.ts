@@ -1,11 +1,9 @@
 /**
  * DOI and arXiv identifier normalisation, URL classification, and the identity keys addPapers uses
- * to find a paper that is already in the library (#157, design §5.1 and §6.2).
+ * to find a paper that is already in the library (#157).
  *
- * Identity keys are plain strings: `doi:<lowercased DOI>`, `arxiv:<lowercased versionless id>` and
- * `url:<normalised URL>`. An arXiv-minted DOI (`10.48550/arXiv.<id>`) and an arxiv.org URL fold to
- * the arXiv key, and a doi.org URL folds to the DOI key, so the same paper reached three ways
- * compares equal.
+ * The same paper must get the same key however it is named, so an arXiv-minted DOI
+ * (`10.48550/arXiv.<id>`) and an arxiv.org URL give the arXiv key, and a doi.org URL the DOI key.
  */
 
 const DOI_PATTERN = /^10\.\d{4,9}\/\S+$/;

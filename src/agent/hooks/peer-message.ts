@@ -1,10 +1,8 @@
 /**
  * Peer-message hook.
  *
- * Every Claude Code process on this machine registers in one shared peer registry; a
- * `SendMessage` from another process is delivered to this session as a plain user prompt wrapped
- * in a `<cross-session-message>` tag. A probe on 2026-09-09 captured that wrapper
- * verbatim:
+ * The SDK delivers a `SendMessage` from another Claude Code process on this machine as a plain user
+ * prompt in this undocumented wrapper (captured verbatim on 2026-09-09):
  *
  * ```text
  * <cross-session-message from="uds:/tmp/cc-socks/94548.sock" from-name="Izzy-probe-A" from-mode="bypass">
@@ -12,23 +10,17 @@
  * </cross-session-message>
  * ```
  *
- * `from` is the reply address (a `SendMessage` addressed to the raw `uds:` path succeeded in the
- * probe); `from-name` is the peer-registry name; `from-mode` is the SENDER's permission-mode
- * class and is deliberately ignored here. The payload carried no `source` field on any observed
- * prompt — peer messages and human prompts alike — so this parser keys on the tag prefix and on
- * nothing else.
+ * `from` is the reply address, `from-name` the peer-registry name, and `from-mode` the SENDER's
+ * permission mode, which is ignored. The hook input has no `source` field that tells a peer message
+ * from a human prompt, so the parser goes by the tag at the start and by nothing else.
  *
- * This `UserPromptSubmit` hook only RECORDS: it renders the host-side envelope
- * ({@link import('../session').buildPeerEnvelope}) and hands it to
- * {@link import('../session').Conductor.adoptPeerTurn}, which adopts the turn the SDK has
- * already started from the raw prompt. It never rewrites or blocks the prompt. A successfully
- * adopted peer turn also returns SDK-visible routing context; malformed prompts and failures
- * return only `{ continue: true }`, exactly like {@link import('./task-launch').createTaskLaunchHooks}.
+ * This `UserPromptSubmit` hook never rewrites or blocks the prompt. The SDK has already started the
+ * turn, so the hook hands an envelope to {@link import('../session').Conductor.adoptPeerTurn}, and
+ * adds the routing context for the model.
  *
- * Known gap, deliberate (seen in the same probe): a peer message that arrives while this session is already
- * mid-turn is folded into the running turn and fires NO `UserPromptSubmit` hook at all, so it
- * reaches neither this module nor the ledger. See `Conductor.adoptPeerTurn`'s own doc for why
- * that case is not reconstructed from the SDK's undeclared `command_lifecycle` frame.
+ * Known gap: a peer message that arrives in the middle of a turn is folded into that turn and fires
+ * NO `UserPromptSubmit` hook, so it reaches neither this module nor the ledger. See
+ * `Conductor.adoptPeerTurn` for why.
  *
  * @module agent/hooks/peer-message
  */

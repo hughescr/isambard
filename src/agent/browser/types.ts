@@ -43,13 +43,8 @@ export interface ConsoleLogEntry {
 // ============================================================================
 
 /**
- * Platform-agnostic browser automation adapter.
- *
- * Matches the real Bun.WebView API subset we use, so tests can inject
- * a fake implementation without touching the Bun global.
- *
- * close() (not dispose()) matches the Bun.WebView lifecycle method name.
- * loading is a readonly boolean getter — required for agent "did page finish?" decisions.
+ * What the browser tools need from Bun.WebView, so that tests can pass a fake without touching the
+ * Bun global. The agent reads `loading` to decide whether a page has finished.
  */
 export interface BrowserAdapter {
     // Navigation

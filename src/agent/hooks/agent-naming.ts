@@ -1,26 +1,17 @@
 /**
  * Agent/Workflow naming hook.
  *
- * Every Claude Code process on the machine — Izzy's two sessions, Craig's own terminals, and
- * every sub-agent and workflow either of them launches — registers in one shared peer registry
- * that `ListAgents` reads and `SendMessage` addresses. Izzy's system prompt teaches a rule off
- * that registry: a listed name WITHOUT the `Izzy-` prefix is most likely one of Craig's own
- * sessions and should be left alone. That rule is only true if everything Izzy launches wears
- * the prefix, which is what this `PreToolUse` hook enforces:
+ * Every Claude Code process on the machine, sub-agents and workflows included, registers in one
+ * shared peer registry that `ListAgents` reads. Izzy's system prompt says that a listed name WITHOUT
+ * the `Izzy-` prefix is most likely one of Craig's own sessions and should be left alone. That is
+ * only true if everything Izzy launches has the prefix, so this `PreToolUse` hook adds it:
  *
- * - `Agent`: a missing/blank `subagent_type` is defaulted to {@link DEFAULT_SUBAGENT_TYPE} so a
- *   bare launch runs under Isambard's own sub-agent prompt (see `agent/prompts/subagent-prompt`)
- *   rather than the SDK's generic default; `name` is then prefixed with `Izzy-`, and a
- *   missing/blank/non-string name becomes `Izzy-<subagent_type>-<n>`, counting up per hook
- *   instance — so a bare launch reads as `Izzy-high-<n>` in the registry.
- * - `Workflow`: the `name:` string literal inside the script's `meta = { … }` object gains an
- *   `Izzy-workflow-` prefix. Deliberately a narrow regex over the script source — the script is
- *   an opaque string to the host — so anything it does not recognise is left untouched.
+ * - `Agent`: to `name`, or as `Izzy-<subagent_type>-<n>` when there is none. A missing
+ *   `subagent_type` becomes {@link DEFAULT_SUBAGENT_TYPE}.
+ * - `Workflow`: `Izzy-workflow-`, to the `name:` literal of the script's `meta` object. A script it
+ *   does not recognise is left as it is ({@link META_NAME_PATTERN}).
  *
- * The rewrite is delivered as `hookSpecificOutput.updatedInput` (SDK 0.3.258). Already-prefixed
- * names and unrecognised shapes return no `hookSpecificOutput` at all, so the SDK runs the tool
- * with the input the model wrote. The hook always returns `{ continue: true }` and never throws:
- * a naming failure must never block a launch.
+ * The hook never throws and always continues: a naming failure must never block a launch.
  *
  * @module agent/hooks/agent-naming
  */
@@ -44,20 +35,12 @@ const DEFAULT_SUBAGENT_TYPE = 'high';
 
 /**
  * Matches the `name:` string literal inside a workflow script's `meta` object:
- * `meta = { … name: '<value>' … }`, with or without a leading `export const`, in single, double
- * or back quotes.
+ * `[export const] meta = { … name: '<value>' … }`.
  *
- * Two deliberate narrowings, both in the MISS direction — rewriting the WRONG `name` token is the
- * only failure that matters here, because it leaves the real `meta.name` unprefixed while
- * reporting success, and an unprefixed workflow reads as one of Craig's own sessions:
- *
- * - **Anchored to the start of a line** (`^` with `m`, after optional indentation and any run of
- *   leading lower-case keywords — `export const`, `const`, or nothing), so a `meta = {` inside a
- *   comment, a string or a template literal cannot claim the match ahead of the real declaration.
- * - **The gap before `name` excludes BOTH braces** (`[^{}]*?`), so the match can neither leave the
- *   `meta` literal through a `}` nor descend into a nested object's own `name` key through a `{`.
- *   A `meta` whose `name` key sits after a nested object therefore matches nothing at all, which
- *   is the spec's sanctioned no-op.
+ * It rather misses than matches the WRONG `name`, which would leave the real one without a prefix
+ * while reporting success. So it starts at the start of a line, because a `meta = {` can also be in a
+ * comment or a string, and no brace may come before `name`, because a nested object can have its own
+ * `name`. A `meta` whose `name` comes after a nested object does not match.
  */
 const META_NAME_PATTERN = /^([ \t]*(?:[a-z]+[ \t]+)*meta\s*=\s*\{[^{}]*?\bname\s*:\s*)(['"`])([^'"`\n]*)\2/m;
 

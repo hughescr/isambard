@@ -2,9 +2,8 @@
  * addItems (#173): create items from metadata Izzy supplies, for documents with no DOI, arXiv id or
  * URL to resolve (a local report, a scanned chapter). `attachPdfs` then adds the file.
  *
- * Per call: each item is checked against its type's Zotero template, one paged scan of the library
- * finds duplicates, and one create writes everything left. A bad item is reported and does not stop
- * the others. As in addPapers, the call holds the shared lock and a failed scan creates nothing.
+ * A bad item is reported and does not stop the others. As in addPapers, the call holds the shared
+ * lock and a failed scan for duplicates creates nothing.
  *
  * - **Duplicates.** Two items are the same if they share an identifier (DOI, arXiv id, URL, as in
  *   addPapers), or if their item type, title, date and creators agree and at least one of the two has

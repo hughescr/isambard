@@ -17,17 +17,8 @@ interface ProcessVideoOptions {
 }
 
 /**
- * Post-download video processing pipeline (steps 3–8).
- *
- * 3. Extracts ffprobe metadata
- * 4. Detects scene boundaries (ffmpeg scdet)
- * 5. Extracts 3 frames per scene (begin/mid/end)
- * 6. Gets subtitles (embedded) or transcription (WhisperKit)
- * 7. Builds metadata markdown and writes it to disk
- * 8. Returns VideoProcessingResult
- *
- * Use this when the video has already been downloaded to disk.
- * Use {@link processVideo} when starting from a URL.
+ * Processes a video that is already on disk (steps 3–8 of {@link processVideo}). Use
+ * {@link processVideo} when starting from a URL.
  */
 export async function processLocalVideo(
     videoPath: string,

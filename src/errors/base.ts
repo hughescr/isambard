@@ -24,13 +24,10 @@ export class IsambardError extends Error {
 }
 
 /**
- * Error thrown when an invariant that should always hold is violated.
- * These guards exist to catch bugs that should be unreachable in correct code;
- * if thrown, it indicates a logic error in the calling code.
+ * Error thrown when something happens that correct code makes impossible, so it always means a bug.
  *
  * @example
- * // After a length check guarantees arr is non-empty, noUncheckedIndexedAccess
- * // forces an explicit guard — use this error to mark it as unreachable:
+ * // noUncheckedIndexedAccess wants a guard even after a length check:
  * if (arr[0] === undefined) throw new InvariantViolationError('loadFoo', 'arr[0] undefined despite non-empty length guard');
  */
 export class InvariantViolationError extends IsambardError {

@@ -2,17 +2,13 @@
  * The one SQLite library selection for the process (#155).
  *
  * `Database.setCustomSQLite` is process-wide and only works before the first `Database` is
- * constructed, so this runs once, first: at startup in the program, and in `tests/setup.ts` (the
- * test preload) for the test process. Rules:
- * - Homebrew's libsqlite3 (which allows loading extensions such as sqlite-vec) is selected when its
- *   file exists.
- * - When no Homebrew library file exists the selector is not called at all, and Bun's bundled
- *   SQLite stays in use.
- * - A failed selection leaves Bun unable to open any database, so after one the macOS system
- *   library is selected explicitly.
+ * constructed, so this must run first: at startup, and in `tests/setup.ts` for the test process.
+ * Homebrew's libsqlite3 is preferred because it can load extensions such as sqlite-vec. A failed
+ * selection leaves Bun unable to open any database, so after one the macOS system library is
+ * selected explicitly.
  *
- * Every SQLite build involved reads and writes the same file format, so the outcome only decides
- * whether the vector extension can be loaded.
+ * Every SQLite build involved uses the same file format, so the outcome only decides whether the
+ * vector extension can be loaded.
  */
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';

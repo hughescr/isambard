@@ -1,12 +1,8 @@
 /**
- * Validation schema for the write-through session journal (the `session_journal` table —
- * deliberately outside `/events`, see src/agent/session/journal.ts for why).
+ * Validation schema for the session journal (the `session_journal` table).
  *
- * `JournalEntry` and `SessionRole` are owned solely by src/agent/session/types.ts (plan
- * amendment A1 / P8 gap override (a)); this module imports them as types only rather than
- * redeclaring either. The import is type-only (erased at compile time, so it adds no runtime
- * edge from storage to agent) and needs an explicit boundary-lint exception because the
- * architecture keeps storage independent of agent at the value level.
+ * src/agent/session/types.ts owns `JournalEntry` and `SessionRole`. Import them here as types only and
+ * never declare them again: storage must not depend on the agent at run time.
  *
  * @module storage/session-journal/types
  */
