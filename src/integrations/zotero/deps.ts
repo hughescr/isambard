@@ -1,5 +1,5 @@
 /**
- * Builds the Zotero dependencies once per process (#157, design §10). One `ZoteroClient` is shared
+ * Builds the Zotero dependencies once per process (#157). One `ZoteroClient` is shared
  * by the conversation and perch sessions, so the Backoff/Retry-After deadline and the item-template
  * memo are shared too; the Crossref and arXiv resolvers likewise share arXiv's request spacing. No
  * network call is made here, so startup never depends on Zotero being up.
