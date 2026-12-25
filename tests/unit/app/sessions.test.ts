@@ -828,6 +828,19 @@ describe('createConversationConductor', () => {
         expect(h.contextBuilder.loadRecentEventsSince).toHaveBeenCalledWith(24 * 60 * 60 * 1000, expect.any(Number), new Date(100_000));
     });
 
+    it('a fresh boot bundle reads events over the configured window', async () => {
+        const h = build({ config: { ...DEFAULT_CONFIG, bootEventsWindowMs: 3_600_000 } });
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+
+        const { conductor } = await createConversationConductor(h.params);
+        const openPromise = conductor.open();
+        await flush();
+        h.instances[0].emit(frames.init('sess-1'));
+        await openPromise;
+
+        expect(h.contextBuilder.loadRecentEventsSince).toHaveBeenCalledWith(3_600_000, expect.any(Number), new Date(0));
+    });
+
     describe('#62: the boot kind follows the open cause, not only the SDK source', () => {
         /** Opens a conversation conductor that resumes a stored `sess-1`, with one background task on the ledger. */
         async function openResumedWithTask(h: ReturnType<typeof build>) {
@@ -2121,6 +2134,7 @@ describe('createPerchConductor', () => {
             await flush();
 
             expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ envelopeId: expect.any(String) }), 'wake turn settled before delivery was attached');
+            expect(h.logger.error).not.toHaveBeenCalled();
         });
     });
 

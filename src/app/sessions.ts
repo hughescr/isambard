@@ -1,9 +1,12 @@
 /**
- * Assembles the long-lived conversation conductor (P9, design section 6): the conductor's own
- * MCP server instance set (role `'conversation'`), its once-per-process system prompt (identity
- * read from `IdentitySource`), the boot bundle wiring, and the merged hook map a session's Agent
- * SDK `Options` need (PreCompact/PostCompact -> ledger + `ContextPolicy.resetAll()`,
- * Stop/StopFailure lifecycle logging, task-tracking logging).
+ * Builds the two long-lived sessions, conversation and perch. One function, `buildSession`, builds
+ * both: tool servers, system prompt, ledger, hooks, boot bundle, conductor, and the refresh after an
+ * identity change. What a role does differently is in its {@link SessionPolicy}, which the public
+ * constructors {@link createConversationConductor} and {@link createPerchConductor} write out.
+ *
+ * Nothing here opens a session. The session supervisor (`src/app/runtime.ts`) does, once the Discord
+ * bot is ready. A conversation that cannot open ends the process with code 1, to be started again by
+ * hand; a perch session that cannot open leaves perch disabled. There is no fallback agent.
  *
  * The boot bundle has two delivery paths (#98), fed by one builder per role: the fresh and
  * restart-resume bundles go to the conductor's `buildBootBundle`, which carries them in each
@@ -11,24 +14,9 @@
  * callback, the only source the real SDK fires it for
  * (anthropics/claude-agent-sdk-typescript#465).
  *
- * `createConversationConductor` BUILDS but never OPENS the conductor. The session supervisor
- * (`src/app/runtime.ts`) opens it, sequenced by `startSessions` after the Discord bot signals
- * readiness (the guild cache and channel registry exist). A conversation open that rejects or
- * times out exits the process with code 1, to be started again by hand; there is no
- * fallback agent.
- *
- * Two completeness-critic gaps this module closes (see the work-package brief):
- *  - Post-compaction reset: the compaction sink calls `contextPolicy.resetAll()` on
- *    `PostCompact`, and the boot-bundle builder feeds `activeTasks` from
- *    `ledgerStore.get().tasks` and `recentUsers` from the Discord authors of recently submitted
- *    `discord`-kind envelopes — tracked here (not on `Conductor`'s public interface, which has no
- *    concept of "recent author") by wrapping the conductor's own `submit()`.
- *  - Idle-status inputs (`addRecentMessage`, the activity-log write) are NOT this module's
- *    concern — they stay in the coordinator/processor layer per the brief.
- *
  * @module app/sessions
  */
-import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options } from '@anthropic-ai/claude-agent-sdk';
+import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@hughescr/logger';
 import { createMcpServerInstances, type McpSharedDeps } from './mcp-servers';
 import { createQuotaPoller, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
@@ -56,9 +44,8 @@ import {
     withAmbientLines,
     formatRecoveryOnlyBootBundle,
     type BootBundleRequest,
-    type BootKind,
+    type BuildBootBundleInput,
     type Clock,
-    type CompactionSink,
     type Conductor,
     type ContextPolicy,
     type CreateBootBundleBuilderParams,
@@ -69,7 +56,6 @@ import {
     type QueryEnvelope,
     type TaskQueryEnvelope,
     type ResumeStore,
-    type SessionOpenCause,
     type SessionRole,
     type TimeHeaderProvider,
     type SessionJournal,
@@ -82,76 +68,18 @@ import {
 import { type UserId, type SessionConfig, loadRetryConfig  } from '@/config';
 import type { ServiceHealthRegistry } from '@/services';
 
-/**
- * What both conductors need of the {@link IdentitySource}. An identity that cannot be read when a
- * conductor is built rejects the build, so no session opens without it.
- */
-type SessionIdentitySource = Omit<IdentitySource, 'changed'>;
-
 /** The subset of `ContextBuilder` the boot bundle and context policy depend on. */
 type BootContextSource = CreateBootBundleBuilderParams['contextBuilder'];
-
-/** Structurally matches `TaskListReader` — see `CreateBootBundleBuilderParams`'s own note. */
-type TaskListSource = CreateBootBundleBuilderParams['taskListReader'];
 
 /** How many distinct recently-submitted Discord authors the boot bundle's `recentUsers` section reports, most recent first. */
 const RECENT_AUTHORS_LIMIT = 10;
 
 /**
- * Fallback lookback window for a `compact` boot bundle's events section when
- * `contextPolicy.eventsSinceMs()` has no mark yet (R1: e.g. a compaction firing before any
- * Discord turn or boot envelope has ever called `markEventsSeenAt`/`markEventsSeen`). Without
- * this fallback, such a compaction would render NO events section at all — strictly less context
- * than the pre-R1 bundle, which always injected a 24h window. Matches
- * `sessionConfigSchema`'s own `bootEventsWindowMs` default and `catchup-setup.ts`'s identically-named
- * constant.
+ * How far back a compaction's bundle shows events while `contextPolicy.eventsSinceMs()` has no mark
+ * yet, for example when a compaction comes before the first Discord turn. Without it, such a bundle
+ * would show no events at all. Matches the default of `sessionConfigSchema`'s `bootEventsWindowMs`.
  */
 const DEFAULT_BOOT_EVENTS_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/**
- * True when a bundle's context is already covered by an in-process reopen's own `[BOOT]` handshake
- * (#62): the `fresh` bundle the conductor builds for a reopen whose resume failed, but never a
- * later `compact` in that session. The handshake names the background tasks the reopen probably
- * cut off, and the host kept its queue, so such a bundle must not list the old session's tasks as
- * still running. The conductor builds it before the replacement session starts, while the ledger
- * still lists the old tasks, so this has to key on the cause rather than on the ledger. (The
- * conductor never builds anything for a reopen whose resume succeeds, and passes no recovery for
- * a reopen at all.)
- */
-function coveredByReopenHandshake(kind: BootKind, cause: SessionOpenCause): boolean {
-    return cause !== 'boot' && kind !== 'compact';
-}
-
-/**
- * #39 / P14: wires one session's turn synopsis producer — the session core's
- * `attachTurnSynopsis` — to the conductor and ledger this module just built for that session,
- * with that session's OWN generator and `SynopsisBudget` (never shared with the other session:
- * a shared generator let one session's Haiku call abort the other's, and a shared budget would
- * let a busy session starve the other's "working on …" line). Wired here, at construction and
- * before `open()`, so the synopsis the OTHER session reads in its ambient line never depends on
- * Discord presence being configured. Fire-and-forget for process lifetime: no
- * conductor-scoped ledgerStore subscription has a disposal path today.
- *
- * The generator takes the identity read at construction; like before the move, it is not
- * rebuilt when the identity changes.
- */
-function attachSessionTurnSynopsis(params: {
-    conductor:                Pick<Conductor, 'subscribeTurn'>
-    ledgerStore:              LedgerStore
-    identity:                 string
-    clock:                    Clock
-    onThinkingContentUpdate?: (content: string) => void
-}): void {
-    const { conductor, ledgerStore, identity, clock, onThinkingContentUpdate } = params;
-    attachTurnSynopsis({
-        conductor,
-        ledgerStore,
-        generator: createSynopsisGenerator({ identityContext: identity, now: () => clock.now() }),
-        budget:    createSynopsisBudget({ now: () => clock.now() }),
-        clock,
-        onThinkingContentUpdate,
-    });
-}
 
 /** Dependencies for {@link createSessionAmbience}. */
 export interface CreateSessionAmbienceParams {
@@ -261,127 +189,273 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
     };
 }
 
-/** Dependencies and configuration for {@link createConversationConductor}. */
-export interface CreateConversationConductorParams {
+/** What both constructors take. */
+interface SessionParams {
     config:              SessionConfig
     /** Main model for the session (`config.agent.mainModel`, from ISAMBARD_MAIN_MODEL). */
     mainModel:           string
     /** Model used when the main one is unavailable (`config.agent.fallbackModel`, from ISAMBARD_FALLBACK_MODEL). */
     fallbackModel:       string
     queryFn:             SessionQueryFn
-    /** Shared MCP dependencies (P2's `createMcpSharedDeps`); this module builds its own instance set from it, once. */
+    /** What the tool servers of every session share. Each session builds its own servers from it, once: a server cannot serve two sessions. */
     mcpShared:           McpSharedDeps
-    /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`). */
+    /** Builds the session's own email server. Both sessions get one, because perch triages the inbox too. */
     emailServerFactory?: () => McpServerConfig
-    /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarAgenda` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
-    contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
-    /** Q12: drives `contextPolicy.healthNote()`/`markHealthSeen()` — the `[Service health]` envelope section pushed on change. Omit to leave the gate permanently disabled (`healthNote()` always returns `undefined`), exactly like omitting `healthRegistry` from `CreateContextPolicyParams` itself. `getAll` feeds the non-volatile change-detection fingerprint; `buildStatusSummary` renders the body. */
-    healthRegistry?:     Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
-    identitySource:      SessionIdentitySource
-    taskListReader:      TaskListSource
+    contextBuilder:      BootContextSource
+    /** An identity that cannot be read when a session is built rejects the build, so no session opens without it. */
+    identitySource:      Omit<IdentitySource, 'changed'>
+    taskListReader:      CreateBootBundleBuilderParams['taskListReader']
     journal:             SessionJournal
     resumeStore:         ResumeStore
-    /** Builds the `[Channels]` boot-bundle section. Invoked lazily, only when a fresh bundle is built for an open — never at construction. */
-    channelListProvider: () => Promise<string | undefined>
     clock:               Clock
     logger:              Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>
     /** Register model-pinned utraque sub-agents; false in direct-Claude mode. */
     crossVendorRoutes?:  boolean
     /**
-     * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
-     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
-     * `formatTimeHeader(config.timezone)` otherwise.
+     * The process-wide ambient surface. When given, the session's ledger is registered with it, so
+     * that the other session's turns can see this one, and every time header comes from
+     * `ambience.timeHeaderFor(role)`. Otherwise the headers are the bare `formatTimeHeader`.
      */
     ambience?:           SessionAmbience
 
-    /** Fed every turn's accumulated thinking content by this session's turn synopsis producer (the idle Discord status's context buffer in `src/index.ts`). */
+    /** Fed every turn's accumulated thinking content by the session's turn synopsis producer (the idle Discord status's context buffer in `src/index.ts`). */
     onThinkingContentUpdate?: (content: string) => void
     /** Passed to the conductor: called once when the open session is gone and could not be reopened (#282). */
     onSessionLost?:           () => void
 }
 
-/** What {@link createConversationConductor} returns. */
-export interface ConversationConductorResult {
+/** What both constructors return. `E` is the envelope that the reply of a background-work turn is delivered with. */
+interface SessionResult<E extends DeliverableEnvelope> {
+    /** Built, not opened. */
     conductor:           Conductor
     ledgerStore:         LedgerStore
-    contextPolicy:       ContextPolicy
     /**
-     * Late-binds the delivery function for a settled background-work wake turn (R2) — the
-     * Discord client/responseRouter this needs do not exist yet when this function returns, so
-     * the caller (`bot.ts`'s `clientReady`, once it has built them) calls this once. Before it is
-     * called, a settled wake turn logs `'wake turn settled before delivery was attached'` and is
-     * dropped rather than silently discarded with no trace.
+     * Sets the function that delivers the reply of a turn that background work started. The Discord
+     * objects it needs do not exist yet when the session is built, so `bot.ts` calls this once from
+     * `clientReady`. Until then such a reply is logged as a warning and dropped.
      */
-    setWakeTurnDelivery: (fn: (envelope: Envelope, result: TurnResult) => Promise<void>) => void
+    setWakeTurnDelivery: (fn: WakeTurnDelivery<E>) => void
+}
+
+type WakeTurnDelivery<E> = (envelope: E, result: TurnResult) => Promise<void>;
+
+/** A boot bundle to build: one that the conductor asks for at an open, or the one after a compaction, which loses nothing. */
+type BundleRequest = BootBundleRequest | { kind: 'compact', lostTasks: string[], undelivered: string[] };
+
+/** Everything that one role does differently from the other. {@link buildSession} does the rest, the same for both. */
+interface SessionPolicy<E extends DeliverableEnvelope> {
+    /** Also selects the prompt, the peer name, the bundle's sections and, in `createMcpServerInstances`, the browser server. */
+    role:                      SessionRole
+    /** Whether a Discord message that a tool sends in a notification turn is marked as such, so that its discard notice wakes nobody (#141). Notifications go to the conversation only. */
+    marksNotificationSends:    boolean
+    /** The `[Channels]` section of a fresh bundle. */
+    channelListProvider?:      () => Promise<string | undefined>
+    /** Chooses what a boot bundle contains, and renders it with `render`, which adds the kind and the running tasks. */
+    buildBootBundle:           (request: BundleRequest, render: (input: Omit<BuildBootBundleInput, 'kind' | 'activeTasks'>) => Promise<string>) => Promise<string>
+    /** What the handshake carries when the bundle fails or is late; omitted, only the bare `[BOOT]` marker. */
+    renderBootBundleFallback?: (request: BootBundleRequest) => string
+    /** Runs after the conductor has heard that a compaction ended. */
+    onCompacted:               () => void
+    /** Makes the envelope that a background-work reply is delivered with. */
+    toDeliverable:             (envelope: TaskQueryEnvelope) => E
+    /** Decides when the session may close and resume with the prompt of a changed identity: calls `reopen` now or later. */
+    scheduleIdentityReopen:    (reopen: () => void) => void
+}
+
+/** Builds one session of either role. The caller opens the conductor when it decides opening is safe. */
+async function buildSession<E extends DeliverableEnvelope>(params: SessionParams, policy: SessionPolicy<E>): Promise<SessionResult<E>> {
+    const {
+        config, mainModel, fallbackModel, queryFn, mcpShared, emailServerFactory, contextBuilder, identitySource, taskListReader,
+        journal, resumeStore, clock, logger, crossVendorRoutes, ambience, onThinkingContentUpdate, onSessionLost,
+    } = params;
+    const { role } = policy;
+
+    // One provider for every time header of this session, so the ambient lines about the other
+    // session and the quota ride along on every turn.
+    const headerFor: TimeHeaderProvider = ambience?.timeHeaderFor(role) ?? formatTimeHeader;
+    const timeHeader = (): string => headerFor(config.timezone);
+
+    // The conductor's open() seeds it with the launches of the previous process, before any hook can fire.
+    const taskLaunches = createTaskLaunchRegistry({ journal });
+
+    const mcpServers = createMcpServerInstances(mcpShared, {
+        role,
+        emailServerFactory,
+        inNotificationTurn: policy.marksNotificationSends ? () => getConductor().status().turn?.kind === 'notification' : undefined,
+    });
+
+    // The revision is read before the await: a write that lands between this read and the
+    // subscription below reaches no listener, and the session would keep a stale identity.
+    const revisionAtStart = identitySource.revision();
+    const identity = await identitySource.get();
+    // An identity change replaces both prompts, and every open and reopen reads them anew. Both come
+    // from one read, so a session and everything it launches agree about who Isambard is.
+    let systemPrompt = buildSessionSystemPrompt({ role, identity });
+    let subagentSystemPrompt = buildSubagentSystemPrompt({ identity });
+
+    const ledgerStore = createLedgerStore(role, { logger });
+    ambience?.register(ledgerStore);
+    const bundleBuilder = createBootBundleBuilder({
+        role, contextBuilder, taskListReader, timeHeader,
+        channelListProvider: policy.channelListProvider,
+        now:                 () => clock.now(),
+        bootEventsWindowMs:  config.bootEventsWindowMs,
+    });
+
+    async function buildBootBundle(request: BundleRequest): Promise<string> {
+        return policy.buildBootBundle(request, async input => bundleBuilder.build({
+            ...input,
+            kind:        request.kind,
+            // The conductor builds the fresh bundle of an in-process reopen while the ledger still
+            // lists the old session's tasks. The reopen's own `[BOOT]` text has already named them as
+            // probably ended (#62), so the bundle must not call them running.
+            activeTasks: request.kind !== 'compact' && request.cause !== 'boot'
+                ? []
+                : ledgerStore.get().tasks.map(task => task.description || task.id),
+        }));
+    }
+
+    // Built once and shared by every query. The hooks fire only after open(), when the conductor
+    // declared below exists.
+    const hooks = mergeHookMaps(
+        createBootBundleHooks(async () => buildBootBundle({ kind: 'compact', lostTasks: [], undelivered: [] })),
+        createCompactionHooks({
+            onCompactionStart: (trigger) => { getConductor().compactionStarted(trigger); },
+            onCompactionEnd:   () => {
+                getConductor().compactionCompleted();
+                policy.onCompacted();
+            },
+        }),
+        createSessionLifecycleHooks(),
+        createTaskLaunchHooks({
+            registry:  taskLaunches,
+            conductor: {
+                status:        () => getConductor().status(),
+                adoptWakeTurn: (input) => { getConductor().adoptWakeTurn(input); },
+            },
+            logger, clock,
+        }),
+        createPeerMessageHooks({
+            conductor: { adoptPeerTurn: (envelope) => { getConductor().adoptPeerTurn(envelope); } },
+            timezone:  config.timezone,
+            timeHeader, clock, logger,
+        }),
+        createAgentNamingHooks({ logger })
+    );
+
+    let deliverWakeTurn: WakeTurnDelivery<E> | undefined;
+
+    const conductor = createConductor({
+        role, queryFn, clock, ledgerStore, config, journal, resumeStore, buildBootBundle, logger, taskLaunches, onSessionLost,
+        buildOptions: resume => buildSessionQueryOptions({
+            role, systemPrompt, mcpServers, hooks, resume, mainModel, fallbackModel, crossVendorRoutes,
+            subagentSystemPrompt: () => subagentSystemPrompt,
+        }),
+        retryPolicy:              loadRetryConfig().claude,
+        renderBootBundleFallback: policy.renderBootBundleFallback,
+        onWakeTurnSettled:        async (envelope, result) => {
+            if(deliverWakeTurn === undefined) {
+                logger.warn({ envelopeId: envelope.id }, 'wake turn settled before delivery was attached');
+                return;
+            }
+            await deliverWakeTurn(policy.toDeliverable(envelope), result);
+        },
+    });
+    function getConductor(): Conductor {
+        return conductor;
+    }
+
+    /** The refreshes run one after another, so that the prompt of the last write wins and not that of the slowest read. */
+    let identityRefresh: Promise<void> = Promise.resolve();
+
+    /**
+     * Rebuilds both prompts from the current identity and, if the system prompt has changed, has the
+     * session closed and resumed: the SDK fixes a `systemPrompt` when the query starts.
+     */
+    function scheduleIdentityRefresh(): void {
+        const previous = identityRefresh;
+        identityRefresh = (async (): Promise<void> => {
+            await previous;
+            try {
+                const revision = identitySource.revision();
+                const next = await identitySource.get();
+                if(identitySource.revision() !== revision) {
+                    // A newer write came during the read. It has queued its own refresh, and this text is out of date.
+                    return;
+                }
+                const nextSystemPrompt = buildSessionSystemPrompt({ role, identity: next });
+                if(nextSystemPrompt === systemPrompt) {
+                    // Not every write to the identity changes the prompt, and a reopen would then change nothing.
+                    return;
+                }
+                systemPrompt = nextSystemPrompt;
+                subagentSystemPrompt = buildSubagentSystemPrompt({ identity: next });
+                policy.scheduleIdentityReopen(() => {
+                    conductor.requestReopen('an identity change');
+                });
+            } catch (error: unknown) {
+                logger.error({ error }, `Rebuilding the ${role} system prompt after an identity change failed`);
+            }
+        })();
+    }
+
+    identitySource.onChange(scheduleIdentityRefresh);
+    if(identitySource.revision() !== revisionAtStart) {
+        // A write landed before the subscription. A needless refresh is free: an unchanged prompt reopens nothing.
+        scheduleIdentityRefresh();
+    }
+
+    // #39: the generator and the budget are this session's own. With a shared generator one session's
+    // Haiku call aborted the other's, and with a shared budget a busy session would starve the other's
+    // "working on …" line. Attached before open(), so that the line does not depend on Discord presence.
+    // The generator keeps the identity read above when the identity changes. Never detached.
+    attachTurnSynopsis({
+        conductor,
+        ledgerStore,
+        generator: createSynopsisGenerator({ identityContext: identity, now: () => clock.now() }),
+        budget:    createSynopsisBudget({ now: () => clock.now() }),
+        clock,
+        onThinkingContentUpdate,
+    });
+
+    return {
+        conductor,
+        ledgerStore,
+        setWakeTurnDelivery: (fn) => { deliverWakeTurn = fn; },
+    };
+}
+
+/** Dependencies and configuration for {@link createConversationConductor}. */
+export interface CreateConversationConductorParams extends SessionParams {
+    /** Wider than perch's, for the {@link ContextPolicy}: what changed in the state memories and in the agenda. */
+    contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
+    /** Drives the `[Service health]` note of the {@link ContextPolicy}. Omitted, there is never a note. */
+    healthRegistry?:     Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
+    /** Builds the `[Channels]` boot-bundle section. Invoked lazily, only when a fresh bundle is built for an open — never at construction. */
+    channelListProvider: () => Promise<string | undefined>
+}
+
+/** What {@link createConversationConductor} returns. */
+export interface ConversationConductorResult extends SessionResult<Envelope> {
+    contextPolicy: ContextPolicy
 }
 
 /**
- * Builds the conversation conductor's MCP server set, system prompt, hooks, ledger and context
- * policy, and returns a {@link Conductor} that has NOT been opened. The caller is responsible for
- * calling `conductor.open()` when it decides opening is safe.
+ * Builds the conversation session. It differs from perch in this:
+ *  - A {@link ContextPolicy} keeps what the turns have already shown, so a turn carries only what
+ *    changed. A compaction resets it, because the summary may have dropped what was shown.
+ *  - No boot bundle names lost tasks or undelivered replies, not even when a full build fails: the
+ *    catch-up text of the same start (`catchup-setup.ts`) reports them, and they must not come twice.
+ *  - A fresh bundle lists the channels and the people who wrote last.
+ *  - Tool sends in a notification turn are marked.
  * @param params See {@link CreateConversationConductorParams}.
- * @returns `{ conductor, ledgerStore, contextPolicy, setWakeTurnDelivery }` — see {@link ConversationConductorResult}.
+ * @returns See {@link ConversationConductorResult}; the conductor has NOT been opened.
  */
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
-    const {
-        config, queryFn, mcpShared, emailServerFactory, contextBuilder, healthRegistry,
-        identitySource, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate, onSessionLost,
-    } = params;
+    const { contextBuilder, healthRegistry, channelListProvider, clock } = params;
+    const contextPolicy = createContextPolicy({ now: () => clock.now(), contextBuilder, healthRegistry });
 
-    // Session-peers block 4: every time header this role produces — here (the peer-message hook)
-    // and at every other producer the composition root wires — comes from this one provider, so
-    // the ambient other-session/quota lines ride along on every turn.
-    const timeHeader: TimeHeaderProvider = ambience?.timeHeaderFor('conversation') ?? formatTimeHeader;
-
-    // The conductor's open() seeds it with the launches of the previous process, before any hook can fire.
-    const taskLaunchRegistry = createTaskLaunchRegistry({ journal });
-
-    const role: SessionRole = 'conversation';
-    const sessionMcpServers = createMcpServerInstances(mcpShared, {
-        role,
-        emailServerFactory,
-        // Read at send time, after construction, from the conductor declared below. Discard
-        // notices open their turns on this (the notification bridge's) conductor (#141).
-        inNotificationTurn: () => getInnerConductor().status().turn?.kind === 'notification',
-    });
-
-    // Rebuilt whenever the identity behind them changes (see scheduleIdentityRefresh below).
-    // `buildOptions` reads these VARIABLES at every open and reopen rather than capturing their
-    // values, so the next session the conductor opens carries the current identity.
-    // `revisionAtStart` is captured before the await: a write landing between this read and the
-    // subscription below would otherwise fire no listener anybody had registered yet, and the
-    // session would stay frozen at a stale identity for the life of the process.
-    const revisionAtStart = identitySource.revision();
-    const identity = await identitySource.get();
-    let systemPrompt = buildSessionSystemPrompt({ role: 'conversation', identity });
-    // The prompt every effort tier's sub-agents run under, from the same identity read as the
-    // session's own prompt, so a session and everything it launches never disagree about who
-    // Isambard is.
-    let subagentSystemPrompt = buildSubagentSystemPrompt({ identity });
-
-    const ledgerStore = createLedgerStore('conversation', { logger });
-    ambience?.register(ledgerStore);
-    const contextPolicy = createContextPolicy({
-        now: () => clock.now(),
-        contextBuilder,
-        healthRegistry,
-    });
-    const bootBundleBuilder = createBootBundleBuilder({
-        role:               'conversation',
-        contextBuilder, taskListReader, channelListProvider,
-        now:                () => clock.now(),
-        bootEventsWindowMs: config.bootEventsWindowMs,
-        // Session-peers block 4: a boot turn opens with the same ambient header every other
-        // envelope carries, rather than with no time context at all.
-        timeHeader:         () => timeHeader(config.timezone),
-    });
-
-    // Bounded, most-recent-first, de-duplicated record of who Izzy has recently been talking to
-    // on Discord — closed over here rather than exposed on Conductor's public interface (which
-    // has no concept of "recent author"); the only observer of a submitted Envelope's authorId
-    // is whoever calls submit(), so this module wraps the conductor's own submit() to capture it.
+    /** Who wrote to Izzy on Discord last, most recent first. */
     let recentAuthors: UserId[] = [];
     function recordRecentAuthor(authorId: UserId | undefined): void {
         // Stryker disable next-line llm: authorId is a validated non-empty Discord user ID or undefined, never null or '', so the loose-undefined and falsy variants of this guard coincide with the strict one.
@@ -391,528 +465,116 @@ export async function createConversationConductor(params: CreateConversationCond
         recentAuthors = [authorId, ...recentAuthors.filter(id => id !== authorId)].slice(0, RECENT_AUTHORS_LIMIT);
     }
 
-    /**
-     * Builds the conversation boot bundle of `kind` for a query opened for `cause`: `fresh` and
-     * `restart_resume` for the conductor's `[BOOT]` handshake (#98), `compact` for the
-     * SessionStart callback. Deliberately renders NEITHER lost tasks NOR undelivered envelopes
-     * (always `[]`, so `boot-bundle.ts` omits those sections entirely — its own `renderListSection`
-     * renders nothing for an empty list), ignoring the recovery the conductor offers: that content
-     * is the exclusive responsibility of the merged Discord boot envelope
-     * (`catchup-setup.ts`'s `runConductorInboxInit`/`submitMergedBootEnvelope`), which
-     * arrives in the SAME boot sequence moments after this handshake — see design decision 2, "the
-     * boot bundle and the Discord catch-up merge into ONE boot envelope". Feeding the same
-     * journal-derived recovery into both would inject the same "lost tasks"/"undelivered replies"
-     * content twice on every restart. For the same reason conversation wires no recovery-only
-     * fallback: a failed build pushes the bare marker. Perch has no such merged envelope, so its
-     * own builder (below) renders the conductor's recovery.
-     *
-     * At boot the ledger is newly created and holds no tasks, so a `restart_resume` bundle is
-     * normally `''` and fetches nothing: the conductor then pushes its bare resume marker. The
-     * `fresh` fallback of a reopen whose resume failed passes NO `activeTasks`
-     * ({@link coveredByReopenHandshake}): the ledger still lists the old session's tasks until the
-     * replacement starts, but the reopen handshake has already told the model they were
-     * probably terminated.
-     *
-     * `compact` renders "events since the mark" via `contextPolicy.eventsSinceMs()` (the mark
-     * survives `resetAll()` — see context-policy.ts's own module doc), falling back to
-     * {@link DEFAULT_BOOT_EVENTS_WINDOW_MS} when no mark has been seeded yet (e.g. perch's
-     * `testMode.triggerOnStartup` suppresses the boot envelope that would normally seed it, and a
-     * compaction fires before any Discord turn seeds it either) so a compaction re-seed never
-     * renders zero events purely because nothing has called `markEventsSeenAt`/`markEventsSeen`
-     * yet — strictly less context than the pre-R1 bundle would be a regression, not an
-     * improvement. The mark advances via `markEventsSeen()` once the bundle has actually been
-     * built, so a later compaction does not replay the same events again. It advances to the time
-     * just before the build read the events, so one written during the build is shown later. For the
-     * same reason the state fingerprints are read before the build renders the state (#270).
-     */
-    async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, cause: SessionOpenCause): Promise<string> {
-        const readAtMs = clock.now();
-        const stateRead = kind === 'compact' ? await contextPolicy.stateTopSetDelta() : undefined;
-        const eventsSinceMs = kind === 'compact'
-            ? contextPolicy.eventsSinceMs() ?? (readAtMs - DEFAULT_BOOT_EVENTS_WINDOW_MS)
-            : undefined;
-
-        const text = await bootBundleBuilder.build({
-            kind,
-            eventsSinceMs,
-            lostTasks:   [],
-            undelivered: [],
-            recentUsers: recentAuthors,
-            activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description || task.id),
-        });
-
-        if(stateRead) {
+    const { conductor, ...session } = await buildSession<Envelope>(params, {
+        role:                   'conversation',
+        marksNotificationSends: true,
+        channelListProvider,
+        async buildBootBundle({ kind }, render) {
+            const input = { lostTasks: [], undelivered: [], recentUsers: recentAuthors };
+            if(kind !== 'compact') {
+                return render(input);
+            }
+            // The marks advance only once the bundle is built, and to what was read before the build, so
+            // that a change during the build is still shown later (#270).
+            const readAtMs = clock.now();
+            const stateRead = await contextPolicy.stateTopSetDelta();
+            const text = await render({ ...input, eventsSinceMs: contextPolicy.eventsSinceMs() ?? (readAtMs - DEFAULT_BOOT_EVENTS_WINDOW_MS) });
             contextPolicy.markEventsSeen(readAtMs);
             contextPolicy.markStateReseeded(stateRead);
-        }
-
-        return text;
-    }
-
-    const compactionSink: CompactionSink = {
-        onCompactionStart: (trigger) => {
-            getInnerConductor().compactionStarted(trigger);
+            return text;
         },
-        onCompactionEnd: () => {
-            getInnerConductor().compactionCompleted();
-            // Gap: re-arm both context-policy gates (per-user memory, events delta) as if this
-            // were a cold start, so the next turn re-injects rather than assuming the compacted
-            // transcript still remembers what was already shown. The state that the compaction
-            // bundle showed stays the baseline. The summary itself is not persisted (see
-            // conductor.ts's module doc).
-            contextPolicy.resetAll();
-        },
-    };
-
-    // R2: hooks store these callbacks during construction and invoke them only after open().
-    // They can therefore capture the conductor declared below directly.
-    const taskLaunchConductor: Pick<Conductor, 'status' | 'adoptWakeTurn'> = {
-        status:        () => getInnerConductor().status(),
-        adoptWakeTurn: (input) => { getInnerConductor().adoptWakeTurn(input); },
-    };
-
-    // Session-peers block 2: the UserPromptSubmit hook adopts inbound peer turns after open().
-    const peerMessageConductor: Pick<Conductor, 'adoptPeerTurn'> = {
-        adoptPeerTurn: (envelope) => { getInnerConductor().adoptPeerTurn(envelope); },
-    };
-
-    // R2: late-bound the same way — the Discord client/responseRouter a delivery function needs
-    // do not exist until `bot.ts`'s `clientReady` calls the returned `setWakeTurnDelivery`. Before
-    // that, a settled wake turn is logged and dropped rather than silently lost with no trace.
-    let wakeTurnDelivery: ((envelope: Envelope, result: TurnResult) => Promise<void>) | undefined;
-    async function onWakeTurnSettled(envelope: Envelope, result: TurnResult): Promise<void> {
-        if(wakeTurnDelivery === undefined) {
-            logger.warn({ envelopeId: envelope.id }, 'wake turn settled before delivery was attached');
-            return;
-        }
-        await wakeTurnDelivery(envelope, result);
-    }
-    function setWakeTurnDelivery(fn: (envelope: Envelope, result: TurnResult) => Promise<void>): void {
-        wakeTurnDelivery = fn;
-    }
-
-    // Every hook but the compaction boot bundle's, built once and shared by every query. The
-    // boot-bundle hook is built per query in buildOptions, bound to that query's open cause (#62).
-    const sharedHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
-        createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks(),
-        createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
-        createPeerMessageHooks({
-            conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,
-        }),
-        createAgentNamingHooks({ logger })
-    );
-
-    function buildOptions(resume: string | undefined, cause: SessionOpenCause): Options {
-        return buildSessionQueryOptions({
-            role:                 'conversation',
-            systemPrompt,
-            // A getter, read at every open and reopen — see BuildSessionQueryOptionsParams.
-            subagentSystemPrompt: () => subagentSystemPrompt,
-            mcpServers:           sessionMcpServers,
-            // The compaction boot-bundle hook comes first (SessionStart[0]) and is bound to THIS
-            // query's cause. Fresh and restart-resume bundles go in the conductor's handshake (#98).
-            hooks:                mergeHookMaps(createBootBundleHooks(async () => buildBootBundleText('compact', cause)), sharedHooks),
-            resume,
-            mainModel,
-            fallbackModel,
-            crossVendorRoutes,
-        });
-    }
-
-    const retryPolicy = loadRetryConfig().claude;
-
-    const innerConductor = createConductor({
-        role:            'conversation',
-        queryFn,
-        buildOptions,
-        clock,
-        ledgerStore,
-        config,
-        retryPolicy,
-        journal,
-        resumeStore,
-        // #98: the fresh/restart_resume bundle rides in the opening [BOOT] handshake. The
-        // conductor's recovery is ignored here — see buildBootBundleText's doc.
-        buildBootBundle: async ({ kind, cause }) => buildBootBundleText(kind, cause),
-        logger,
-        taskLaunches:    taskLaunchRegistry,
-        onWakeTurnSettled,
-        onSessionLost,
+        // What the compaction's own bundle showed stays the baseline.
+        onCompacted:            () => { contextPolicy.resetAll(); },
+        toDeliverable:          envelope => envelope,
+        scheduleIdentityReopen: (reopen) => { reopen(); },
     });
-    function getInnerConductor(): Conductor {
-        return innerConductor;
-    }
-
-    /**
-     * Serialized chain of identity refreshes: two writes in quick succession reload in order, so
-     * the prompt the session ends up with is the one the LAST write produced rather than whichever
-     * load happened to settle last.
-     */
-    let identityRefresh: Promise<void> = Promise.resolve();
-
-    /**
-     * Rebuilds both prompts from the current identity and, if the rendered system prompt actually
-     * changed, asks the conductor for a controlled reopen — the only way to change an SDK
-     * `systemPrompt`, which is fixed at `query()` time.
-     */
-    function scheduleIdentityRefresh(): void {
-        const previous = identityRefresh;
-        identityRefresh = (async (): Promise<void> => {
-            await previous;
-            try {
-                const revision = identitySource.revision();
-                const next = await identitySource.get();
-                if(identitySource.revision() !== revision) {
-                    // Superseded mid-load: a newer write has already queued its own refresh, and
-                    // acting on this value would install an identity known to be out of date.
-                    return;
-                }
-                const nextSystemPrompt = buildSessionSystemPrompt({ role: 'conversation', identity: next });
-                if(nextSystemPrompt === systemPrompt) {
-                    // An identity-layer write that did not change what loadCoreIdentity renders.
-                    // A reopen would restart the session to install a byte-identical prompt.
-                    return;
-                }
-                systemPrompt = nextSystemPrompt;
-                subagentSystemPrompt = buildSubagentSystemPrompt({ identity: next });
-                innerConductor.requestReopen('an identity change');
-            } catch (error: unknown) {
-                logger.error({ error }, 'Rebuilding the conversation system prompt after an identity change failed');
-            }
-        })();
-    }
-
-    identitySource.onChange(scheduleIdentityRefresh);
-    if(identitySource.revision() !== revisionAtStart) {
-        // A write landed in the startup window described above. A spurious refresh is free here,
-        // because an unchanged prompt reopens nothing.
-        scheduleIdentityRefresh();
-    }
-
-    // Thin wrapper: every method delegates to innerConductor unchanged except submit(), which
-    // additionally records the envelope's author (see recordRecentAuthor above) before
-    // delegating — transparent to any caller (e.g. the conductor processor), which sees an
-    // ordinary Conductor.
-    const conductor: Conductor = {
-        ...innerConductor,
-        submit: (envelope: QueryEnvelope, options) => {
-            // Stryker disable next-line LlmComparison: QueryEnvelope.kind is the closed EnvelopeKind union, and 'discord' is the only member that starts with 'discord', so startsWith('discord') selects exactly the same envelopes as ===.
-            if(envelope.kind === 'discord') {
-                recordRecentAuthor(envelope.authorId);
-            }
-            return innerConductor.submit(envelope, options);
-        },
-    };
-
-    attachSessionTurnSynopsis({ conductor: innerConductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, contextPolicy, setWakeTurnDelivery,
+        ...session,
+        contextPolicy,
+        // Only a caller of submit() sees who wrote an envelope, so submit() is wrapped to record it.
+        conductor: {
+            ...conductor,
+            submit: (envelope: QueryEnvelope, options) => {
+                // Stryker disable next-line LlmComparison: QueryEnvelope.kind is the closed EnvelopeKind union, and 'discord' is the only member that starts with 'discord', so startsWith('discord') selects exactly the same envelopes as ===.
+                if(envelope.kind === 'discord') {
+                    recordRecentAuthor(envelope.authorId);
+                }
+                return conductor.submit(envelope, options);
+            },
+        },
     };
 }
 
 /** Dependencies and configuration for {@link createPerchConductor}. */
-export interface CreatePerchConductorParams {
-    config:              SessionConfig
-    /** Main model for the session (`config.agent.mainModel`, from ISAMBARD_MAIN_MODEL). */
-    mainModel:           string
-    /** Model used when the main one is unavailable (`config.agent.fallbackModel`, from ISAMBARD_FALLBACK_MODEL). */
-    fallbackModel:       string
-    queryFn:             SessionQueryFn
-    /** Shared MCP dependencies (P2's `createMcpSharedDeps`); this module builds its OWN instance set from it — a second, distinct set from the conversation conductor's own (a shared instance cannot serve two concurrent sessions). */
-    mcpShared:           McpSharedDeps
-    /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`) — a fresh instance for this session, exactly as the conversation conductor gets. Perch turns triage the inbox, so they need the same email tools (unified tool set; first perch soak 2026-09-06 found them missing). */
-    emailServerFactory?: () => McpServerConfig
-    contextBuilder:      BootContextSource
-    identitySource:      SessionIdentitySource
-    taskListReader:      TaskListSource
-    journal:             SessionJournal
-    resumeStore:         ResumeStore
-    clock:               Clock
-    logger:              Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>
-    /** Register model-pinned utraque sub-agents; false in direct-Claude mode. */
-    crossVendorRoutes?:  boolean
-    /**
-     * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
-     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
-     * `formatTimeHeader(config.timezone)` otherwise.
-     */
-    ambience?:           SessionAmbience
-
-    /** See {@link CreateConversationConductorParams.onThinkingContentUpdate}. */
-    onThinkingContentUpdate?: (content: string) => void
-    /** See {@link CreateConversationConductorParams.onSessionLost}. */
-    onSessionLost?:           () => void
-}
+export type CreatePerchConductorParams = SessionParams;
 
 /** What {@link createPerchConductor} returns. */
-export interface PerchConductorResult {
-    conductor:           Conductor
-    ledgerStore:         LedgerStore
-    /**
-     * Late-binds the delivery function for a settled background-work wake turn (R2) — see
-     * {@link ConversationConductorResult.setWakeTurnDelivery}'s identical doc. The envelope
-     * `fn` receives always has `kind: 'perch'` (rewritten here from the conductor's own
-     * synthesized `'task'` kind) so `ResponseRouter`'s existing well-known-channel mapping routes
-     * it to `perch-time` — see this module's own Q12 perch-decision doc above for why perch has
-     * no origin channel of its own to fall back to instead. The delivery projection drops the
-     * launch record's channel while the original envelope and journal retain it for recovery;
-     * it is a {@link DeliverableEnvelope}, not a submitted {@link Envelope}.
-     */
-    setWakeTurnDelivery: (fn: (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>) => void
+export interface PerchConductorResult extends SessionResult<DeliverableEnvelope> {
     /**
      * The perch driver's slot-boundary callbacks, to be handed to `createPerchDriver` (via
      * `bot.ts` / `perch-setup.ts`). They exist so an identity change can wait: the long-lived
      * perch SDK session runs time-boxed slots, and closing it mid-slot would abort the slot turn,
      * so a prompt refresh is held until `onSlotEnd` and applied between slots.
      */
-    slotHooks:           PerchSlotHooks
+    slotHooks: PerchSlotHooks
 }
 
 /**
- * Builds the perch conductor's OWN MCP server set (role `'perch'` — no browser, since the single
- * Bun.WebView belongs to the conversation session; every other server, email included, is the
- * unified set — see `createMcpServerInstances`'s own role-gating doc), system prompt, hooks, and
- * ledger, and
- * returns a {@link Conductor} that has NOT been opened — mirrors
- * {@link createConversationConductor}'s own build-only contract exactly; the session supervisor
- * (`src/app/runtime.ts`) opens it after the conversation conductor, and a perch open that rejects
- * or times out leaves perch disabled for the process, with no restart.
- *
- * Unlike the conversation conductor, perch's boot bundle renders crash recovery, so a background
- * task a prior process started but never finished, or a perch-channel Discord turn that finished
- * but was never confirmed delivered, is actually reported — the folded "perch conductor boot" gap
- * this package closes. Its boot bundles (#98) render the recovery `Conductor.open()` itself just
- * read, so a boot open adds no journal read of its own, and a failed or slow full build still
- * renders that recovery ({@link formatRecoveryOnlyBootBundle}) because the conductor has already
- * journaled those tasks as lost; a compaction loses nothing, so its bundle lists the running tasks
- * instead (#289); an in-process reopen renders none (see
- * `buildBootBundleText`). Also unlike conversation,
- * there is no `ContextPolicy`: perch's boot bundle carries no per-user memory block to gate (see
- * `boot-bundle.ts`'s perch variant), so there is nothing for a compaction to reset.
- *
- * Q12 perch decision (pinned, deliberate): this is also why perch gets none of the Discord
- * conductor's memory-tuning deltas (Q9's `stateTopSetDelta`, Q12's `calendarAgenda`/`healthNote`)
- * — with no `ContextPolicy` here, there is no mark/delta baseline to diff against. Perch turns
- * instead carry the FULL context every time (`buildPerchContext`: full agenda, full health, top-3
- * state — see `agent/perch/envelope.ts`'s own module doc for the fuller rationale), which is the
- * right tradeoff for a session that runs only a handful of turns per day rather than a wrong one
- * to fix later.
+ * Builds the perch session. It differs from the conversation in this:
+ *  - There is no {@link ContextPolicy}. Perch runs only a handful of turns a day, and each one
+ *    carries its full context (`agent/perch/envelope.ts`), so there is no baseline to keep.
+ *  - Its boot bundles report the lost tasks and undelivered replies that `Conductor.open()` found,
+ *    since no catch-up text does. They do so even when the full build fails, because the conductor
+ *    has already journaled those tasks as lost and will not report them again. A reopen and a
+ *    compaction (#289) report none.
+ *  - A reply to background work goes to the perch channel, whatever channel the work came from.
+ *  - A changed identity waits until no slot runs.
  * @param params See {@link CreatePerchConductorParams}.
- * @returns `{ conductor, ledgerStore, setWakeTurnDelivery, slotHooks }` — see {@link PerchConductorResult}.
+ * @returns See {@link PerchConductorResult}; the conductor has NOT been opened.
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
-    const {
-        config, queryFn, mcpShared, emailServerFactory, contextBuilder, identitySource, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate, onSessionLost,
-    } = params;
+    let slotActive = false;
+    /** The reopen that a changed identity still owes; one is enough for any number of changes. */
+    let pendingReopen: (() => void) | undefined;
 
-    // Session-peers block 4: see createConversationConductor's identical provider comment.
-    const timeHeader: TimeHeaderProvider = ambience?.timeHeaderFor('perch') ?? formatTimeHeader;
+    function reopenBetweenSlots(): void {
+        if(slotActive) {
+            return;
+        }
+        const reopen = pendingReopen;
+        pendingReopen = undefined;
+        reopen?.();
+    }
 
-    // See createConversationConductor's identical comment.
-    const taskLaunchRegistry = createTaskLaunchRegistry({ journal });
-
-    const role: SessionRole = 'perch';
-    const sessionMcpServers = createMcpServerInstances(mcpShared, { role, emailServerFactory });
-
-    // See createConversationConductor's identical block: rebuilt on an identity change, read by
-    // buildOptions at every open and reopen, with the pre-await revision closing the startup window.
-    const revisionAtStart = identitySource.revision();
-    const identity = await identitySource.get();
-    let systemPrompt = buildSessionSystemPrompt({ role: 'perch', identity });
-    // See createConversationConductor's identical comment: one identity read feeds both prompts.
-    let subagentSystemPrompt = buildSubagentSystemPrompt({ identity });
-
-    const ledgerStore = createLedgerStore('perch', { logger });
-    ambience?.register(ledgerStore);
-    const bootBundleBuilder = createBootBundleBuilder({
-        role:               'perch',
-        contextBuilder, taskListReader,
-        now:                () => clock.now(),
-        bootEventsWindowMs: config.bootEventsWindowMs,
-        // Session-peers block 4: see createConversationConductor's identical comment.
-        timeHeader:         () => timeHeader(config.timezone),
-    });
-
-    /**
-     * Builds the perch boot bundle of `kind` from crash recovery plus the ledger's own live task
-     * descriptions: `fresh`/`restart_resume` for the conductor's `[BOOT]` handshake (#98), fed the
-     * recovery the conductor itself just read (empty for a reopen's fresh fallback, whose reopen
-     * handshake already names what it cut off), and `compact` for the SessionStart callback, fed
-     * empty recovery because a compaction loses nothing (#289). No bundle reads the journal itself.
-     */
-    async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, recovery: Pick<BootBundleRequest, 'lostTasks' | 'undelivered'>): Promise<string> {
-        const { lostTasks, undelivered } = recovery;
-
-        return bootBundleBuilder.build({
-            kind,
+    const session = await buildSession<DeliverableEnvelope>(params, {
+        role:                   'perch',
+        marksNotificationSends: false,
+        buildBootBundle:        async ({ lostTasks, undelivered }, render) => render({
             lostTasks,
             undelivered,
             // Stryker disable next-line ArrayDeclaration: the shared input requires this field, but every perch formatter branch ignores recentUsers by design
             recentUsers: [],
-            activeTasks: ledgerStore.get().tasks.map(task => task.description || task.id),
-        });
-    }
-
-    const compactionSink: CompactionSink = {
-        onCompactionStart: (trigger) => {
-            getConductor().compactionStarted(trigger);
-        },
-        onCompactionEnd: () => {
-            // No ContextPolicy to reset (perch injects no per-user memory block), and the summary
-            // is not persisted (see conductor.ts's module doc): only the conductor hears of it.
-            getConductor().compactionCompleted();
-        },
-    };
-
-    // R2: hooks store these callbacks during construction and invoke them only after open().
-    const taskLaunchConductor: Pick<Conductor, 'status' | 'adoptWakeTurn'> = {
-        status:        () => getConductor().status(),
-        adoptWakeTurn: (input) => { getConductor().adoptWakeTurn(input); },
-    };
-
-    // Session-peers block 2: see createConversationConductor's identical pass-through.
-    const peerMessageConductor: Pick<Conductor, 'adoptPeerTurn'> = {
-        adoptPeerTurn: (envelope) => { getConductor().adoptPeerTurn(envelope); },
-    };
-
-    // R2: late-bound the same way as createConversationConductor's own onWakeTurnSettled, with
-    // one difference (the Q12 perch decision, see PerchConductorResult.setWakeTurnDelivery's own
-    // doc): the envelope handed to `fn` always has `kind` rewritten to `'perch'`, so it routes to
-    // the well-known perch-time channel. Only the delivery projection drops the launch channel;
-    // the original envelope and persisted journal keep it for recovery.
-    let wakeTurnDelivery: ((envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>) | undefined;
-    async function onWakeTurnSettled(envelope: TaskQueryEnvelope, result: TurnResult): Promise<void> {
-        if(wakeTurnDelivery === undefined) {
-            logger.warn({ envelopeId: envelope.id }, 'wake turn settled before delivery was attached');
-            return;
-        }
-        const { channelId: _launchChannel, ...deliveryEnvelope } = envelope;
-        await wakeTurnDelivery({ ...deliveryEnvelope, kind: 'perch' }, result);
-    }
-    function setWakeTurnDelivery(fn: (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>): void {
-        wakeTurnDelivery = fn;
-    }
-
-    // Every hook, built once and shared by every query. The compaction boot-bundle hook comes first
-    // (SessionStart[0]); unlike conversation's it needs no open cause, since perch's compaction
-    // bundle is the same after every open. Fresh and restart-resume bundles go in the handshake (#98).
-    const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
-        createBootBundleHooks(async () => buildBootBundleText('compact', { lostTasks: [], undelivered: [] })),
-        createCompactionHooks(compactionSink),
-        createSessionLifecycleHooks(),
-        createTaskLaunchHooks({ registry: taskLaunchRegistry, conductor: taskLaunchConductor, logger, clock }),
-        createPeerMessageHooks({
-            conductor: peerMessageConductor, timezone: config.timezone, timeHeader: () => timeHeader(config.timezone), clock, logger,
         }),
-        createAgentNamingHooks({ logger })
-    );
-
-    function buildOptions(resume: string | undefined): Options {
-        return buildSessionQueryOptions({
-            role:                 'perch',
-            systemPrompt,
-            // See createConversationConductor: read at every open and reopen, not captured here.
-            subagentSystemPrompt: () => subagentSystemPrompt,
-            mcpServers:           sessionMcpServers,
-            hooks,
-            resume,
-            mainModel,
-            fallbackModel,
-            crossVendorRoutes,
-        });
-    }
-
-    const retryPolicy = loadRetryConfig().claude;
-
-    const conductor = createConductor({
-        role:                     'perch',
-        queryFn,
-        buildOptions,
-        clock,
-        ledgerStore,
-        config,
-        retryPolicy,
-        journal,
-        resumeStore,
-        // #98: the fresh/restart_resume bundle rides in the opening [BOOT] handshake, fed the
-        // conductor's own recovery read. If the full build fails or times out, the recovery the
-        // conductor has already journaled as task_lost is still rendered, with no fetch.
-        buildBootBundle:          async ({ kind, lostTasks, undelivered }) => buildBootBundleText(kind, { lostTasks, undelivered }),
-        renderBootBundleFallback: ({ kind, lostTasks, undelivered }) => formatRecoveryOnlyBootBundle({
-            role: 'perch', kind, lostTasks, undelivered,
-        }),
-        logger,
-        taskLaunches: taskLaunchRegistry,
-        onWakeTurnSettled,
-        onSessionLost,
+        renderBootBundleFallback: ({ kind, lostTasks, undelivered }) => formatRecoveryOnlyBootBundle({ role: 'perch', kind, lostTasks, undelivered }),
+        onCompacted:              () => undefined,
+        // The kind 'perch' routes the reply to the well-known perch channel, and a channel would win over
+        // it. The journal keeps the original envelope for recovery.
+        toDeliverable:            ({ channelId: _launchChannel, ...envelope }) => ({ ...envelope, kind: 'perch' }),
+        scheduleIdentityReopen:   (reopen) => {
+            pendingReopen = reopen;
+            reopenBetweenSlots();
+        },
     });
-    function getConductor(): Conductor {
-        return conductor;
-    }
-
-    /** True between `onSlotStart` and `onSlotEnd` — i.e. while a perch slot turn is live. */
-    let slotActive = false;
-    /** True once an identity change has rebuilt the prompts but the reopen has not been asked for. */
-    let identityReopenPending = false;
-    /** See createConversationConductor's identical chain. */
-    let identityRefresh: Promise<void> = Promise.resolve();
-
-    /** Asks for the deferred reopen, if one is owed and no slot is currently running. */
-    function maybeReopenForIdentity(): void {
-        if(!identityReopenPending || slotActive) {
-            return;
-        }
-        identityReopenPending = false;
-        conductor.requestReopen('an identity change');
-    }
-
-    /** See createConversationConductor's `scheduleIdentityRefresh` — identical but for the deferral. */
-    function scheduleIdentityRefresh(): void {
-        const previous = identityRefresh;
-        identityRefresh = (async (): Promise<void> => {
-            await previous;
-            try {
-                const revision = identitySource.revision();
-                const next = await identitySource.get();
-                if(identitySource.revision() !== revision) {
-                    return;
-                }
-                const nextSystemPrompt = buildSessionSystemPrompt({ role: 'perch', identity: next });
-                if(nextSystemPrompt === systemPrompt) {
-                    return;
-                }
-                // Stryker disable next-line llm: buildSessionSystemPrompt returns a primitive string, so concatenating an empty string is the identity.
-                systemPrompt = nextSystemPrompt;
-                subagentSystemPrompt = buildSubagentSystemPrompt({ identity: next });
-                identityReopenPending = true;
-                maybeReopenForIdentity();
-            } catch (error: unknown) {
-                logger.error({ error }, 'Rebuilding the perch system prompt after an identity change failed');
-            }
-        })();
-    }
-
-    identitySource.onChange(scheduleIdentityRefresh);
-    if(identitySource.revision() !== revisionAtStart) {
-        scheduleIdentityRefresh();
-    }
-
-    /** Handed to the perch driver by the composition root — see {@link PerchConductorResult.slotHooks}. */
-    const slotHooks: PerchSlotHooks = {
-        onSlotStart: () => { slotActive = true; },
-        onSlotEnd:   () => {
-            slotActive = false;
-            maybeReopenForIdentity();
-        },
-    };
-
-    attachSessionTurnSynopsis({ conductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, setWakeTurnDelivery, slotHooks,
+        ...session,
+        slotHooks: {
+            onSlotStart: () => { slotActive = true; },
+            onSlotEnd:   () => {
+                slotActive = false;
+                reopenBetweenSlots();
+            },
+        },
     };
 }
