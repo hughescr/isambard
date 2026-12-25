@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
+import { afterEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { ABS_ATTENTION, ABS_MALDACENA } from '../../../fixtures/zotero/arxiv-abs-pages';
 import { flushMicrotasks } from '../../../helpers/event-loop';
 import { deferred, fakeClock, hangingFetch, recordingFetch, status, type FakeClock, type FakeHandler, type RecordedCall } from '../../../helpers/zotero-fake';
@@ -116,15 +116,10 @@ function brokenBody(code: number, partial: string): Response {
     }), { status: code });
 }
 
-/** A refusal whose body cannot be read. Counts `cancel()` calls on the body and makes each one reject. */
+/** Counts `cancel()` calls on the body and makes each one reject. */
 function failingCancel(code: number, headers: Record<string, string> = {}): { response: Response, cancelled: () => number } {
     let count = 0;
     const response = status(code, 'x', headers);
-    Object.defineProperty(response, 'text', {
-        value: async () => {
-            throw new Error('connection reset');
-        },
-    });
     Object.defineProperty(response, 'body', {
         value: {
             cancel: async () => {
@@ -795,13 +790,15 @@ describe('ArxivResolver abs-page fallback', () => {
         expect(gone.cancelled()).toBe(1);
     });
 
-    test('cancels the body of a non-fallback API error before throwing', async () => {
+    test('cancels the body of a non-fallback API error, without reading it, before throwing', async () => {
         const bad = failingCancel(400);
+        const read = spyOn(bad.response, 'text');
         const { resolver } = setup(() => bad.response);
 
         const error = await caught(resolver.lookupIds(['1706.03762']));
 
         expect(error.message).toBe('arXiv lookup failed (HTTP 400)');
+        expect(read).not.toHaveBeenCalled();
         expect(bad.cancelled()).toBe(1);
     });
 

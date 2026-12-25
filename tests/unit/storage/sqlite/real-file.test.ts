@@ -17,7 +17,7 @@ import { DatabaseOpenRefusedError, StorageError } from '@/errors';
 import { checkFtsIntegrity, ensureMemoryFts, inspectMemoryFts, MEMORY_FTS_SPEC } from '@/storage/memory-fts/fts-index';
 import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
 import { rewriteDatabaseFile } from '@/storage/sqlite/rewrite';
-import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
+import { SCHEMA_V1_SQL, SCHEMA_VERSION, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 import { immediateTransaction } from '@/storage/sqlite/transaction';
 
 const REAL_FILE_TIMEOUT_MS = 10_000;
@@ -317,6 +317,15 @@ describe('SQLite on a real file', () => {
         writeFileSync(file, '', { mode: 0o600 });
         track(new Database(file)).run(SCHEMA_V1_SQL);
         expect(() => track(openExistingDatabase(file))).toThrow('table memories already exists');
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open refuses a file of a newer version without a memories table as too new, not as empty', () => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, '', { mode: 0o600 });
+        track(new Database(file)).run('PRAGMA user_version = 99');
+        expect(() => track(openExistingDatabase(file))).toThrow(new DatabaseOpenRefusedError(
+            file, 'schema-too-new', `schema version 99 is newer than version ${SCHEMA_VERSION}, the newest this code knows`
+        ));
     }, REAL_FILE_TIMEOUT_MS);
 
     test('an existing-only open applies the same privacy checks before SQLite can write', () => {
