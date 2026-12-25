@@ -82,7 +82,9 @@ function checkHostname(hostname: string): ValidateUrlError | null {
 
 function checkIpRanges(hostname: string): ValidateUrlError | null {
     const family = isIP(hostname);
-    if(family !== 0 && BLOCKED_IPS.check(hostname, family === 4 ? 'ipv4' : 'ipv6')) {
+    // Stryker disable next-line ConditionalExpression,NumberLiteralValue: a host that is no address has no colon here, so the IPv6 check below refuses none; `false` lets every address pass, which "validateUrl — loopback IPv4" covers.
+    const isAddress = family !== 0;
+    if(isAddress && BLOCKED_IPS.check(hostname, family === 4 ? 'ipv4' : 'ipv6')) {
         return { ok: false, reason: `IP address ${hostname} is in a blocked range (loopback/private/link-local)` };
     }
     return null;

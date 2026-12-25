@@ -151,6 +151,7 @@ export type SendFailureClass = SendFailureKind | 'ambiguous';
 
 function numericStatus(err: BskyError | WildDuckError): number | undefined {
     const status = err.context?.status;
+    // Stryker disable next-line LlmLogical: a NaN status gives 'ambiguous' like undefined, since both callers compare it with < or >=, which is false for NaN.
     return typeof status === 'number' ? status : undefined;
 }
 

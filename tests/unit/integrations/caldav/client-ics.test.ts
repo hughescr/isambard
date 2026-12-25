@@ -394,6 +394,22 @@ describe('CalDAVClient reading real calendar text', () => {
                 expect(ids(result)).toEqual(['2026-03-13T18:00:00']);
             });
 
+            test('is found by its wall-clock time after the host\'s zone skipped a whole day', async () => {
+                // Samoa had no 30 December 2011: its clock went from UTC-10 to UTC+14.
+                process.env.TZ = 'Pacific/Apia';
+                const result = await read({ from: '2011-12-30T21:59:00Z', to: '2011-12-30T22:01:00Z' }, vevent('UID:weekly', 'DTSTART:20111224T120000', 'DTEND:20111224T130000', 'RRULE:FREQ=WEEKLY;COUNT=3'));
+                expect(result.failed).toEqual([]);
+                expect(result.events.map(event => event.time)).toEqual([floating('2011-12-31T12:00:00', '2011-12-31T13:00:00')]);
+            });
+
+            /** node-ical counts such a series from its start and gives up near 10,000 occurrences, which this one reaches just over a day after the window. */
+            test('is read up to a day before node-ical gives up on its number of occurrences', async () => {
+                process.env.TZ = 'Etc/UTC';
+                const result = await read({ from: '2027-02-20T13:00:00Z', to: '2027-02-20T14:00:00Z' }, vevent('UID:hourly', 'DTSTART:20260101T000000', 'DTEND:20260101T000001', 'RRULE:FREQ=HOURLY;COUNT=20000'));
+                expect(result.failed).toEqual([]);
+                expect(ids(result)).toEqual(['2027-02-20T13:00:00', '2027-02-20T14:00:00']);
+            });
+
             test('is found by its wall-clock time after the clock went back', async () => {
                 const result = await read({ from: '2025-11-05T16:55:00Z', to: '2025-11-05T17:35:00Z' }, vevent('UID:daily', 'DTSTART:20251029T090000', 'DTEND:20251029T093000', 'RRULE:FREQ=DAILY'));
                 expect(ids(result)).toEqual(['2025-11-05T09:00:00']);

@@ -94,6 +94,7 @@ export function createWildDuckListener(deps: WildDuckListenerDeps): WildDuckList
         try {
             const email = await wildDuckClient.getFullMessage(EmailFolder.Inbox, uid);
             if(signal.aborted) {
+                // Stryker disable next-line BooleanLiteral: the pass of an aborted signal ends without reading whether a mail moved.
                 return false;
             }
             if(email === null) {
