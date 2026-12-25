@@ -20,7 +20,7 @@ import { createLedgerStore, type LedgerEvent, type LedgerStore } from '@/agent/s
 import { computeRecovery } from '@/agent/session/recovery';
 import { createTaskLaunchRegistry, type TaskLaunch } from '@/agent/session/task-launch-registry';
 import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, JournalEntry, QueryEnvelope, SessionQueryFn, TaskFinishedOutcome } from '@/agent/session/types';
-import { createChannelId, createUserId } from '@/agent/types';
+import { createChannelId, createUserId, type ChannelId } from '@/agent/types';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
 import { ResponseUnavailableError, SessionError } from '@/errors';
@@ -5972,13 +5972,14 @@ describe('createConductor', () => {
             await flush();
         });
 
-        it('a single, fresh adoptWakeTurn() call (no prior pending wake) never logs the overwrite warning', async () => {
+        it('a single, fresh adoptWakeTurn() call (no prior pending wake) logs nothing', async () => {
             const h = build();
             await openWith(h);
 
             h.conductor.adoptWakeTurn({ taskId: 'task-only', toolUseId: 'tool-only', summary: 'only one' });
 
             expect(h.logger.warn).not.toHaveBeenCalled();
+            expect(h.logger.debug).not.toHaveBeenCalled();
 
             h.instances[0].emit(frames.assistantText('only one'));
             await flush();
@@ -5986,20 +5987,21 @@ describe('createConductor', () => {
             await flush();
         });
 
-        it('a second adoptWakeTurn() call before the first is consumed overwrites the pending wake and logs a warning naming both the previous and next wake', async () => {
+        it('a second adoptWakeTurn() call before the first is consumed takes its place and logs both wakes for debugging', async () => {
             const h = build();
             await openWith(h);
 
             h.conductor.adoptWakeTurn({ taskId: 'task-first', toolUseId: 'tool-first', summary: 'first' });
             h.conductor.adoptWakeTurn({ taskId: 'task-second', toolUseId: 'tool-second', summary: 'second' });
 
-            expect(h.logger.warn).toHaveBeenCalledWith(
+            expect(h.logger.debug).toHaveBeenCalledWith(
                 {
                     previous: expect.objectContaining({ taskId: 'task-first', toolUseId: 'tool-first' }),
                     next:     { taskId: 'task-second', toolUseId: 'tool-second', summary: 'second' },
                 },
-                'adoptWakeTurn called again before the previous pending wake turn was consumed; overwriting'
+                'Another task ended before the turn of the previous one began; the next turn that the SDK starts is opened for the later one'
             );
+            expect(h.logger.warn).not.toHaveBeenCalled();
 
             h.instances[0].emit(frames.assistantText('second'));
             await flush();
@@ -6917,7 +6919,7 @@ describe('createConductor', () => {
                 h.instances[0].emit(frames.resultSuccess({ result: 'about both', ...frames.taskOrigin('run-b') }));
                 await flush();
                 expect(settled.mock.calls).toEqual([[expect.objectContaining({ id: turn?.envelopeId, text: 'task b finished' }), expect.objectContaining({ response: 'about both' })]]);
-                expect(h.logger.warn).toHaveBeenCalledTimes(1); // that b took the place of a
+                expect(h.logger.warn).not.toHaveBeenCalled();
             });
 
             it.each([
@@ -7014,8 +7016,8 @@ describe('createConductor', () => {
                     status: 'interrupted', partialWork: expect.objectContaining({ text: 'about b' }),
                 }));
                 expect(turnPrompts(h.instances[0])).toEqual([message]);
-                // Only that b took the place of a, and not that b waited for too long.
-                expect(h.logger.warn).toHaveBeenCalledTimes(1);
+                // Also not that b waited for too long.
+                expect(h.logger.warn).not.toHaveBeenCalled();
             });
 
             it('the empty result of a notice that was handed on ends no turn, so the later task\'s turn still runs', async () => {
@@ -7927,7 +7929,7 @@ describe('createConductor', () => {
                 expect(h.journal.byKind('envelope_submitted').map(entry => entry.kind)).toEqual(['discord']);
             });
 
-            it('makes room for the next task\'s notice without a warning', async () => {
+            it('makes room for the next task\'s notice', async () => {
                 const { h } = await openWithEndedTask();
                 await noticeInsideTurn(h);
 
@@ -7936,7 +7938,7 @@ describe('createConductor', () => {
                 await flush();
 
                 expect(h.conductor.status().turn).toMatchObject({ kind: 'task', channelId: undefined });
-                expect(h.logger.warn).not.toHaveBeenCalled();
+                expect(h.logger.debug).not.toHaveBeenCalled();
             });
 
             it('without any frame of that turn after the notice, the notice still belongs to the next turn', async () => {
@@ -8614,6 +8616,146 @@ describe('createConductor', () => {
             expect(questions(h)).toHaveLength(2);
             await answer(h, 'The photos are indexed.');
             expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+            expect(h.logger.warn).not.toHaveBeenCalled();
+        });
+
+        it('repeats an interrupted question only once, and then says that it gives up', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            await waitOut(h);
+            for(const text of ['once', 'twice']) {
+                h.instances[0].emit(frames.assistantText(text, frames.echoOf(prompts(h).at(-1)!)));
+                // eslint-disable-next-line no-await-in-loop -- one interruption follows the other
+                await flush();
+                // eslint-disable-next-line no-await-in-loop -- one interruption follows the other
+                await interruptForPerson(h);
+                // eslint-disable-next-line no-await-in-loop -- one interruption follows the other
+                await answer(h, 'hello');
+                // eslint-disable-next-line no-await-in-loop -- one interruption follows the other
+                await waitOut(h);
+            }
+
+            expect(questions(h)).toHaveLength(2);
+            expect(h.logger.warn.mock.calls).toEqual([[{ taskId: 'task-a', channelId: channelOf.a }, 'The question for the report of a task was interrupted twice; it is not asked again']]);
+            expect(h.conductor.status().turn).toBeNull();
+            expect(h.journal.byKind('envelope_submitted').map(({ kind }) => kind)).not.toContain('continuation');
+            expect(sent).toEqual([]);
+        });
+
+        /** The hooks of a and then b overtake the last text of a person's turn; the SDK hands the notice of a on to the turn of b, which answers for both. */
+        async function handedOnAfterPersonIn(channelId: ChannelId, launch: Partial<TaskLaunch> = {}): Promise<ReportHarness> {
+            const { h, sent } = await openWithTasks(launch);
+            endTask(h, 'a');
+            endTask(h, 'b');
+            const reply = say(h, channelId);
+            await flush();
+            const [message] = prompts(h);
+            h.instances[0].emit(frames.assistantText('hel', frames.echoOf(message)));
+            await flush();
+            announce(h, 'a');
+            announce(h, 'b');
+            h.instances[0].emit(frames.assistantText('hello'));
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
+            await reply;
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') }));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-b') }));
+            await flush();
+            await waitOut(h);
+            return { h, sent };
+        }
+
+        it('asks for a handed-on notice that had seemed to go into a person\'s turn of the same channel', async () => {
+            const { h, sent } = await handedOnAfterPersonIn(channelOf.a);
+
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            expect(sent).toEqual([[channelOf.b, 'Both are indexed.'], [channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('withdraws the question when the notice was handed on to a turn of the same channel after all', async () => {
+            const { h, sent } = await handedOnAfterPersonIn(other, { channelId: channelOf.a });
+
+            expect(questions(h)).toEqual([]);
+            expect(sent).toEqual([[channelOf.a, 'Both are indexed.']]);
+        });
+
+        /** A person's message for the channel of b waits; the first text of the turn of a comes after both notices, so it is taken for that of b until its result names a. */
+        async function displaced(): Promise<ReportHarness> {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            endTask(h, 'b');
+            void say(h, channelOf.b);
+            await flush();
+            announce(h, 'a');
+            announce(h, 'b');
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantText('both'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-a') }));
+            await flush();
+            await flush();
+            expect(sent).toEqual([[channelOf.a, 'Both are indexed.']]);
+            return { h, sent };
+        }
+
+        it('asks for the second of two tasks when the turn ahead of a message was taken for its own, but was that of the first', async () => {
+            const { h, sent } = await displaced();
+            await answer(h, 'hello');
+
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos of b are indexed.');
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            expect(sent.slice(1)).toEqual([[channelOf.b, 'The photos of b are indexed.']]);
+        });
+
+        it('asks nothing when that second task gets its own turn', async () => {
+            const { h, sent } = await displaced();
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantText('b'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'b is indexed.', ...frames.taskOrigin('run-b') }));
+            await flush();
+            await answer(h, 'hello');
+
+            await expectNoQuestion(h);
+            expect(sent.slice(1)).toEqual([[channelOf.b, 'b is indexed.']]);
+        });
+
+        it('asks for a handed-on notice after the turn of a run that nobody announced, before a person\'s turn of the same channel', async () => {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            void say(h, channelOf.a);
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') }));
+            h.instances[0].emit(frames.assistantText('about both'));
+            h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-unknown')));
+            await flush();
+            await answer(h, 'hello');
+
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('a result that is ignored, because it answers another message, decides nothing about a notice', async () => {
+            const { h, sent } = await openWithTasks();
+            void say(h, channelOf.a);
+            await flush();
+            const [message] = prompts(h);
+            h.instances[0].emit(frames.assistantText('hel', frames.echoOf(message)));
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.assistantText('both'));
+            h.instances[0].emit(frames.resultSuccess({ user_message_uuids: ['an older message'] }));
+            await flush();
+            await answer(h, 'both');
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([]);
         });
     });
 

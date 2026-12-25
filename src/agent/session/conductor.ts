@@ -203,15 +203,19 @@ interface PendingAnnouncement {
      * {@link forgetPassedOver} keeps it until the end of the turn after that.
      */
     passedOver?: 'in-this-turn' | 'in-the-last-turn'
+    /** The envelope id of the latest question for the task's report. Only that one may start, so a newer one replaces it, and clearing it withdraws it. */
+    question?:   string
 }
 
 interface PendingWakeAdoption extends PendingAnnouncement {
-    kind:    'wake'
-    wake:    TaskWake
+    kind:      'wake'
+    wake:      TaskWake
     /** Where the work was launched, when {@link CreateConductorParams.taskLaunches} knows it. */
-    launch?: TaskLaunch
+    launch?:   TaskLaunch
     /** The run that ended, when the ledger knows it. */
-    runId?:  string
+    runId?:    string
+    /** True once the question for the report was interrupted and asked again, which happens only once. */
+    repeated?: boolean
 }
 
 interface PendingPeerAdoption extends PendingAnnouncement {
@@ -525,7 +529,7 @@ export interface Conductor {
      * `{ input.taskId, input.toolUseId }`, that record's `channelId`/`authorId` seed the
      * synthesized envelope, so the reply reaches the channel and author that launched the work,
      * exactly like an ordinary turn. A second call before the first pending wake is consumed
-     * takes its place and logs a warning — only the most recent call's wake opens a turn.
+     * takes its place — only the most recent call's wake opens a turn.
      *
      * The announced turn can also run ahead of a turn that the host has already pushed. It is then
      * settled by its own result, which names the task's run, while the host's turn stays the
@@ -1290,7 +1294,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function injectContinuationNoteIfInterruptedBackgroundTurn(turn: ActiveTurn, partialWork: StreamProgress | undefined): void {
         const announcement = turn.item?.announcement;
         if(turn.interruptSource === 'human_wait' && announcement?.kind === 'wake' && announcement.launch?.channelId !== undefined) {
-            askForReport({ ...announcement, passedOver: 'in-this-turn' }, 'your turn about it was interrupted because a person was waiting', partialWork && buildContinuationNote(partialWork));
+            if(announcement.repeated) {
+                logger.warn({ taskId: announcement.wake.taskId, channelId: announcement.launch.channelId }, 'The question for the report of a task was interrupted twice; it is not asked again');
+                return;
+            }
+            // The turn of a question is one that the host pushed.
+            announcement.repeated = turn.wireUuid !== undefined;
+            askForReport(announcement, 'your turn about it was interrupted because a person was waiting', partialWork && buildContinuationNote(partialWork));
             return;
         }
         if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined || partialWork === undefined) {
@@ -1494,7 +1504,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Consumes `entry`: the turn that it announces, not opened yet, or the one that runs ahead already. */
     function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
         pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
-        entry.passedOver = undefined;
+        entry.question = undefined;
         return entry.ahead ?? buildAnnouncedTurn(entry);
     }
 
@@ -1534,7 +1544,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function passOver(entries: readonly PendingAdoption[]): void {
         pendingAdoptions = pendingAdoptions.filter(entry => entry.kind === 'wake' || !entries.includes(entry));
         for(const entry of entries) {
-            entry.passedOver ??= 'in-this-turn';
+            entry.passedOver = 'in-this-turn';
             entry.ahead = undefined;
         }
     }
@@ -1544,14 +1554,19 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * passed over. The SDK runs its turns in order, so theirs cannot come any more. The notices of
      * the others went into `ended`, so their reports are asked for, unless that was for their channel.
      */
-    function forgetPassedOver(ended: ActiveTurn | null | undefined): void {
+    function forgetPassedOver(ended: ActiveTurn | null): void {
         pendingAdoptions = pendingAdoptions.filter(entry => entry.passedOver !== 'in-the-last-turn');
         // No peer message among them: passing one over forgets it.
         for(const entry of pendingAdoptions.filter((other): other is PendingWakeAdoption => other.passedOver !== undefined)) {
             entry.passedOver = 'in-the-last-turn';
-            if(entry.launch?.channelId !== ended?.channelId) {
-                askForReport(entry, 'its notice came during a turn that was not for this channel');
-            }
+            askIfTakenBy(ended, entry);
+        }
+    }
+
+    /** The notice of `entry` seems to have gone into `taker`: asks for the report, unless that was for its channel. */
+    function askIfTakenBy(taker: ActiveTurn | null, entry: PendingWakeAdoption): void {
+        if(entry.launch?.channelId !== taker?.channelId) {
+            askForReport(entry, 'its notice came during a turn that was not for this channel');
         }
     }
 
@@ -1563,7 +1578,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function askForReport(entry: PendingWakeAdoption, why: string, note?: string): void {
         if(entry.launch?.channelId !== undefined && !shuttingDown) {
             const envelope = buildTaskReportEnvelope(entry.wake, entry.launch, now(), why, note);
-            const canStart = (): boolean => entry.passedOver !== undefined;
+            entry.question = envelope.id;
+            const canStart = (): boolean => entry.question === envelope.id;
             scheduleRetry({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
         }
     }
@@ -1577,7 +1593,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function adoptWakeTurn(input: TaskWake): void {
         const previous = pendingAdoptions.find((entry): entry is PendingWakeAdoption => entry.kind === 'wake' && isWaiting(entry));
         if(previous !== undefined) {
-            logger.warn({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'adoptWakeTurn called again before the previous pending wake turn was consumed; overwriting');
+            logger.debug({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'Another task ended before the turn of the previous one began; the next turn that the SDK starts is opened for the later one');
             passOver([previous]);
         }
         const { tasks, finishedTasks } = ledgerStore.get();
@@ -1685,7 +1701,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * that the SDK runs, which {@link nameSdkTurn} opens or names first. The result of a notice that
      * was handed on ends no turn at all: no turn is opened for it any more, and its cost is counted.
      * @returns the turn that `frame` ends: `currentTurn`, also when that is `null` (rules 1 and 4),
-     *   or the turn ahead of it (rule 2). `undefined` when none is known.
+     *   or the turn ahead of it (rule 2), `null` when that is not known. `undefined` when it ends none.
      */
     function turnEndedBy(frame: ResultFrame): ActiveTurn | null | undefined {
         const origin = sdkStartedOrigin(frame);
@@ -1694,7 +1710,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
             const notice = announcedBy(origin);
-            passOver(pendingAdoptions.filter(entry => entry === notice));
+            if(notice !== undefined) {
+                // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
+                notice.question = undefined;
+                passOver([notice]);
+            }
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
             return undefined;
         }
@@ -1771,8 +1791,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return ahead;
     }
 
-    /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. @returns the turn that ended, when it is known */
-    function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): EnvelopeTurn | undefined {
+    /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. @returns the turn that ended, `null` when it is not known */
+    function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): EnvelopeTurn | null {
         const ahead = entry === undefined ? undefined : announcedTurn(entry);
         if(turn.kind !== 'compact') {
             // A compaction that was reported in the turn that ended is over. The host's own ends with `turn`.
@@ -1781,7 +1801,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // After `entry` is consumed, so a turn that still runs ahead is another one's.
         const assumed = takeBackTurnAhead();
         if(ahead === undefined) {
-            return undefined;
+            return null;
+        }
+        const displaced = assumed?.item.announcement;
+        if(displaced?.kind === 'wake') {
+            // It waits for its own turn, but its notice can also have gone into this one.
+            askIfTakenBy(ahead, displaced);
         }
         ahead.tracker = assumed?.tracker ?? ahead.tracker;
         if(frame.subtype !== 'success') {
@@ -1835,8 +1860,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             const ended = turnEndedBy(frame);
             const endsCurrent = ended === currentTurn;
             consumeNamedQuiet(frame, endsCurrent ? currentTurn : null);
-            // A notice that was handed on had no turn of its own.
-            if(!isHandedOn(frame)) {
+            if(ended !== undefined) {
                 forgetPassedOver(ended);
             }
             if(!endsCurrent) {
