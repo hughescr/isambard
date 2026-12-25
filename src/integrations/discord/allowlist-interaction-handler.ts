@@ -12,12 +12,13 @@ import {
     type ButtonInteraction,
     type ModalSubmitInteraction
 } from 'discord.js';
-import { fieldText } from './approvals/fit-text';
-import { CARD_NOT_UPDATED, CLICK_FAILED, replyPrivately } from './approvals/private-reply';
-import { BRIGHT_GREEN, BLUE } from './colors';
-import { formatIdentifiers } from './contact-commands';
+import { EXCLUDED_PLATFORMS } from './allowlist-commands';
+import { escapeForCard, fieldText } from './approvals/fit-text';
+import { CARD_NOT_UPDATED, replyPrivately } from './approvals/private-reply';
+import { BRIGHT_GREEN, BLUE, RED } from './colors';
+import { formatIdentifiers, identifierLine } from './contact-commands';
 import type { AllowlistSagaExecutor, SagaInteractionResult } from '@/services';
-import { contactFingerprint, type ContactBackend, type Contact, type ContactIdentifier, type PersonId } from '@/storage';
+import { allowedIdentifiers, contactFingerprint, type ContactBackend, type Contact, type ContactIdentifier, type PersonId } from '@/storage';
 import { encodeCustomId, parseCustomId } from '@/utils';
 
 /** What the admin reads when a decision was refused; the card then asks about the person whom these mean. */
@@ -26,9 +27,18 @@ const REFUSED = {
     address_taken: 'Nobody was added to the allowlist: this address is already linked to the person on the card. To give it to somebody else, unlink it from them first.',
 } as const;
 
+/** What the admin reads when a step failed. Each step is one transaction, and starts only after the approval was recorded. */
+const STEP_FAILED = 'Nobody was added to the allowlist, because this step failed. Your approval still counts. Please try this step again.';
+
+/** A person whom a saga step put on the allowlist. */
+interface AddedPerson {
+    personId:    PersonId
+    displayName: string
+}
+
 /** The address that a review links, as its cards show it. One that a contact can hold (500 characters) is never cut. */
-function addressText({ platform, value }: ContactIdentifier): string {
-    return fieldText(`${platform}: ${value}`);
+function addressText(address: ContactIdentifier): string {
+    return fieldText(identifierLine(address));
 }
 
 /**
@@ -124,7 +134,7 @@ export class AllowlistInteractionHandler {
             result = await step();
         } catch (err) {
             logger.error({ err, sagaId, msg: `Allowlist saga: failed to process ${what}` });
-            await replyPrivately(interaction, CLICK_FAILED);
+            await replyPrivately(interaction, STEP_FAILED);
             return;
         }
         let notice: string | undefined = result.action === 'review_match' && result.refused ? REFUSED[result.refused] : undefined;
@@ -142,10 +152,12 @@ export class AllowlistInteractionHandler {
     /**
      * Kick off the allowlist saga from an approve+allowlist button or select menu interaction.
      * Must be called AFTER deferUpdate() has already been issued by the caller.
-     * Shows a followUp if a name is needed, or records success inline.
+     * Every result is a private follow-up: a set-up button if a name is needed, else who was added
+     * with everything that this allows, or that nobody was added. The card cannot hold it: the
+     * outcome of a send is drawn over it. This never throws, because the approval stands anyway.
      */
     async startFromApproval(
-        interaction: { followUp: (options: { content: string, components?: ActionRowBuilder<ButtonBuilder>[], flags: MessageFlags.Ephemeral }) => Promise<unknown> },
+        interaction: { followUp: (options: { content?: string, embeds?: EmbedBuilder[], components?: ActionRowBuilder<ButtonBuilder>[], flags: MessageFlags.Ephemeral }) => Promise<unknown> },
         platform: 'email' | 'bsky',
         identifierValue: string,
         displayNameHint?: string
@@ -155,8 +167,8 @@ export class AllowlistInteractionHandler {
 
             // Stryker disable next-line llm: result.action is a string-literal union, so loose and strict comparison to this literal are equivalent.
             if(result.action === 'completed') {
-                // Contact already exists — add a note in a followUp
-                await interaction.followUp({ content: `✓ **${result.displayName}** added to allowlist.`, flags: MessageFlags.Ephemeral });
+                // Contact already exists: all of it is allowed now, not only this address.
+                await replyPrivately(interaction, await this.buildCompletedEmbed(result));
                 return { allowlistSuffix: ` + ${result.displayName} allowlisted` };
             }
 
@@ -173,6 +185,10 @@ export class AllowlistInteractionHandler {
             }
         } catch (err) {
             logger.error({ err, platform, identifierValue, msg: 'Allowlist saga: failed to start from approval' });
+            await replyPrivately(interaction, new EmbedBuilder()
+                .setTitle('Nobody was added to the allowlist')
+                .setDescription(`Your approval counts, but the allowlist step failed for ${addressText({ platform, value: identifierValue })}. To add a contact yourself, use \`/allowlist add\`.`)
+                .setColor(RED));
         }
         return { allowlistSuffix: '' };
     }
@@ -209,7 +225,7 @@ export class AllowlistInteractionHandler {
     ): Promise<void> {
         switch(result.action) {
             case 'completed': {
-                await this.renderCompleted(interaction, result.displayName);
+                await interaction.editReply({ embeds: [await this.buildCompletedEmbed(result)], components: [] });
                 break;
             }
             case 'review_match': {
@@ -220,27 +236,49 @@ export class AllowlistInteractionHandler {
                 break;
             }
             case 'unavailable': {
+                const embed = new EmbedBuilder().setColor(BLUE);
                 if(result.reason === 'already_completed') {
-                    // A repeated click on a finished flow shows the same completion again.
-                    await this.renderCompleted(interaction, result.displayName);
-                    break;
+                    // The person may have been taken off the allowlist since, so this says nothing about now.
+                    embed
+                        .setTitle('This click changed nothing')
+                        .setDescription(`An earlier click already added **${escapeForCard(result.displayName)}** to the allowlist. \`/allowlist list\` shows who is on it now, and \`/contact show person:${result.personId}\` shows the addresses and accounts of this person.`);
+                } else {
+                    embed
+                        .setTitle('This request is no longer active')
+                        .setDescription('It has expired or was already processed.');
                 }
-                const embed = new EmbedBuilder()
-                    .setTitle('This request is no longer active')
-                    .setDescription('It has expired or was already processed.')
-                    .setColor(BLUE);
                 await interaction.editReply({ embeds: [embed], components: [] });
                 break;
             }
         }
     }
 
-    private async renderCompleted(interaction: ModalSubmitInteraction | ButtonInteraction, displayName: string): Promise<void> {
-        const embed = new EmbedBuilder()
+    /** The result for an added person: who it is, everything that this allows, and how to undo it. */
+    private async buildCompletedEmbed({ personId, displayName }: AddedPerson): Promise<EmbedBuilder> {
+        return new EmbedBuilder()
             .setTitle('Added to Allowlist ✓')
-            .setDescription(`**${displayName}** has been added to the allowlist.`)
-            .setColor(BRIGHT_GREEN);
-        await interaction.editReply({ embeds: [embed], components: [] });
+            .setDescription(`**${escapeForCard(displayName)}** has been added to the allowlist.`)
+            .setColor(BRIGHT_GREEN)
+            .addFields(
+                { name: 'Now allowed', value: await this.nowAllowed(personId), inline: false },
+                { name: 'To undo this', value: `\`/allowlist remove person:${personId}\` takes this person off the allowlist, with every address and account.`, inline: false }
+            );
+    }
+
+    /** Every address and account of a person as a field value. It never throws: the person is on the allowlist already. */
+    private async nowAllowed(personId: PersonId): Promise<string> {
+        let contact: Contact | undefined;
+        try {
+            contact = await this.deps.contactBackend.getContact(personId);
+        } catch (err) {
+            logger.warn({ err, personId, msg: 'Allowlist: cannot list what is now allowed' });
+        }
+        if(contact === undefined) {
+            return `This list could not be read. \`/contact show person:${personId}\` shows it.`;
+        }
+        const reachable = allowedIdentifiers(contact).filter(({ platform }) => !EXCLUDED_PLATFORMS.has(platform));
+        // Discord refuses an empty field value.
+        return formatIdentifiers(reachable) || 'None: this contact has no address or account now.';
     }
 
     private buildContactReviewEmbed(contact: Contact | undefined, personId: PersonId, address: ContactIdentifier): EmbedBuilder {

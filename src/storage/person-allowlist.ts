@@ -6,7 +6,7 @@ import {
     contactsFromRows,
     type ContactRow
 } from './contacts/backend';
-import { type Contact, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from './contacts/types';
+import { type Contact, type ContactIdentifier, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from './contacts/types';
 import { type PersonAllowlistEntry } from './person-allowlist-types';
 import { immediateTransaction } from './sqlite/transaction';
 import { ContactNotFoundError } from '@/errors';
@@ -33,17 +33,22 @@ interface AllowlistRow {
 }
 
 /**
- * The keys under which a contact is known: every platform+value identifier, plus (when present)
- * the Discord snowflake user id from `_internal.discordUserId` under the 'discord' platform, so
- * `isAllowed('discord', <id-or-username>)` matches either space.
+ * Everything that a contact on the allowlist is allowed under: every platform+value identifier,
+ * plus (when present) the Discord snowflake user id from `_internal.discordUserId` under the
+ * 'discord' platform, so `isAllowed('discord', <id-or-username>)` matches either space.
  */
-function contactKeys(contact: Contact): ContactIdentifierKey[] {
+export function allowedIdentifiers(contact: Contact): ContactIdentifier[] {
     const discordUserId = contact._internal?.discordUserId;
     return [
-        // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
-        ...contact.identifiers.map(identifier => contactIdentifierKey(identifier.platform, identifier.value)),
-        ...(discordUserId ? [contactIdentifierKey('discord', discordUserId)] : []),
+        ...contact.identifiers,
+        ...(discordUserId ? [{ platform: 'discord' as const, value: discordUserId }] : []),
     ];
+}
+
+/** {@link allowedIdentifiers} as the keys that `isAllowed` compares. */
+function contactKeys(contact: Contact): ContactIdentifierKey[] {
+    // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
+    return allowedIdentifiers(contact).map(identifier => contactIdentifierKey(identifier.platform, identifier.value));
 }
 
 /**

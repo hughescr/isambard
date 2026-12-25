@@ -60,7 +60,7 @@ export { ContactBackend } from './contacts/backend';
 export { contactFingerprint, generatePersonId } from './contacts/utils';
 
 // Person Allowlist
-export { PersonAllowlist } from './person-allowlist';
+export { PersonAllowlist, allowedIdentifiers } from './person-allowlist';
 
 // Activity Logger
 export { createActivityLogger, type ActivityLogger, type ActivityLogEntry } from './activity-log';

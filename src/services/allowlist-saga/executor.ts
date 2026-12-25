@@ -28,8 +28,8 @@ interface AllowlistSagaExecutorDeps {
 
 /**
  * A step was invoked on a saga it can no longer advance: the row is gone, unparseable,
- * in a state the step does not accept, or already completed (carrying the completed
- * result so the caller can re-render it idempotently).
+ * in a state the step does not accept, or already completed (carrying the person whom the
+ * saga added, who may be off the allowlist again by now).
  */
 export type SagaUnavailableResult
     = | { action: 'unavailable', reason: 'not_found' | 'wrong_state' | 'invalid_step_data' }
@@ -243,7 +243,7 @@ export class AllowlistSagaExecutor {
 
     /**
      * Internal: load a saga a step can advance, or explain why the step is unavailable.
-     * A completed saga reports its result so a repeated click can re-render it.
+     * A completed saga reports whom it added, for the answer to a repeated click.
      */
     private loadOpen<S extends OpenSagaState>(sagaId: string, accepted: readonly S[]): LoadedSaga<S> {
         const lookup = this.deps.allowlistSagaBackend.get(sagaId);

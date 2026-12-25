@@ -10,12 +10,20 @@ import { ContactNotFoundError, readerText } from '@/errors';
 import { contactFingerprint, contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, generatePersonId, type PersonId } from '@/storage';
 import { encodeCustomId, parseCustomId } from '@/utils';
 
+/** Everything that can start a new line in a message. */
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/gu;
+
+/** An identifier on one line, not yet escaped. A line break in it is shown as "↵", or its rest would look like a second identifier. */
+export function identifierLine({ platform, value }: ContactIdentifier): string {
+    return `${platform}: ${value.replaceAll(LINE_BREAK, '↵')}`;
+}
+
 /**
  * Contact identifiers as the value of a card's field, one on each line. An identifier is shown
  * whole or not at all; the last line says how many are not shown.
  */
 export function formatIdentifiers(identifiers: ContactIdentifier[]): string {
-    return fieldLines(identifiers.map(id => escapeForCard(`${id.platform}: ${id.value}`)), count => `(shortened: ${count} more not shown)`);
+    return fieldLines(identifiers.map(id => escapeForCard(identifierLine(id))), count => `(shortened: ${count} more not shown)`);
 }
 
 /**
