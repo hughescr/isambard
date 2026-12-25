@@ -22,7 +22,7 @@
 import { logger } from '@hughescr/logger';
 import type { Message } from 'discord.js';
 import type { DiscordMessageContext, ChannelId } from './types';
-import type { StreamTracker, StreamProgress, ContinuationContext } from '@/agent';
+import type { StreamProgress, ContinuationContext } from '@/agent';
 
 /** The most messages that one turn gets. The others wait for the next turn. */
 const MAX_BATCH_MESSAGES = 50;
@@ -32,7 +32,8 @@ export interface ProcessResult {
     response:       string | null
     sessionId?:     string
     wasInterrupted: boolean
-    streamTracker:  StreamTracker
+    /** Of an interrupted run: what it had done, absent when it wrote nothing. */
+    partialWork?:   StreamProgress
     /**
      * The submitted envelope's own id (see `setup/conductor-processor.ts`), passed through to
      * `onResponse` verbatim so the caller can deliver idempotently keyed on the actual submitted
@@ -104,8 +105,7 @@ interface ChannelState {
  *   processor: async (contexts, continuationContext, abortSignal) => ({
  *     response: 'Response text',
  *     sessionId: 'session-123',
- *     wasInterrupted: false,
- *     streamTracker: new StreamTracker()
+ *     wasInterrupted: false
  *   })
  * });
  *
@@ -200,10 +200,8 @@ export class MessageCoordinator {
     ): Promise<void> | void {
         // If interrupted, capture partial work for continuation context (human-readable summary only)
         if(result.wasInterrupted) {
-            if(result.streamTracker.hasMeaningfulProgress()) {
-                state.partialWork = result.streamTracker.getProgress();
-            }
-            // No meaningful progress → next batch starts fresh; return void (no extra tick)
+            // None → next batch starts fresh; return void (no extra tick)
+            state.partialWork = result.partialWork;
             return;
         }
         // Completed - invoke callback

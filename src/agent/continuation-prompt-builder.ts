@@ -25,14 +25,10 @@ export interface ContinuationContext {
  * long-lived session's human-wait escalation interrupts a running turn: just the partial-work
  * blocks, with no events section and no new-messages section (those already arrive via their own
  * envelopes on the same session).
- * @param progress Partial work captured from the interrupted stream
- * @returns The continuation note, or `undefined` when there is no partial work to report
+ * @param progress Partial work captured from the interrupted stream; never empty (see `TurnResult.partialWork`)
+ * @returns The continuation note
  */
-export function buildContinuationNote(progress: StreamProgress): string | undefined {
-    if(!progress.thinking && !progress.text && !progress.pendingToolUse) {
-        return undefined;
-    }
-
+export function buildContinuationNote(progress: StreamProgress): string {
     const sections: string[] = ['[RESUME NOTE]'];
 
     if(progress.thinking) {

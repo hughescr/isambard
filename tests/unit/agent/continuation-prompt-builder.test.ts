@@ -10,10 +10,6 @@ describe('buildContinuationNote', () => {
         sessionId:      undefined,
     };
 
-    test('returns undefined when thinking, text, and pendingToolUse are all empty/null', () => {
-        expect(buildContinuationNote(emptyProgress)).toBeUndefined();
-    });
-
     test('thinking only produces [RESUME NOTE] plus the thinking block, no text/tool lines', () => {
         const note = buildContinuationNote({ ...emptyProgress, thinking: 'Pondering...' });
 
@@ -56,16 +52,6 @@ describe('buildContinuationNote', () => {
             pendingToolUse: { type: 'tool_use', id: 'tool_1', name: 'test_tool', input: {} },
         });
 
-        expect(note).toBeDefined();
-        const headerIndex = note?.indexOf('[RESUME NOTE]') ?? -1;
-        const thinkingIndex = note?.indexOf('[Your thinking at the point of interruption:]') ?? -1;
-        const responseIndex = note?.indexOf('[You were composing this response:]') ?? -1;
-        const toolIndex = note?.indexOf('[You were about to use tool') ?? -1;
-
-        expect(headerIndex).toBe(0);
-        expect(thinkingIndex).toBeGreaterThan(headerIndex);
-        expect(responseIndex).toBeGreaterThan(thinkingIndex);
-        expect(toolIndex).toBeGreaterThan(responseIndex);
         expect(note).toBe('[RESUME NOTE]\n\n[Your thinking at the point of interruption:]\nThinking content\n\n[You were composing this response:]\nResponse content\n\n[You were about to use tool "test_tool" - reconsider if this is still appropriate given the new message]');
     });
 });

@@ -9,7 +9,7 @@ import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Message } from 'discord.js';
 import { createFakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockGenerateText, mockLogger } from '../../../../setup';
-import { type StreamTracker, type SendOutcome  } from '@/agent';
+import type { SendOutcome } from '@/agent';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import * as messageCoordinatorModule from '@/integrations/discord/message-coordinator';
@@ -161,7 +161,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-999',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-999',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({
@@ -184,7 +184,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-999',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-999',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
@@ -204,7 +204,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).not.toHaveBeenCalled();
@@ -219,7 +219,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-without-envelope', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: undefined,
+            response: 'hello', sessionId: 'sess-without-envelope', wasInterrupted: false, envelopeId: undefined,
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(sendEnvelopeResponse).not.toHaveBeenCalled();
@@ -238,7 +238,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(addRecentChannel).not.toHaveBeenCalled();
@@ -255,7 +255,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-duplicate',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-duplicate',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(addRecentChannel).not.toHaveBeenCalled();
@@ -275,7 +275,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'It\'s sunny.', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'It\'s sunny.', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
         await Promise.resolve();
         await Promise.resolve();
@@ -294,7 +294,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: 'hello', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'reply', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'reply', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
         await Promise.resolve();
         await Promise.resolve();
@@ -317,7 +317,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: userContent, channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response, sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response, sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
         await Promise.resolve();
 
@@ -340,7 +340,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -358,7 +358,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -376,7 +376,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -400,7 +400,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         ];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledTimes(2);
@@ -425,7 +425,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
         const response = (async () => {
             await config.onResponse!({
-                response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-1',
+                response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
             }, discordMessage, batch);
             hasEnded = true;
         })();
@@ -453,7 +453,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const config = captureConfig(makeConductorParams({ inboxManager }));
 
         await Promise.all(order.map(id => config.onResponse!(
-            { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: `env-${id}` },
+            { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: `env-${id}` },
             { id, content: 'hi', channelId } as unknown as Message,
             [makeBatchMessage(channelId, id, new Date(Number(id)))]
         )));
@@ -485,19 +485,19 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
         const config = captureConfig(params);
         await config.onResponse?.({
-            response: 'a', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-a',
+            response: 'a', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-a',
         }, discordMessage, batch);
 
         // Queued: also resolves normally — the outbox owns the retry, so this still journals.
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
         await config.onResponse?.({
-            response: 'b', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-b',
+            response: 'b', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-b',
         }, discordMessage, batch);
 
         // No-response is returned as skipped, so the real conductor does not journal it.
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'skipped', reason: 'no-response' });
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-c',
+            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-c',
         }, discordMessage, batch);
 
         expect(deliverCalls).toEqual([
@@ -518,7 +518,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         mockLogger.error.mockClear();
 
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, streamTracker: {} as StreamTracker, envelopeId: 'env-no-response',
+            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-no-response',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(mockLogger.error).not.toHaveBeenCalled();
