@@ -3578,10 +3578,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('accepts a requeued context without a Discord message object', async () => {
-            const onResponse = mock(async (_result: ProcessResult, firstMessage: Message | null, batch: Message[]): Promise<void> => {
-                expect(firstMessage).toBeNull();
-                expect(batch).toEqual([]);
-            });
+            const onResponse = mock(async (_result: ProcessResult, _firstMessage: Message | null, _batch: Message[]): Promise<void> => {});
             coordinator = new MessageCoordinator({ processor: runProcessor, onResponse });
             currentProcessor = processorMock;
             const state = coordinator['getOrCreateState'](mockContext.channelId);
@@ -3591,6 +3588,8 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             expect(processorMock.mock.calls[0]?.[0]).toEqual([mockContext]);
             expect(onResponse).toHaveBeenCalledTimes(1);
+            expect(onResponse.mock.calls[0]?.[1]).toBeNull();
+            expect(onResponse.mock.calls[0]?.[2]).toEqual([]);
         });
 
         it('holds the active run until response delivery resolves', async () => {
