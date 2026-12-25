@@ -1,9 +1,5 @@
 import { logger } from '@hughescr/logger';
 import {
-    DEFAULT_MAX_CHARACTERS,
-    DEFAULT_MAX_MESSAGES_PER_PLATFORM,
-    DEFAULT_MAX_TOTAL_ENTRIES,
-    DEFAULT_TIME_WINDOW_MINUTES,
     KNOWN_HISTORY_PLATFORMS,
     type HistoryEntry,
     type HistoryFetchFailure,
@@ -16,8 +12,7 @@ import {
     type PlatformHistoryProvider
 } from './types';
 import { InvariantViolationError } from '@/errors';
-import type { ServiceErrorCategory } from '@/services';
-import type { Contact, ContactBackend, PlatformType } from '@/storage';
+import type { Contact, ContactBackend } from '@/storage';
 import { assertNever } from '@/utils';
 
 /**
@@ -30,29 +25,8 @@ export interface PersonHistoryCoordinatorOptions {
     providers:      PlatformHistoryProvider[]
 }
 
-interface NormalizedHistoryOptions {
-    maxMessages:          number
-    maxTotal:             number
-    windowMinutes:        number
-    maxChars:             number
-    platformHint:         PlatformType | undefined
-    startTime:            Date | undefined
-    endTime:              Date | undefined
-    unavailablePlatforms: Partial<Record<KnownPlatform, ServiceErrorCategory>> | undefined
-}
-
-function normalizeHistoryOptions(options: PersonHistoryOptions | undefined): NormalizedHistoryOptions {
-    return {
-        maxMessages:          options?.maxMessagesPerPlatform ?? DEFAULT_MAX_MESSAGES_PER_PLATFORM,
-        maxTotal:             options?.maxTotalEntries        ?? DEFAULT_MAX_TOTAL_ENTRIES,
-        windowMinutes:        options?.timeWindowMinutes      ?? DEFAULT_TIME_WINDOW_MINUTES,
-        maxChars:             options?.maxCharacters          ?? DEFAULT_MAX_CHARACTERS,
-        platformHint:         options?.platformHint,
-        startTime:            options?.startTime,
-        endTime:              options?.endTime,
-        unavailablePlatforms: options?.unavailablePlatforms,
-    };
-}
+/** Maximum characters in the formatted history (~3000 tokens). */
+const MAX_CHARACTERS = 12_000;
 
 /** The per-provider fetch window shared by every identifier query. */
 interface FetchWindow {
@@ -146,12 +120,10 @@ function formatEntryLine(entry: HistoryEntry): string {
 
 /**
  * Format entries (already sorted most-recent first) into a framed history block
- * no longer than `maxChars`. Whole entry lines are kept, most recent first, until
- * the next one would not fit, so the header and footer always survive. The frame
- * itself is never cut: a budget smaller than the frame yields the frame alone.
- * A NaN budget never cuts anything.
+ * no longer than {@link MAX_CHARACTERS}. Whole entry lines are kept, most recent first,
+ * until the next one would not fit, so the header and footer always survive.
  */
-function formatHistoryEntries(displayName: string, entries: HistoryEntry[], maxChars: number): { text: string, truncated: boolean } {
+function formatHistoryEntries(displayName: string, entries: HistoryEntry[]): { text: string, truncated: boolean } {
     const header = `--- Recent interactions with ${displayName} ---`;
     const kept: string[] = [];
     // header + '\n' + footer; each kept line adds itself plus one '\n'
@@ -159,7 +131,7 @@ function formatHistoryEntries(displayName: string, entries: HistoryEntry[], maxC
     for(const entry of entries) {
         const line = formatEntryLine(entry);
         length += line.length + 1;
-        if(length > maxChars) {
+        if(length > MAX_CHARACTERS) {
             break;
         }
         kept.push(line);
@@ -220,21 +192,6 @@ export class PersonHistoryCoordinator {
     constructor(private readonly options: PersonHistoryCoordinatorOptions) {}
 
     /**
-     * Resolve a contact by identifier, using direct platform lookup when a hint is available.
-     * Falls back to fuzzy lookup if platform lookup returns nothing or no hint is provided.
-     */
-    private async resolveContact(identifier: string, platformHint: PlatformType | undefined): Promise<Contact[]> {
-        if(platformHint) {
-            const direct = await this.options.contactBackend.resolveIdentifier(platformHint, identifier);
-            // Stryker disable next-line llm: Contact[] length is a non-negative integer, so > 0 and >= 1 select the same arrays
-            if(direct.length > 0) {
-                return direct;
-            }
-        }
-        return this.options.contactBackend.fuzzyLookup(identifier);
-    }
-
-    /**
      * Observe one provider for a contact: not applicable without a matching identifier,
      * unavailable without a call when service health already reports it down, otherwise
      * queried once per matching identifier. A rejected provider call becomes an
@@ -244,7 +201,7 @@ export class PersonHistoryCoordinator {
         provider:             PlatformHistoryProvider,
         contact:              Contact,
         window:               FetchWindow,
-        unavailablePlatforms: NormalizedHistoryOptions['unavailablePlatforms']
+        unavailablePlatforms: PersonHistoryOptions['unavailablePlatforms']
     ): Promise<PlatformObservation> {
         const { platform } = provider;
         const matchingIds = contact.identifiers
@@ -254,7 +211,7 @@ export class PersonHistoryCoordinator {
             return unqueried(platform, 'not_applicable', []);
         }
 
-        const knownDown = unavailablePlatforms?.[platform];
+        const knownDown = unavailablePlatforms[platform];
         if(knownDown !== undefined) {
             return unqueried(platform, 'unavailable', [{ source: SERVICE_HEALTH_SOURCE, category: knownDown }]);
         }
@@ -295,15 +252,13 @@ export class PersonHistoryCoordinator {
      * Fetch cross-platform history for a person identified by a fuzzy query.
      *
      * @param identifier - Name, email, handle, or any fuzzy-matchable identifier.
-     * @param options    - Optional limits, time window, and platforms known to be down.
+     * @param options    - Limits, time window, and platforms known to be down.
      * @returns `contact_not_found`, or `observed` with the matched contact (`_internal` stripped),
      *          the formatted history (undefined when nothing was observed), and the coverage block.
      */
-    async getPersonHistory(identifier: string, options?: PersonHistoryOptions): Promise<PersonHistoryResult> {
-        const { maxMessages, maxTotal, windowMinutes, maxChars, platformHint, startTime: optStartTime, endTime: optEndTime, unavailablePlatforms } = normalizeHistoryOptions(options);
-
-        // Step 1: resolve the person — use direct platform lookup when hint is available (avoids full-contact scan)
-        const contacts = await this.resolveContact(identifier, platformHint);
+    async getPersonHistory(identifier: string, options: PersonHistoryOptions): Promise<PersonHistoryResult> {
+        // Step 1: resolve the person
+        const contacts = await this.options.contactBackend.fuzzyLookup(identifier);
         if(contacts.length === 0) {
             return { kind: 'contact_not_found' };
         }
@@ -312,23 +267,23 @@ export class PersonHistoryCoordinator {
             throw new InvariantViolationError('getPersonHistory', 'contacts[0] undefined after contacts.length === 0 guard');
         }
 
-        // Step 2: compute time window — use explicit startTime/endTime when provided, otherwise fall back to windowMinutes
-        const endTime   = optEndTime   ?? new Date();
-        const startTime = optStartTime ?? new Date(endTime.getTime() - windowMinutes * 60 * 1000);
+        // Step 2: compute time window — use explicit startTime/endTime when provided, otherwise fall back to timeWindowMinutes
+        const endTime   = options.endTime   ?? new Date();
+        const startTime = options.startTime ?? new Date(endTime.getTime() - options.timeWindowMinutes * 60 * 1000);
 
         // Step 3: observe every registered provider in parallel
         const observations = await Promise.all(this.options.providers.map(async provider =>
-            this.observePlatform(provider, contact, { maxMessages, startTime, endTime }, unavailablePlatforms)));
+            this.observePlatform(provider, contact, { maxMessages: options.maxMessagesPerPlatform, startTime, endTime }, options.unavailablePlatforms)));
 
         // Step 4: merge, sort descending (most recent first; stable, so registration order breaks ties), cap, format
         const allEntries = observations.flatMap(observation => observation.entries);
         allEntries.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-        const capped = allEntries.slice(0, maxTotal);
+        const capped = allEntries.slice(0, options.maxTotalEntries);
 
         let history: string | undefined;
         let formatCut = false;
         if(capped.length > 0) {
-            const formatted = formatHistoryEntries(contact.displayName, capped, maxChars);
+            const formatted = formatHistoryEntries(contact.displayName, capped);
             history   = formatted.text;
             formatCut = formatted.truncated;
         }

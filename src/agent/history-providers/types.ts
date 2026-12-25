@@ -1,14 +1,6 @@
 import { z } from 'zod';
 import type { ServiceErrorCategory } from '@/services';
-import type { Contact, PlatformType } from '@/storage';
-
-/**
- * Direction of a history interaction.
- * - 'inbound':  received from the person
- * - 'outbound': sent to the person
- * - 'mutual':   mutual interaction (e.g. a reaction, or a shared thread)
- */
-const directionSchema = z.enum(['inbound', 'outbound', 'mutual']);
+import type { Contact } from '@/storage';
 
 /**
  * The set of known history platforms. Adding a new platform here will
@@ -27,7 +19,6 @@ export const historyEntrySchema = z.object({
     platform:  knownPlatformSchema,
     timestamp: z.iso.datetime(),
     summary:   z.string().min(1),
-    direction: directionSchema,
 });
 
 export type HistoryEntry = z.infer<typeof historyEntrySchema>;
@@ -39,8 +30,8 @@ export type HistoryEntry = z.infer<typeof historyEntrySchema>;
 export const KNOWN_HISTORY_PLATFORMS: readonly KnownPlatform[] = knownPlatformSchema.options;
 
 /**
- * Discord scope: the contact has a known Discord user, so the provider also
- * searches the direct-message channel in addition to the guild channels.
+ * Discord scope: the contact's Discord user id is known, so the provider goes by the id and
+ * not by the user name, which can change and pass to another account.
  */
 export interface DiscordHistoryScope {
     platform:      'discord'
@@ -51,9 +42,6 @@ export interface DiscordHistoryScope {
  * Bluesky scope: which Bluesky source the provider reads.
  * - `author-feed`:         the person's public posts.
  * - `direct-conversation`: the DM conversation containing `participantDid`.
- *
- * There is no self-DID field: nothing produces one, so DM entries are
- * reported with `'mutual'` direction rather than guessing inbound/outbound.
  */
 export type BskyHistoryQuery
     = | { platform: 'bsky', kind: 'author-feed' }
@@ -147,7 +135,7 @@ export interface PersonHistoryFailure {
  * - `notConfigured`: known platforms with no registered provider.
  * - `notApplicable`: registered platforms the contact has no identifier on (never queried).
  * - `truncated`:     some matching entries were or may have been left out (a provider limit or source cap,
- *                    `maxTotalEntries` or `maxCharacters`).
+ *                    `maxTotalEntries` or the size limit of the formatted history).
  * - `failures`:      each failed source with its category.
  */
 export interface PersonHistoryCoverage {
@@ -173,29 +161,19 @@ export type PersonHistoryResult
  * Options for the PersonHistoryCoordinator methods.
  */
 export interface PersonHistoryOptions {
-    /** Maximum messages to fetch per platform. Defaults to 10 (auto) or 20 (MCP tool). */
-    maxMessagesPerPlatform?: number
-    /** Maximum total entries in the merged result. Defaults to 30 (auto) or 50 (MCP tool). */
-    maxTotalEntries?:        number
-    /** Time window in minutes looking back from endTime. Used when startTime/endTime not provided. Defaults to 120 (auto) or 10080/7d (MCP tool). */
-    timeWindowMinutes?:      number
-    /** Maximum characters in the formatted output. Defaults to 12000 (~3000 tokens). */
-    maxCharacters?:          number
+    /** Maximum messages to fetch per platform. */
+    maxMessagesPerPlatform: number
+    /** Maximum total entries in the merged result. */
+    maxTotalEntries:        number
+    /** Time window in minutes looking back from endTime. Used when startTime is not provided. */
+    timeWindowMinutes:      number
     /** Absolute start of the time window. Overrides timeWindowMinutes when provided. */
-    startTime?:              Date
+    startTime?:             Date
     /** Absolute end of the time window. Defaults to now when not provided. */
-    endTime?:                Date
-    /** Optional platform hint for direct identifier resolution (avoids fuzzy scan). */
-    platformHint?:           PlatformType
+    endTime?:               Date
     /**
      * Platforms already known to be down (from service health), with the reason.
      * Their providers are not called; they are reported as unavailable instead.
      */
-    unavailablePlatforms?:   Partial<Record<KnownPlatform, ServiceErrorCategory>>
+    unavailablePlatforms:   Partial<Record<KnownPlatform, ServiceErrorCategory>>
 }
-
-// Default values for PersonHistoryOptions
-export const DEFAULT_MAX_MESSAGES_PER_PLATFORM = 10;
-export const DEFAULT_MAX_TOTAL_ENTRIES = 30;
-export const DEFAULT_TIME_WINDOW_MINUTES = 120;
-export const DEFAULT_MAX_CHARACTERS = 12_000;

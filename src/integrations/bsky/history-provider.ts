@@ -42,8 +42,6 @@ type ConversationSearch = { conversation: BskyConversation } | { conversation?: 
  * Conversation discovery follows a separately bounded cursor scan, so an absent
  * participant is only complete once discovery cursor exhaustion proves it.
  *
- * DM entries carry `'mutual'` direction: the bot's own DID is not threaded
- * through the history port, so inbound/outbound cannot be told apart honestly.
  * A failed API call is reported as `unavailable`, never as an empty result.
  */
 export class BskyHistoryProvider implements PlatformHistoryProvider {
@@ -105,7 +103,6 @@ export class BskyHistoryProvider implements PlatformHistoryProvider {
                 platform:  'bsky',
                 timestamp: message.sentAt,
                 summary:   truncate(message.text),
-                direction: 'mutual',
             }),
             maxMessages,
             startTime,
@@ -168,7 +165,6 @@ export class BskyHistoryProvider implements PlatformHistoryProvider {
                 platform:  'bsky',
                 timestamp: item.post.createdAt,
                 summary:   `@${item.post.author.handle}: ${truncate(item.post.text)}`,
-                direction: 'inbound',
             }),
             maxMessages,
             startTime,

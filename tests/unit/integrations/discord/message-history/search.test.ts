@@ -1,4 +1,5 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
+import { mockLogger } from '../../../../setup';
 import type { MessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import {
     createMessageSearchService,
@@ -384,6 +385,92 @@ describe('createMessageSearchService', () => {
                 if(query === '') {
                     expect(result.metadata.query).toBe('');
                 }
+            });
+        });
+
+        describe('author filtering', () => {
+            const aliceId = '555555555555555555';
+
+            function fetched(...messages: DiscordSearchResult[]): void {
+                (mockFetcher.fetchMessages as ReturnType<typeof mock>).mockResolvedValue({ messages, limitReached: false });
+            }
+
+            test('keeps what the author wrote, not what mentions them', async () => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorUsername: 'bob', content: 'alice is late' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'alice', content: 'on my way' }),
+                    createMockSearchResult({ id: '100000000000000003', authorUsername: 'alice2', authorDisplayName: 'alice', content: 'someone else' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: 'alice' } });
+
+                expect(result.messages.map(message => message.content)).toEqual(['on my way']);
+                expect(result.metadata).toMatchObject({ fetched: 3, matchedInFetched: 1 });
+            });
+
+            test('ignores case and outer spaces in the user name, on both sides', async () => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorUsername: 'Alice' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'bob' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: ' ALICE ' } });
+
+                expect(result.messages.map(message => message.id)).toEqual(['100000000000000001']);
+            });
+
+            test('goes by the id alone when it has one: finds a renamed author, not the new owner of the old name', async () => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorId: aliceId, authorUsername: 'alice.new', content: 'renamed' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'alice', content: 'other account' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: 'alice', id: aliceId } });
+
+                expect(result.messages.map(message => message.content)).toEqual(['renamed']);
+            });
+
+            test('applies before the limit, so other people\'s messages do not fill the page', async () => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorUsername: 'bob', content: 'first' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'alice', content: 'second' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: 'alice' }, limit: 1 });
+
+                expect(result.messages.map(message => message.content)).toEqual(['second']);
+                expect(result.overflow).toBeUndefined();
+            });
+
+            test.each([
+                ['newest', ['100000000000000003'], 'Older fetched messages were not returned; use searchMessages with startTime/endTime for summaries'],
+                ['oldest', ['100000000000000001'], undefined],
+            ] as const)('returns the %s page of the author\'s messages', async (keep, expectedIds, hint) => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorUsername: 'alice' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'alice' }),
+                    createMockSearchResult({ id: '100000000000000003', authorUsername: 'alice' }),
+                    createMockSearchResult({ id: '100000000000000004', authorUsername: 'bob' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: 'alice' }, limit: 1, keep });
+
+                expect(result.messages.map(message => message.id)).toEqual([...expectedIds]);
+                expect(result.overflow).toMatchObject({ mode: keep === 'newest' ? 'count-only' : 'summarized', count: 2 });
+                expect(result.overflow?.hint).toBe(hint);
+                expect(mockSummarizer.summarizeMessageBatch).toHaveBeenCalledTimes(keep === 'newest' ? 0 : 1);
+            });
+
+            test('combines with a text query', async () => {
+                fetched(
+                    createMockSearchResult({ id: '100000000000000001', authorUsername: 'alice', content: 'lunch' }),
+                    createMockSearchResult({ id: '100000000000000002', authorUsername: 'alice', content: 'dinner' }),
+                    createMockSearchResult({ id: '100000000000000003', authorUsername: 'bob', content: 'lunch' })
+                );
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), author: { username: 'alice' }, query: 'lunch' });
+
+                expect(result.messages.map(message => message.id)).toEqual(['100000000000000001']);
             });
         });
 
@@ -936,31 +1023,51 @@ describe('createMessageSearchService', () => {
                     service.searchMessages({ channelId: createChannelId(testChannelId) })
                 ).rejects.toThrow('Fetcher error');
             });
+        });
 
-            test('should propagate summarizer errors', async () => {
-                const messages = Array.from({ length: 15 }, (_, i) =>
-                    createMockSearchResult({
-                        id:      `10000000000000000${i}`,
-                        content: `Message ${i}`,
-                    }));
+        describe('newer matches without summaries', () => {
+            const countOnly = {
+                mode:  'count-only' as const,
+                count: 2,
+                hint:  'Newer fetched matches were not returned; narrow the time range to inspect them',
+            };
 
-                (mockFetcher.fetchMessages as ReturnType<typeof mock>).mockImplementation(() =>
-                    Promise.resolve({
-                        messages,
-                        limitReached: false,
-                    })
+            beforeEach(() => {
+                (mockFetcher.fetchMessages as ReturnType<typeof mock>).mockResolvedValue({
+                    messages:     ['1', '2', '3'].map(digit => createMockSearchResult({ id: `10000000000000000${digit}` })),
+                    limitReached: false,
+                });
+                mockLogger.warn.mockClear();
+            });
+
+            test('a failed summary leaves the messages and the count', async () => {
+                const error = new Error('Summarizer error');
+                (mockSummarizer.summarizeMessageBatch as ReturnType<typeof mock>).mockRejectedValue(error);
+
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), limit: 1 });
+
+                expect(result.messages.map(message => message.id)).toEqual(['100000000000000001']);
+                expect(result.overflow).toEqual(countOnly);
+                expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+                expect(mockLogger.warn).toHaveBeenCalledWith(
+                    { err: error, channelId: createChannelId(testChannelId), count: 2 },
+                    'Discord search could not summarize the messages it left out'
                 );
+            });
 
-                (mockSummarizer.summarizeMessageBatch as ReturnType<typeof mock>).mockImplementation(() =>
-                    Promise.reject(new Error('Summarizer error'))
-                );
+            test('a caller that does not use the summaries causes none', async () => {
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), limit: 1, summarizeOverflow: false });
 
-                await expect(
-                    service.searchMessages({
-                        channelId: createChannelId(testChannelId),
-                        limit:     5,
-                    })
-                ).rejects.toThrow('Summarizer error');
+                expect(result.messages.map(message => message.id)).toEqual(['100000000000000001']);
+                expect(result.overflow).toEqual(countOnly);
+                expect(mockSummarizer.summarizeMessageBatch).not.toHaveBeenCalled();
+                expect(mockLogger.warn).not.toHaveBeenCalled();
+            });
+
+            test('a caller that asks for the summaries gets them', async () => {
+                const result = await service.searchMessages({ channelId: createChannelId(testChannelId), limit: 1, summarizeOverflow: true });
+
+                expect(result.overflow).toEqual({ mode: 'summarized', count: 2, batchSummaries: [], summarizedCount: 2 });
             });
         });
     });

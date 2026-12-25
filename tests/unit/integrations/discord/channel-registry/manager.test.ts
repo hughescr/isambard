@@ -1514,6 +1514,14 @@ describe('ChannelRegistryManager', () => {
             expect(result?.channelName).toBe(expected);
         });
 
+        it('keeps the recipient id of a DM channel, also when Discord does not give the user', async () => {
+            const dmChannelId = createChannelId('dm-channel');
+            backend.getChannel = mock(() => Promise.resolve(createMockStorageRecord({ channelId: dmChannelId, guildId: 'DM' as const })));
+            client.channels.fetch = mock(() => Promise.resolve({ id: dmChannelId, recipient: null, recipientId: 'user-1' } as unknown as Channel));
+
+            expect(await manager.getChannel(dmChannelId)).toMatchObject({ channelName: '@Unknown', recipientId: 'user-1' });
+        });
+
         it('preserves per-record warning context while warmCache skips unavailable channels', async () => {
             const deleted = createChannelId('deleted-during-warmup');
             const failing = createChannelId('failing-during-warmup');

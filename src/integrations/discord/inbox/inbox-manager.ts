@@ -251,9 +251,10 @@ export class InboxManager {
 
                 const response = await this.messageSearchService.searchMessages({
                     channelId,
-                    startTime: effectiveStartTime,
-                    endTime:   now,
-                    limit:     this.config.maxCatchUpMessages,
+                    startTime:         effectiveStartTime,
+                    endTime:           now,
+                    limit:             this.config.maxCatchUpMessages,
+                    summarizeOverflow: false,
                 });
                 if(response.metadata.coverage !== 'complete') {
                     logger.warn({ channelId, coverage: response.metadata.coverage, fetched: response.metadata.fetched, matchedInFetched: response.metadata.matchedInFetched }, 'Discord inbox catch-up reached message fetch limit');
@@ -669,9 +670,10 @@ export class InboxManager {
     private async findUnhandled({ channelId, guildId, handled, lastSeenAt }: WatermarkedCheckpoint, oldestMs: number): Promise<UnreadMessage[]> {
         const response = await this.messageSearchService.searchMessages({
             channelId,
-            startTime: new Date(Math.max(Date.parse(handled.at), oldestMs)),
-            endTime:   new Date(Date.parse(lastSeenAt) + 1),
-            limit:     this.config.maxCatchUpMessages,
+            startTime:         new Date(Math.max(Date.parse(handled.at), oldestMs)),
+            endTime:           new Date(Date.parse(lastSeenAt) + 1),
+            limit:             this.config.maxCatchUpMessages,
+            summarizeOverflow: false,
         });
         if(response.metadata.coverage !== 'complete') {
             logger.warn({ channelId, coverage: response.metadata.coverage, fetched: response.metadata.fetched, matchedInFetched: response.metadata.matchedInFetched }, 'Discord inbox replay reached message fetch limit');

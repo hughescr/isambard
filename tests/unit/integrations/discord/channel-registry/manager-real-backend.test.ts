@@ -5,7 +5,7 @@ import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
 import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import type { ChannelMetadata, WellKnownChannel } from '@/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId } from '@/integrations/discord/types';
+import { createChannelId, createGuildId, DM_SCOPE } from '@/integrations/discord/types';
 
 const homeGuildId = createGuildId('111222333444555666');
 const channelId = createChannelId('777888999000111222');
@@ -52,6 +52,13 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             updatedAt: '2026-03-04T00:00:00.000Z',
         });
         expect(await manager.getChannel(channelId)).toEqual(metadata({ updatedAt: '2026-03-04T00:00:00.000Z' }));
+    });
+
+    it('keeps the recipient id of an upserted DM channel', async () => {
+        const dm = metadata({ guildId: DM_SCOPE, channelName: '@alice', recipientId: 'user-1' });
+        await manager.upsertChannel(dm);
+
+        expect(await manager.getChannel(channelId)).toEqual(dm);
     });
 
     it('stores a channel without a role when the cached copy carries one, and keeps the role set by markAsWellKnown', async () => {

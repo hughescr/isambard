@@ -334,6 +334,7 @@ export class ChannelRegistryManager {
             channelId:    stored.channelId,
             guildId:      stored.guildId,
             channelName:  metadata.channelName,
+            recipientId:  metadata.recipientId,
             isMuted:      stored.isMuted,
             isWellKnown:  stored.isWellKnown,
             discoveredAt: stored.createdAt,
@@ -644,6 +645,8 @@ export class ChannelRegistryManager {
             channelId:    record.channelId,
             guildId:      record.guildId,
             channelName,
+            // boundary cast: only a DM channel has a recipient ID; every other channel gives undefined.
+            recipientId:  (discordChannel as Partial<DMChannel>).recipientId,
             isMuted:      record.isMuted,
             isWellKnown:  record.isWellKnown,
             discoveredAt: record.createdAt,

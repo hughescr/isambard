@@ -9,7 +9,7 @@ import { createApprovedActionHandlers, createBrowserIntegration, createCalendarI
 import { loadConfig, type Config } from '@/config';
 import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
-import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
+import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
@@ -676,28 +676,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     function createHistoryCoordinator(): PersonHistoryCoordinator {
         // History providers
         const historyProviders = [
-            new DiscordHistoryProvider(
-                discordInfra.messageSearchService,
-                {
-                    resolveChannelId:   nameOrId => resolveChannelId(nameOrId, discordInfra.channelRegistry),
-                    muteChannel:        channelId => discordInfra.channelRegistry.muteChannel(channelId),
-                    unmuteChannel:      channelId => discordInfra.channelRegistry.unmuteChannel(channelId),
-                    getAllChannels:     () => discordInfra.channelRegistry.getAllChannels(),
-                    getUnmutedChannels: () => discordInfra.channelRegistry.getUnmutedChannels(),
-                },
-                // botUserId may be empty if constructed before Discord login; direction defaults to 'mutual' for unknown authors
-                discordInfra.discordClient.user?.id ?? ''
-                // Note: dmTracker is created inside bot.ts at clientReady — not available here.
-                // DM-specific history search will be wired when DMTracker is elevated to composition root.
-            ),
+            new DiscordHistoryProvider(discordInfra.messageSearchService, discordInfra.channelRegistry),
         ] as PlatformHistoryProvider[];
 
         // Add email history provider if wildDuckClient available
-        if(emailSetup && config.email) {
-            historyProviders.push(new EmailHistoryProvider(
-                config.email.user,
-                emailSetup.wildDuckClient
-            ));
+        if(emailSetup) {
+            historyProviders.push(new EmailHistoryProvider(emailSetup.wildDuckClient));
         }
 
         // Add bsky history provider if bskyClient available

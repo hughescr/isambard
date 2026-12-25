@@ -69,7 +69,8 @@ function formatMessagesForBatch(messages: DiscordSearchResult[]): string {
  */
 async function summarizeBatch(messages: DiscordSearchResult[]): Promise<BatchOverflowSummary> {
     const formatted = formatMessagesForBatch(messages);
-    const prompt = BATCH_SUMMARIZATION_PROMPT.replace('{messages}', formatted);
+    // A function, because a replacement string would expand `$&` and the like in message text.
+    const prompt = BATCH_SUMMARIZATION_PROMPT.replace('{messages}', () => formatted);
     const synopsis = await generateText(prompt);
 
     const sorted = messages.toSorted((a, b) => a.timestamp.localeCompare(b.timestamp));

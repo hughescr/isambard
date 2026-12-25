@@ -140,7 +140,6 @@ describe('createPersonContextMCPServer', () => {
                 platform:  'email' as const,
                 timestamp: new Date(Date.UTC(2025, 0, 1, i)).toISOString(),
                 summary:   `${String(i)}${'z'.repeat(1000)}`,
-                direction: 'inbound' as const,
             }));
             const coordinator = new PersonHistoryCoordinator({
                 contactBackend: { fuzzyLookup: async () => [contact] } as unknown as ContactBackend,
