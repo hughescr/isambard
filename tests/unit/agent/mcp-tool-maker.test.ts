@@ -3,10 +3,11 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { makeHealthRegistry } from '../../helpers/fake-health-registry';
+import { printedCalls } from '../../helpers/printed-log';
 import { callTool, listSdkTools } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { createToolMaker, mcpRefusal, toolFailingWith } from '@/agent/mcp-helpers';
-import { withReaderText } from '@/errors';
+import { WildDuckError, withReaderText } from '@/errors';
 import type { ReconnectionLoop } from '@/services';
 
 const refusal = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
@@ -85,6 +86,19 @@ describe('createToolMaker', () => {
 
         expect(await run(createToolMaker())).toEqual(refusal(`Error: ${text}`));
         expect(mockLogger.warn.mock.calls).toEqual([[{ tool: 'myTool', error: thrown }, 'MCP tool error']]);
+    });
+
+    test.each<[string, unknown]>([
+        ['an error of other software', new Error('PRIVATE text')],
+        ['the fuller text of an own error', withReaderText(new WildDuckError('own words'), 'PRIVATE text')],
+        ['a thrown text', 'PRIVATE text'],
+    ])('shows Izzy %s, and prints none of it in the log', async (_title, thrown) => {
+        handler.mockRejectedValue(thrown);
+
+        expect(await run(createToolMaker())).toEqual(refusal('Error: PRIVATE text'));
+        const lines = printedCalls('warn').join('\n');
+        expect(lines).toContain('MCP tool error');
+        expect(lines).not.toContain('PRIVATE');
     });
 
     test('gives a failure to the server\'s own answer, with the tool name, instead of the standard one', async () => {
