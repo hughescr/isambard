@@ -277,8 +277,7 @@ export const sessionConfigSchema = z.object({
      * identity change) waits for the old session's background tasks to finish and their results to
      * reach the model before it closes the session anyway (#97). No new turn starts during the wait,
      * so it is also the longest a queued message can be held by it. On expiry the reopen handshake
-     * lists the tasks still running as cut off. The same bound holds for a queued message while the
-     * SDK is about to start the turn of a task that ended (#263).
+     * lists the tasks still running as cut off.
      */
     reopenTaskWaitMs:        z.number().int().positive().default(120_000),
     /** Daily USD spend ceiling that pauses perch (never Discord) once crossed (Q3 / plan amendment B4). Undefined disables the ceiling entirely. */

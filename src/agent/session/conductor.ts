@@ -851,12 +851,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * log to one line per request.
      */
     let pendingReopen: { reason: string, atGeneration: number, firstRequestedAt: number, deferralLogged: boolean } | undefined;
-    /** The single timer that looks again at a held {@link pendingReopen}, or at a held queue, at its next boundary — see {@link heldUntil}. */
-    let recheckTimer: TimerHandle | undefined;
-    /** Since when the queue has been held for a turn that the SDK is about to start — see {@link queueHoldUntil}. */
-    let queueHeldSince: number | undefined;
-    /** The background tasks that have ended and whose turn is not announced yet: the SDK announces it some milliseconds later, or after the result of the turn that runs. */
-    const unannounced = new Set<string>();
+    /** The single timer that re-evaluates a held {@link pendingReopen} at its next boundary — see {@link maybeStartRequestedReopen}. */
+    let reopenRecheckTimer: TimerHandle | undefined;
     /**
      * The last time a background task's result was plausibly set on its way to the model — see
      * {@link REOPEN_WAKE_SETTLE_MS}. `undefined` until the first such sign in the current session;
@@ -1008,19 +1004,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * at the boundary it already holds.
      */
     function noteBackgroundWorkChange(changes: readonly LedgerTaskChange[]): void {
-        const ended = changes.filter(({ change, task }) => change === 'finished' && task.background);
-        if(ended.length === 0) {
+        if(!changes.some(({ change, task }) => change === 'finished' && task.background)) {
             return;
-        }
-        for(const { task: { id } } of ended) {
-            // The announcement can overtake the frame.
-            if(!pendingAdoptions.some(entry => entry.kind === 'wake' && entry.wake.taskId === id && isWaiting(entry))) {
-                unannounced.add(id);
-            }
         }
         wakeSettleFrom = clock.now();
         if(pendingReopen !== undefined && !shuttingDown) {
-            armRecheck(0);
+            armReopenRecheck(0);
         }
     }
 
@@ -1127,7 +1116,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Makes `turn` the current one, whoever started it. The only place where a turn begins. */
     function openTurn(turn: ActiveTurn, at = now()): void {
         currentTurn = turn;
-        queueHeldSince = undefined;
         silence.start();
         if(turn.item === undefined) {
             // One id for `currentTurn` and the ledger's turn: the ledger drops a `turn_synopsis`
@@ -1195,13 +1183,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         if(ledgerStore.get().compaction === 'compacting') {
-            return;
-        }
-        // No reopen is owed here, so the timer is the queue's own.
-        clearRecheck();
-        const holdUntil = queueHoldUntil();
-        if(holdUntil !== undefined) {
-            armRecheck(holdUntil - clock.now());
             return;
         }
         const next = pendingQueue.shift();
@@ -1567,7 +1548,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             logger.warn({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'adoptWakeTurn called again before the previous pending wake turn was consumed; overwriting');
             passOver([previous]);
         }
-        unannounced.delete(input.taskId);
         const { tasks, finishedTasks } = ledgerStore.get();
         const task = tasks.find(({ id }) => id === input.taskId) ?? finishedTasks.findLast(({ id }) => id === input.taskId);
         pendingAdoptions.push({ kind: 'wake', wake: input, launch: taskLaunches?.lookup(input), runId: task?.runId, setAt: clock.now() });
@@ -1634,9 +1614,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             openTurn(next === undefined
                 ? { id: `notification-${at.getTime()}`, kind: 'notification', tracker: new StreamTracker(), escalationArmed: false }
                 : announcedTurn(next), at);
-            if(pendingQueue.some(item => item.priority === 'urgent')) {
-                armHumanWaitEscalation();
-            }
         } else if(currentTurn.wireUuid !== undefined && !currentTurn.started && turnAhead() === undefined) {
             if(next !== undefined) {
                 next.ahead = buildAnnouncedTurn(next);
@@ -2523,16 +2500,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
         );
     }
 
-    /** (Re)arms the single {@link recheckTimer} to run {@link processQueue}, which looks at a pending reopen first, after `delayMs`, replacing any timer already armed. */
-    function armRecheck(delayMs: number): void {
-        clearRecheck();
-        recheckTimer = clock.setTimer(processQueue, delayMs);
+    /** (Re)arms the single {@link reopenRecheckTimer} to run {@link maybeStartRequestedReopen} after `delayMs`, replacing any timer already armed. */
+    function armReopenRecheck(delayMs: number): void {
+        clearReopenRecheck();
+        reopenRecheckTimer = clock.setTimer(maybeStartRequestedReopen, delayMs);
     }
 
-    function clearRecheck(): void {
+    function clearReopenRecheck(): void {
         // Stryker disable next-line ConditionalExpression: clearing with no timer armed is a no-op on every Clock (clearTimeout(undefined) and the fake's unknown-id lookup both do nothing), so an always-true guard is indistinguishable
-        if(recheckTimer !== undefined) {
-            clock.clearTimer(recheckTimer);
+        if(reopenRecheckTimer !== undefined) {
+            clock.clearTimer(reopenRecheckTimer);
         }
     }
 
@@ -2547,29 +2524,31 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * The one rule for how long something waits for a turn that the SDK is about to start, or
-     * `undefined` when nothing holds it any more. Until `config.reopenTaskWaitMs` after `since`, it
-     * is held while any of:
+     * When a requested reopen should next be re-evaluated, or `undefined` if nothing holds it any
+     * more (#97). Until `config.reopenTaskWaitMs` after the first request, it is held while any of:
+     * - a background task is still running (released by the task leaving, which re-arms the recheck at once);
      * - a pending wake or peer adoption is still fresh: the SDK has started that turn but its first
-     *   assistant frame has not arrived (released when it goes stale,
+     *   assistant frame has not arrived, and closing now would kill it (released when it goes stale,
      *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isExpired} is true);
-     * - `settles`, and the {@link REOPEN_WAKE_SETTLE_MS} window is running (released when it ends);
-     * - `busy`, which the caller defines.
+     * - the {@link REOPEN_WAKE_SETTLE_MS} window is running (released when it ends);
+     * - {@link sdkAtWork}: a turn may have begun whose announcement is not known (released by the
+     *   assistant message that opens the turn, or by the next result).
      *
      * Returns the EARLIEST of the active holds' boundaries, clamped to the deadline, so the one
      * recheck timer never fires later than the deadline; each recheck recomputes from scratch. A
      * hold that is not active contributes the deadline itself, which the clamp absorbs.
      */
-    function heldUntil(since: number, settles: boolean, busy: boolean): number | undefined {
+    function reopenHoldUntil(pending: NonNullable<typeof pendingReopen>): number | undefined {
         const at = clock.now();
-        const deadline = since + config.reopenTaskWaitMs;
+        const deadline = pending.firstRequestedAt + config.reopenTaskWaitMs;
         if(at >= deadline) {
             return undefined;
         }
+        const tasksRunning = runningBackgroundTaskDescriptions().length > 0;
         const [oldestAdoption] = freshPendingAdoptions();
         const settleEnd = wakeSettleEnd();
-        const settling = settles && at < settleEnd;
-        if(!busy && oldestAdoption === undefined && !settling) {
+        const settling = at < settleEnd;
+        if(!tasksRunning && oldestAdoption === undefined && !settling && !sdkAtWork) {
             return undefined;
         }
         return Math.min(
@@ -2577,37 +2556,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             oldestAdoption === undefined ? deadline : oldestAdoption.setAt + PENDING_WAKE_TTL_MS + 1,
             settling ? settleEnd : deadline
         );
-    }
-
-    /**
-     * When a requested reopen should next be re-evaluated, or `undefined` if nothing holds it any
-     * more (#97): {@link heldUntil}, because closing now would kill a turn that is about to begin.
-     * It also waits while a background task still runs (released by the task leaving, which re-arms
-     * the recheck at once), and for {@link sdkAtWork}: a turn may have begun whose announcement is
-     * not known (released by the assistant message that opens the turn, or by the next result).
-     */
-    function reopenHoldUntil(pending: NonNullable<typeof pendingReopen>): number | undefined {
-        return heldUntil(pending.firstRequestedAt, true, sdkAtWork || runningBackgroundTaskDescriptions().length > 0);
-    }
-
-    /**
-     * When the queue should next be looked at again, or `undefined` if nothing holds it (#263):
-     * {@link heldUntil}, because the SDK puts a message that comes before the first text of a
-     * task's turn into that turn, so the task's report would go to the message's channel. The limit
-     * runs from when the first message was held, and anew after each turn. A task that ended holds
-     * the queue for the settle window at most, and only until its turn is announced: not every one
-     * gets a turn.
-     */
-    function queueHoldUntil(): number | undefined {
-        if(pendingQueue.length === 0) {
-            queueHeldSince = undefined;
-            return undefined;
-        }
-        if(clock.now() >= wakeSettleEnd()) {
-            unannounced.clear();
-        }
-        queueHeldSince ??= clock.now();
-        return heldUntil(queueHeldSince, unannounced.size > 0, false);
     }
 
     /** One line per adoption for {@link warnIfReopenCutsWorkShort}'s log. */
@@ -2660,7 +2608,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(pending === undefined || currentTurn !== null || shuttingDown || reopening) {
             return;
         }
-        clearRecheck();
+        clearReopenRecheck();
         if(openGeneration > pending.atGeneration) {
             // A query has already been created from options built after the request — the initial
             // open, or a crash reopen that overtook it — so it already carries what was asked for.
@@ -2674,7 +2622,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const holdUntil = reopenHoldUntil(pending);
         if(holdUntil !== undefined) {
-            armRecheck(holdUntil - clock.now());
+            armReopenRecheck(holdUntil - clock.now());
             if(!pending.deferralLogged) {
                 pending.deferralLogged = true;
                 logger.info(
@@ -2929,7 +2877,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         shuttingDown = true;
         // A requested reopen still waiting for background work (#97) never starts now; drop its
         // recheck so no timer outlives the conductor. Nothing re-arms it once shuttingDown is set.
-        clearRecheck();
+        clearReopenRecheck();
         // Nothing still waiting in pendingQueue, for a retry or for a reopen will ever run —
         // processQueue() now early-returns on shuttingDown forever — so settle those submit()
         // promises now rather than leaving them pending for the life of the process.
