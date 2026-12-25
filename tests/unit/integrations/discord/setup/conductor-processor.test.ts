@@ -471,6 +471,21 @@ describe('createConductorProcessor', () => {
             expect(prompts()[1]).toContain(`${COMPOSING}\nhello, I was`);
         });
 
+        it('the work of the first run, when the second run is withdrawn behind the turn of another channel', async () => {
+            await say('first');
+            await emit(frames.assistantText('hello, I was'));
+            await say('other', 'chan-B');
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+            await interruptWith('third');
+            await emit(frames.resultSuccess({ result: 'reply for B' }));
+
+            expect(prompts()).toHaveLength(3);
+            expect(prompts()[1]).toContain('other');
+            expect(prompts()[2]).toContain('first\n\nsecond\n\nthird');
+            expect(prompts()[2]).toContain(`${COMPOSING}\nhello, I was`);
+        });
+
         it('nothing of the reply for another channel, behind which the message waited', async () => {
             await say('other', 'chan-B');
             await emit(frames.assistantText('private reply for B'));

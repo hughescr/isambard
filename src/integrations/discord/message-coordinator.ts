@@ -32,7 +32,7 @@ export interface ProcessResult {
     response:       string | null
     sessionId?:     string
     wasInterrupted: boolean
-    /** Of an interrupted run: what it had done, absent when it wrote nothing. */
+    /** Of an interrupted run: what it had done, or else the earlier work that it was to report and did not. Absent when there is neither. */
     partialWork?:   StreamProgress
     /**
      * The submitted envelope's own id (see `setup/conductor-processor.ts`), passed through to

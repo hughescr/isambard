@@ -181,13 +181,16 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             contextPolicy.markHealthSeen(healthNote);
         }
 
+        // The note about an earlier run did not reach the SDK either, so the next run must carry it.
+        const unsentWork = result.status === 'withdrawn' ? continuationContext?.partialWork : undefined;
+
         return {
             response:       result.response,
             sessionId:      result.sessionId,
             // The Discord MessageProcessor contract's boolean: the turn was cut short, whether it
             // reached the SDK (interrupted) or not (withdrawn).
             wasInterrupted: result.status === 'interrupted' || result.status === 'withdrawn',
-            partialWork:    result.partialWork,
+            partialWork:    result.partialWork ?? unsentWork,
             envelopeId:     envelope.id,
         };
     };
