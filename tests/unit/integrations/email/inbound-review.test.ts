@@ -31,10 +31,8 @@ describe('analyzeInboundEmail', () => {
 
         expect(result.body).toBe('abcdefghij');
         expect(result.cutIndex).toBe(4);
-        expect(result.findings.map(finding => [finding.kind, finding.range])).toEqual([
-            ['past-card-excerpt', { start: 4, end: 10 }],
-            ['past-default-cut', { start: 4, end: 10 }],
-        ]);
+        expect(result.excerptEnd).toBe(4);
+        expect(result.findings).toEqual([]);
     });
 
     test('the excerpt ends where the Discord card cuts the cut body text', () => {
@@ -42,7 +40,7 @@ describe('analyzeInboundEmail', () => {
         const result = analyzeInboundEmail(email({ bodyText: long }));
 
         expect(result.excerptEnd).toBe(497);
-        expect(result.findings.map(finding => [finding.kind, finding.range])).toEqual([['past-card-excerpt', { start: 497, end: 600 }]]);
+        expect(result.findings).toEqual([]);
     });
 
     test('the excerpt of a cut body stops at the cut, never inside the generated truncation notice', () => {

@@ -176,7 +176,7 @@ export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: E
             if(email === null) {
                 throw missing();
             }
-            return findingsSummary(analyzeInboundEmail(email).findings);
+            return findingsSummary(analyzeInboundEmail(email));
         }),
         inboundPreviewUrlFor === undefined
             ? undefined

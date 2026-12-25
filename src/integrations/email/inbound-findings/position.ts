@@ -1,4 +1,3 @@
-import { makeFinding } from './kinds';
 import type { Finding } from './types';
 
 /**
@@ -25,33 +24,4 @@ export function withPosition(finding: Finding, cutIndex: number | undefined, exc
     return cutIndex === undefined
         ? { ...finding, pastCardExcerpt }
         : { ...finding, cut: cutPosition(range, cutIndex), pastCardExcerpt };
-}
-
-/**
- * The two informational findings about position: the text after Izzy's default cut (which the
- * classifier never saw) and the text after the Discord card excerpt. Neither is a heuristic.
- */
-export function positionFindings(input: { body: string, cutIndex?: number, excerptEnd: number }): Finding[] {
-    const { body, cutIndex, excerptEnd } = input;
-    const findings: Finding[] = body.length > excerptEnd
-        ? [makeFinding({
-            kind:      'past-card-excerpt',
-            field:     'body',
-            why:       'This part of the body is not included in the Discord card excerpt.',
-            heuristic: false,
-            evidence:  '',
-            range:     { start: excerptEnd, end: body.length }
-        })]
-        : [];
-    if(cutIndex !== undefined && cutIndex < body.length) {
-        findings.push(makeFinding({
-            kind:      'past-default-cut',
-            field:     'body',
-            why:       "Izzy's default view ends at this point. The text after it is outside that view and was never given to the classifier; it is read only if the full-body file is opened.",
-            heuristic: false,
-            evidence:  '',
-            range:     { start: cutIndex, end: body.length }
-        }));
-    }
-    return findings;
 }

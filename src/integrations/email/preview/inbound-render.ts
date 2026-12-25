@@ -1,11 +1,12 @@
+import { escape as escapeHtml } from 'lodash-es';
 import { formatAttachmentSize } from '../draft-summary';
 import { formatEmailContentLines } from '../email-content-lines';
-import { invisibleLabel, type Finding, type FindingKind } from '../inbound-findings';
+import { FINDING_KINDS, invisibleLabel, type Finding, type FindingKind } from '../inbound-findings';
 import type { InboundReview } from '../inbound-review';
 import type { WildDuckEmailMetadata } from '../wildduck-client';
-import { STYLE, escapeHtml } from './render';
+import { STYLE } from './render';
 
-/** The most body findings the panel lists; the rest are counted by label, never dropped silently. */
+/** The most body findings the panel lists; the rest are counted by kind, never dropped silently. */
 const LISTED_BODY_FINDINGS_LIMIT = 200;
 /** The most findings about the subject, sender and attachments the panel lists, on top of the body ones. */
 const LISTED_OTHER_FINDINGS_LIMIT = 100;
@@ -16,11 +17,6 @@ const NO_WARNINGS = '—';
 /** The most characters of a finding's evidence the panel shows. */
 const EVIDENCE_LIMIT = 200;
 
-/**
- * The two kinds whose range runs to the end of the text. They are not findings about the text: the
- * markers show them, and the panel leaves them out, as the Discord card does.
- */
-const POSITION_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>(['past-card-excerpt', 'past-default-cut']);
 /** The kinds that flag invisible characters, which are drawn as chips inside their range. */
 const CHARACTER_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>(['invisible-character', 'bidi-control', 'control-character', 'tag-character']);
 
@@ -30,6 +26,7 @@ const CUT_WORDS: Record<NonNullable<Finding['cut']>, string> = {
     straddles: 'crosses Izzy\'s default cut',
 };
 
+// The two cut marks are notices, not findings: they sit in the text and are never listed or counted.
 const CUT_MARKER = '<span class="marker cut">Izzy\'s default view ends here. Izzy reads the text below only if they open the full-body file — the classifier never saw it.</span>';
 const CARD_MARKER = '<span class="marker card">The Discord card excerpt ends here.</span>';
 
@@ -97,33 +94,32 @@ interface IndexedFinding {
 
 /** `undrawn` holds the indexes of the body findings whose highlight is not drawn, which have no anchor in the text to link to. */
 function findingItem({ finding, index }: IndexedFinding, undrawn: ReadonlySet<number>): string {
-    const heuristic = finding.heuristic ? ' (heuristic)' : '';
+    const { one, heuristic } = FINDING_KINDS[finding.kind];
     const evidence = finding.evidence === '' ? '' : `<br>Evidence: <code>${evidenceHtml(finding.evidence)}</code>`;
     const link = finding.field === 'body' && finding.range !== undefined && !undrawn.has(index) ? `<br><a href="#f-${index}">Show in the text</a>` : '';
-    return `<li><strong>${escapeHtml(finding.label)}</strong>${heuristic}: ${escapeHtml(finding.why)}<br>Where: ${whereText(finding)}${evidence}${link}</li>`;
+    return `<li><strong>${one}</strong>${heuristic ? ' (heuristic)' : ''}: ${escapeHtml(finding.why)}<br>Where: ${whereText(finding)}${evidence}${link}</li>`;
 }
 
-/** "338 invisible character, 2 injection phrase": how many of `omitted` have each label, the most first, in first-seen order among equals. */
-function countsByLabel(omitted: readonly IndexedFinding[]): string {
-    const counts = new Map<string, number>();
-    for(const { finding } of omitted) {
-        counts.set(finding.label, (counts.get(finding.label) ?? 0) + 1);
-    }
-    return [...counts].toSorted(([, a], [, b]) => b - a).map(([label, count]) => `${count} ${escapeHtml(label)}`).join(', ');
+/** "338 run of invisible characters, 2 injection phrase": how many of `omitted` are of each kind, the most first, in first-seen order among equals. */
+function countsByKind(omitted: readonly IndexedFinding[]): string {
+    return [...Map.groupBy(omitted, ({ finding }) => finding.kind)]
+        .toSorted(([, a], [, b]) => b.length - a.length)
+        .map(([kind, { length }]) => `${length} ${FINDING_KINDS[kind].one}`)
+        .join(', ');
 }
 
 /**
  * The panel lists every finding about the subject, sender or an attachment (up to 100), then the
  * body findings (up to 200), so body noise cannot push the rest out. What it leaves out is counted
- * per label, never dropped silently.
+ * per kind, never dropped silently.
  */
 function findingsSection(findings: readonly Finding[], undrawn: ReadonlySet<number>): string {
-    const indexed = findings.map((finding, index): IndexedFinding => ({ finding, index })).filter(({ finding }) => !POSITION_KINDS.has(finding.kind));
+    const indexed = findings.map((finding, index): IndexedFinding => ({ finding, index }));
     const other = indexed.filter(({ finding }) => finding.field !== 'body');
     const inBody = indexed.filter(({ finding }) => finding.field === 'body');
     const listed = [...other.slice(0, LISTED_OTHER_FINDINGS_LIMIT), ...inBody.slice(0, LISTED_BODY_FINDINGS_LIMIT)];
     const omitted = [...other.slice(LISTED_OTHER_FINDINGS_LIMIT), ...inBody.slice(LISTED_BODY_FINDINGS_LIMIT)];
-    const more = omitted.length > 0 ? `\n<p>${omitted.length} more not listed: ${countsByLabel(omitted)}</p>` : '';
+    const more = omitted.length > 0 ? `\n<p>${omitted.length} more not listed: ${countsByKind(omitted)}</p>` : '';
     const list = indexed.length === 0 ? '<p class="none">No findings.</p>' : `<ul class="findings">\n${listed.map(entry => findingItem(entry, undrawn)).join('\n')}\n</ul>${more}`;
     return `<h2>Findings (${indexed.length})</h2>\n<p>Heuristic findings are prompts for your judgement, not verdicts.</p>\n${list}\n`;
 }
@@ -145,7 +141,7 @@ interface MarkedRange {
 function markedRanges(findings: readonly Finding[]): MarkedRange[] {
     return findings.flatMap((finding, index) => {
         const { range } = finding;
-        return finding.field !== 'body' || range === undefined || POSITION_KINDS.has(finding.kind) ? [] : [{ index, kind: finding.kind, ...range }];
+        return finding.field !== 'body' || range === undefined ? [] : [{ index, kind: finding.kind, ...range }];
     });
 }
 

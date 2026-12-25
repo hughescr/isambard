@@ -1,41 +1,27 @@
-import type { Finding, FindingField, FindingKind } from './types';
+import type { Finding, FindingField } from './types';
 
-interface KindNoun {
-    one:  string
-    many: string
-}
-
-/**
- * The noun phrase of each finding kind. `Finding.label` is the singular; the one-line summary
- * picks singular or plural from the count. Kept in one table so a label is the same for every
- * finding of one kind.
- */
-export const KIND_NOUNS: Record<FindingKind, KindNoun> = {
-    'invisible-character': { one: 'run of invisible characters', many: 'runs of invisible characters' },
-    'bidi-control':        { one: 'run of bidi controls',        many: 'runs of bidi controls' },
-    'control-character':   { one: 'run of control characters',   many: 'runs of control characters' },
-    'tag-character':       { one: 'run of tag characters',       many: 'runs of tag characters' },
-    'mixed-script':        { one: 'mixed-script word',           many: 'mixed-script words' },
-    'link-mismatch':       { one: 'suspicious link',             many: 'suspicious links' },
-    injection:             { one: 'injection phrase',            many: 'injection phrases' },
-    attachment:            { one: 'suspicious attachment',       many: 'suspicious attachments' },
-    'analysis-incomplete': { one: 'unchecked part',              many: 'unchecked parts' },
-    'past-card-excerpt':   { one: 'part past the card excerpt',  many: 'parts past the card excerpt' },
-    'past-default-cut':    { one: 'part past the default cut',   many: 'parts past the default cut' }
-};
-
-interface FindingSpec {
-    kind:      FindingKind
-    field:     FindingField
-    why:       string
+interface KindEntry {
+    /** Short lower-case noun phrase for one finding of the kind: its label in the preview, and in the one-line summary. */
+    one:       string
+    many:      string
+    /** True for pattern guesses (injection wording, link labels): prompts for judgement, not verdicts. */
     heuristic: boolean
-    evidence:  string
-    range?:    { start: number, end: number }
 }
 
-/** Build a finding with the label of its kind; `range` is only present on the result when given. */
-export function makeFinding(spec: FindingSpec): Finding {
-    const { kind, field, why, heuristic, evidence, range } = spec;
-    const base = { kind, label: KIND_NOUNS[kind].one, why, heuristic, field };
-    return range ? { ...base, range, evidence } : { ...base, evidence };
+/** Every kind of finding and what follows from the kind alone, most serious first: the order the one-line summary lists them in. */
+export const FINDING_KINDS = {
+    injection:             { one: 'injection phrase',            many: 'injection phrases',            heuristic: true },
+    'link-mismatch':       { one: 'suspicious link',             many: 'suspicious links',             heuristic: true },
+    attachment:            { one: 'suspicious attachment',       many: 'suspicious attachments',       heuristic: false },
+    'bidi-control':        { one: 'run of bidi controls',        many: 'runs of bidi controls',        heuristic: false },
+    'tag-character':       { one: 'run of tag characters',       many: 'runs of tag characters',       heuristic: false },
+    'invisible-character': { one: 'run of invisible characters', many: 'runs of invisible characters', heuristic: false },
+    'control-character':   { one: 'run of control characters',   many: 'runs of control characters',   heuristic: false },
+    'mixed-script':        { one: 'mixed-script word',           many: 'mixed-script words',           heuristic: true },
+    'analysis-incomplete': { one: 'unchecked part',              many: 'unchecked parts',              heuristic: false }
+} satisfies Record<string, KindEntry>;
+
+/** `range` for a finding in the body; nothing for one in another field, whose offsets mean nothing to a reader. */
+export function rangeIn(field: FindingField, start: number, end: number): Pick<Finding, 'range'> {
+    return field === 'body' ? { range: { start, end } } : {};
 }

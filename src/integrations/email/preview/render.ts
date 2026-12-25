@@ -1,15 +1,6 @@
+import { escape as escapeHtml } from 'lodash-es';
 import { formatAttachmentSize } from '../draft-summary';
 import type { WildDuckMessage } from '../wildduck-client';
-
-/** Text made safe to place in HTML content or a quoted attribute (`&` first, so no escape is escaped twice). */
-export function escapeHtml(text: string): string {
-    return text
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll('\'', '&#39;');
-}
 
 interface Address {
     address: string

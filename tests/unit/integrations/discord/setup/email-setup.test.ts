@@ -593,6 +593,14 @@ describe('prepareInboundCard', () => {
         expect(result).toStrictEqual({ findingsLine: 'No findings' });
     });
 
+    it('says that a cut body continues past the default view, which is not a finding', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage({ bodyText: 'abcd\n[body truncated: showing the first 4 of 6 bytes]', fullBodyText: 'abcdef' }));
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage } }), EmailFolder.Review, 3);
+
+        expect(result).toStrictEqual({ findingsLine: 'No findings · body continues past Izzy\'s default view' });
+    });
+
     it('does not read or write the token when there is no preview URL function', async () => {
         const getMessage = mock(async (_folder: string, _uid: number) => ({ id: 1, metaData: {} }));
         const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
