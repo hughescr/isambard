@@ -475,12 +475,44 @@ describe('addPapers', () => {
 
             expect(results).toEqual([
                 { input: { doi: 'nope' }, status: 'failed', error: 'not a DOI: nope' },
-                { input: { doi: '10.1000/a' }, status: 'failed', title: 'A', itemType: 'journalArticle', error: 'Zotero returned no result for this item. It may already exist; search the library before adding it again.' },
+                { input: { doi: '10.1000/a' }, status: 'unconfirmed', title: 'A', itemType: 'journalArticle', error: 'Zotero returned no result for this item. It may already exist; search the library before adding it again.' },
                 { input: { doi: '10.1000/b' }, status: 'failed', title: 'B', itemType: 'journalArticle' },
                 { input: { doi: '10.1000/c' }, status: 'failed', title: 'C', itemType: 'journalArticle', error: 'Invalid collection' },
                 { input: { doi: '10.1000/d' }, status: 'added', title: 'D', itemType: 'journalArticle', key: 'ADDD2345', pdf: 'skipped' },
             ]);
             expect(creates(server)).toHaveLength(1);
+        });
+
+        test.each([
+            [
+                'whose answer is lost',
+                () => { throw new Error('socket closed'); },
+                'Zotero request to /items failed: socket closed; the write may or may not have been applied, so re-read before retrying. It may already exist; search the library before adding it again.',
+            ],
+            [
+                // A refusal is no proof: it can be the answer to the repeat of a write that a 503 hid.
+                'that Zotero refuses',
+                () => status(403, 'no'),
+                'Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 6692257. no. It may already exist; search the library before adding it again.',
+            ],
+        ])('a create %s leaves each new paper unconfirmed, and keeps the results of the other inputs', async (_name, answer: () => Response, error) => {
+            const { server, deps, pdfCalls } = setup({
+                dois:      { '10.1000/a': journal('10.1000/a', 'A', ['https://oa.test/a.pdf']), '10.1000/b': journal('10.1000/b', 'B'), '10.1000/c': journal('10.1000/c', 'C') },
+                configure: (s) => {
+                    s.addItem({ key: 'LIBC2345', itemType: 'journalArticle', title: 'C', DOI: '10.1000/c' });
+                    s.override = call => (call.method === 'POST' && pathOf(call) === '/items' ? answer() : undefined);
+                },
+            });
+
+            const results = await addPapers(deps, [{ doi: '10.1000/a' }, { doi: '10.1000/c' }, { doi: '10.1000/b' }], { attachPdf: true });
+
+            expect(results).toEqual([
+                { input: { doi: '10.1000/a' }, status: 'unconfirmed', title: 'A', itemType: 'journalArticle', error },
+                { input: { doi: '10.1000/c' }, status: 'exists', key: 'LIBC2345', title: 'C', itemType: 'journalArticle', inTrash: false },
+                { input: { doi: '10.1000/b' }, status: 'unconfirmed', title: 'B', itemType: 'journalArticle', error },
+            ]);
+            expect(creates(server)).toHaveLength(1);
+            expect(pdfCalls).toEqual([]);
         });
     });
 

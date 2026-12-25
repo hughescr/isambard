@@ -44,6 +44,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
+import { discardBody } from '@/utils';
 
 /** Zotero object keys: 8 characters from Zotero's alphabet (no 0, 1 or O). */
 export const ZOTERO_KEY_PATTERN = /^[2-9A-NP-Z]{8}$/;
@@ -490,7 +491,8 @@ export class ZoteroClient {
         body.set(file.bytes, head.length);
         body.set(tail, head.length + file.bytes.length);
         const upload = await this.#requester.external('POST', url, { idempotent: true, headers: { 'Content-Type': contentType }, body });
-        await upload.body?.cancel();
+        // The status alone decides: the connection may drop while the answer is thrown away.
+        discardBody(upload);
         if(upload.status !== 201) {
             throw new ZoteroFileError(`Uploading the file for ${attachmentKey} to Zotero storage failed (HTTP ${upload.status})`, { reason: 'upload_failed', status: upload.status, key: attachmentKey });
         }

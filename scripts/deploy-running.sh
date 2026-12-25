@@ -2,8 +2,8 @@
 # Deploys local develop to the running/ worktree and restarts Izzy in their zellij pane:
 #   check -> Ctrl-C -> wait until Izzy has exited -> merge, install -> Space (re-run) -> check.
 #
-# Izzy must be stopped first: they run under `bun --hot`, so a merge under a live process reloads
-# them on the new source while `bun install` is still replacing node_modules.
+# Izzy must be stopped first: a live process still loads files from this tree (a delayed import, a
+# child process), and would mix the old source with the new one and a half-installed node_modules.
 #
 # The pane is a zellij command pane running `bun run start` in running/. When its command exits,
 # zellij holds the pane: Space runs the command again, but Ctrl-C closes the pane. So this script
@@ -19,7 +19,9 @@ setopt err_exit no_unset pipe_fail
 readonly session=${ISAMBARD_ZELLIJ_SESSION:-Isambard}
 readonly stop_timeout=${ISAMBARD_STOP_TIMEOUT:-150}
 readonly start_command='bun run start'
-readonly app_command='bun --no-env-file --hot src/index.ts'
+# A regular expression for pgrep. Start scripts before #301 used --hot: a deploy over one of them, or
+# over a revert to one, must find that process too.
+readonly app_command='bun --no-env-file (--hot )?src/index[.]ts'
 readonly running=${0:A:h:h}/running
 
 say() { print -r -- "deploy: $1" }

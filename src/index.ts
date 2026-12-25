@@ -5,7 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
@@ -131,11 +131,11 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
     );
 }
 
-/** The stop of the whole application, as one lifecycle sees it when a session is lost for good (#282). */
+/** The stop of the whole application, for a session that is lost for good (#282). */
 interface AppStop {
     /** Stops the whole application. */
     begin:    () => Promise<void>
-    /** True from the moment a stop of this lifecycle is accepted, also while it waits for a start to finish. */
+    /** True from the moment a stop is accepted, also while it waits for the start to finish. */
     hasBegun: () => boolean
 }
 
@@ -153,17 +153,25 @@ interface AppStop {
  * - Missing required config (Discord, OAuth token) throws immediately
  * - Factory functions throw with descriptive errors if initialization fails
  *
- * @param appStop See {@link AppStop}
+ * The application starts once and stops once: a repeated start or stop returns the promise of the
+ * first, a stop during a start waits until that start has settled, and a start after a stop is an
+ * error.
+ *
  * @returns Application instance with start/stop methods
  * @throws {Error} If required configuration is missing or invalid
  */
-async function createAppLifecycle(appStop: AppStop): Promise<App> {
+export async function createApp(): Promise<App> {
     const cleanupSteps: ShutdownStep[] = [];
     const registerCleanup = (step: Omit<ShutdownStep, 'onFailure'>): void => {
         cleanupSteps.unshift({ ...step, onFailure: 'propagate' });
     };
+    // Only a session that has opened can be lost, so nothing uses the chain before it exists.
+    let chain: StartupChain;
+    const appStop: AppStop = { begin: () => chain.stop(), hasBegun: () => chain.isStopping() };
     try {
-        return await buildAppLifecycle(registerCleanup, appStop);
+        const { start, stop, config } = await buildAppLifecycle(registerCleanup, appStop);
+        chain = createStartupChain(start, stop);
+        return { start: chain, stop: chain.stop, config };
     } catch (error) {
         try {
             await runShutdownSteps(cleanupSteps);
@@ -188,9 +196,15 @@ function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
 
 const noop = (): void => undefined;
 
-async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void, appStop: AppStop): Promise<App> {
+/** What {@link buildAppLifecycle} builds; `createApp` puts the guard for one start and one stop around it. */
+interface AppLifecycle extends Omit<App, 'start'> {
+    /** `signal` aborts when a stop is requested, also while this start is still under way. */
+    start: (signal: AbortSignal) => Promise<void>
+}
+
+async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void, appStop: AppStop): Promise<AppLifecycle> {
     // Load configuration (required). The database key then leaves the environment, before anything
-    // below can start a child process; globalThis keeps it across hot reloads.
+    // below can start a child process.
     const config = withholdDatabaseKey(globalThis, process.env, () => loadConfig());
     const gateway = configureAgentGateway(config);
     // Create health registry for service lifecycle tracking
@@ -359,6 +373,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     let emailStopping = false;
     let emailReconnectionLoop: ReconnectionLoop | undefined;
     let unsubscribeEmailReconnect: (() => void) | undefined;
+    let stopEmailPreview: ShutdownStep['run'] | undefined;
     function trackEmailInit(client: WildDuckClient): Promise<void> {
         if(emailStopping) {
             return Promise.reject(new Error('Email integration is stopping'));
@@ -400,13 +415,16 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             // /izzy-preview-<port> on the Mac's tailnet host by `tailscale serve` in the background —
             // startup never waits for it, and any failure just leaves cards without the link.
             // Every Tailscale command runs under a hard deadline, so shutdown cannot stall on one.
-            // Registered after the client, so shutdown stops it first. Requests before WildDuck
-            // init finishes answer 502.
+            // Registered after the client, so a failed construction stops it first; stop() does the same.
+            // Requests before WildDuck init finishes answer 502.
             const preview = startDraftPreview(config.email.preview, {
-                wildDuckClient: stableWildDuckClient,
-                serve:          options => Bun.serve(options),
-                registerCleanup,
-                tailscale:      {
+                wildDuckClient:  stableWildDuckClient,
+                serve:           options => Bun.serve(options),
+                registerCleanup: (step) => {
+                    stopEmailPreview = step.run;
+                    registerCleanup(step);
+                },
+                tailscale: {
                     run:        createBoundedRunner(),
                     which:      command => Bun.which(command),
                     fileExists: async file => Bun.file(file).exists(),
@@ -1106,8 +1124,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         logger,
     });
     // The supervisor opens the sessions, so it exists before one can be lost.
-    // A session that is lost during a stop changes nothing, and an exit would also end the next
-    // application of a hot reload. The conductor starts its own shutdown only late in the stop.
+    // A session that is lost during a stop changes nothing, and an exit would cut that stop short.
+    // The conductor starts its own shutdown only late in the stop.
     function onSessionLost(role: SessionRole): void {
         if(!appStop.hasBegun()) {
             sessionSupervisor.sessionLost(role);
@@ -1168,17 +1186,18 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         await bot.start();
     };
 
-    // One cancellable chain per lifecycle: stop aborts readiness and joins in-flight stages.
+    // A cancellable chain for the sessions: stop aborts readiness and joins in-flight stages.
     // stopSessions supplies the supervisor's shutdown even when startup never attached, so the
     // bot can drain turns before closing sends. A final idempotent call covers bot stop failure.
-    // A stop-then-start rebuild gets a fresh chain and supervisor.
     const sessionStartup = createStartupChain(signal => startSessions({ host: bot, supervisor: sessionSupervisor, logger, signal }));
 
-    let isStopped = false;
-    let stopPromise: Promise<void> | null = null;
-
     return {
-        start: async () => {
+        start: async (signal) => {
+            // A stop joins this start before its own steps, but it must keep the sessions from opening at once.
+            signal.addEventListener('abort', () => {
+                void sessionStartup.stop();
+            }, { once: true });
+
             logger.info('Starting Isambard application...');
 
             // Delete expired rows now and hourly. The first pass runs synchronously here, before
@@ -1194,8 +1213,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
             // #41: the startup chain waits on bot.ready, which resolves on the first clientReady —
             // from this login or, if Discord is down now, from the reconnection loop's later one.
-            // It never rejects (failures are logged inside startSessions), and a repeated start()
-            // reuses it (see the createStartupChain guard above).
+            // It never rejects (failures are logged inside startSessions).
             void sessionStartup();
 
             logger.info('Connecting to Discord...');
@@ -1261,14 +1279,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             }
         },
 
-        stop: () => {
-            if(stopPromise !== null) {
-                if(isStopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return stopPromise;
-            }
-
+        stop: async () => {
             logger.info('Stopping Isambard application...');
             emailStopping = true;
             const steps: ShutdownStep[] = [
@@ -1302,6 +1313,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'producer drain', run: producerDrain.finish, onFailure: 'propagate' },
                 // Live turns can still use these MCP tools during the turn wait.
                 { name: 'browser adapter', run: () => browserAdapter?.close(), onFailure: 'propagate' },
+                // The preview reads through the WildDuck client. Its clean-up also waits for a publication under way.
+                { name: 'email preview server', run: () => stopEmailPreview?.(), onFailure: 'log-and-continue' },
                 { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 // Each step settles before the next starts, including after a rejection. Every
                 // producer above has stopped, and the outbox drainer, approval executor, outcome
@@ -1314,113 +1327,11 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'embedder', run: closeEmbedderUnlessWorkerDid, onFailure: 'propagate' },
                 { name: 'health registry', run: () => healthRegistry.stop(), onFailure: 'propagate' },
             ];
-            stopPromise = runShutdownSteps(steps).then(() => {
-                isStopped = true;
-                logger.info('Isambard application stopped');
-                return undefined;
-            });
-            return stopPromise;
+            await runShutdownSteps(steps);
+            logger.info('Isambard application stopped');
         },
         config,
     };
-}
-
-/** Rebuild closed owners on a new start while keeping each lifecycle's stop one-shot. */
-export async function createApp(): Promise<App> {
-    // Set when a stop is accepted, and cleared when a start has replaced the lifecycle that it stops.
-    let lastStop: Promise<void> | null = null;
-    const appStop: AppStop = { begin: stopApp, hasBegun: () => lastStop !== null };
-    let current = await createAppLifecycle(appStop);
-    let tail: Promise<void> = Promise.resolve();
-    let pendingStart: Promise<void> | null = null;
-    let pendingStop: Promise<void> | null = null;
-    let latestOperation: 'start' | 'stop' | null = null;
-    let stopped = false;
-
-    const enqueue = (action: () => Promise<void>): Promise<void> => {
-        const outcome = tail.then(action);
-        // Keep the queue usable after a failed transition; callers still receive outcome.
-        tail = Promise.allSettled([outcome]).then(() => undefined);
-        return outcome;
-    };
-
-    const app: App = {
-        get config() { return current.config; },
-        start: () => {
-            if(latestOperation === 'start' && pendingStart !== null) {
-                return pendingStart;
-            }
-            const previousStop = lastStop;
-            const outcome = enqueue(async () => {
-                if(previousStop !== null) {
-                    await previousStop;
-                    current = await createAppLifecycle(appStop);
-                    stopped = false;
-                    if(lastStop === previousStop) {
-                        lastStop = null;
-                    }
-                    if(pendingStop === previousStop) {
-                        pendingStop = null;
-                    }
-                }
-                await current.start();
-            });
-            pendingStart = outcome;
-            latestOperation = 'start';
-            const releaseStart = (): undefined => {
-                if(pendingStart === outcome) {
-                    pendingStart = null;
-                }
-                return undefined;
-            };
-            void outcome.then(releaseStart).catch(releaseStart);
-            return outcome;
-        },
-        stop: () => {
-            if(latestOperation === 'stop' && pendingStop !== null) {
-                if(stopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return pendingStop;
-            }
-            if(pendingStart === null && lastStop !== null) {
-                if(stopped) {
-                    logger.debug('Application already stopped, skipping duplicate call');
-                }
-                return lastStop;
-            }
-            const previousStop = lastStop;
-            const previousStart = pendingStart;
-            const previousLifecycle = current;
-            const outcome = enqueue(async () => {
-                if(previousStop !== null) {
-                    await previousStop;
-                }
-                if(previousStart !== null) {
-                    try {
-                        await previousStart;
-                    } catch (error) {
-                        // A failed start can still leave a new lifecycle to tear down.
-                        // A failed rebuild has no new owner and must keep its error.
-                        if(previousStop !== null && current === previousLifecycle) {
-                            throw error;
-                        }
-                    }
-                }
-                await current.stop();
-                stopped = true;
-            });
-            lastStop = outcome;
-            pendingStop = outcome;
-            latestOperation = 'stop';
-            return outcome;
-        },
-    };
-    // Only a session that has opened can be lost, so nothing calls this before `app` exists.
-    function stopApp(): Promise<void> {
-        return app.stop();
-    }
-    return app;
 }
 
 // Application entry point - only run if this is the main module
@@ -1452,10 +1363,9 @@ function resolveRepoRoot(apparentRoot: string): string {
     return apparentRoot;
 }
 
-/** Build an entry owner without starting it; the hot-reload guard owns launch and supersession. */
-async function createEntryApplication() {
+/** Prepares the process and builds the application, without starting it. */
+async function createEntryApplication(): Promise<App> {
     // Change to scratch directory for containment
-    // Use absolute path based on project root to prevent nesting on hot reload
     // import.meta.dir is src/, so go up one level to project root, then resolve
     // the real repo root in case we are running from a git worktree (e.g. running/)
     const apparentRoot = path.resolve(import.meta.dir, '..');
@@ -1479,33 +1389,19 @@ async function createEntryApplication() {
     logger.info('Isambard starting...');
 
     // Register process-level error boundaries to capture unhandled errors.
-    // Capture registration so we can remove handlers on hot reload (prevents duplicate handlers).
-    const errorBoundaryRegistration = registerErrorBoundaries(logger);
+    registerErrorBoundaries(logger);
 
     // Copy agents and skills to scratch/.claude/ for SDK filesystem discovery
     const aspSourceRoot = path.resolve(import.meta.dir, '..', 'agents-skills-plugins');
     const targetClaudeDir = path.join(process.cwd(), '.claude');
     await syncAgentsAndSkills(aspSourceRoot, targetClaudeDir);
 
-    // Wrap createApp() in try-catch for a clear startup failure log + clean exit.
-    let app: App;
-    try {
-        app = await createApp();
-    } catch (err) {
-        logger.error({
-            error: err instanceof Error ? err.message : String(err),
-            stack: err instanceof Error ? err.stack : undefined,
-            msg:   'Fatal: application failed to start',
-        });
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- Fatal startup error requires exit
-        process.exit(1);
-    }
+    const app = await createApp();
 
     // P10: SIGINT/SIGTERM handling extracted to src/app/lifecycle.ts's registerSignalHandlers,
-    // tested in isolation there — this is thin wiring only. Registered before start() so the
-    // hot-reload teardown below can hold `unregisterSignalHandlers` from the moment it is parked;
+    // tested in isolation there — this is thin wiring only. Registered before start(), and
     // app.stop() is idempotent, so a signal during startup is safe.
-    const unregisterSignalHandlers = registerSignalHandlers({
+    registerSignalHandlers({
         proc:       process,
         stop:       () => app.stop(),
         deadlineMs: app.config.session.shutdownDeadlineMs,
@@ -1515,46 +1411,17 @@ async function createEntryApplication() {
         exit:       code => process.exit(code),
     });
 
-    // The guard parks this teardown before starting, and joins start before calling it.
-    return {
-        start: () => app.start(),
-        stop:  async () => {
-            errorBoundaryRegistration.unregister();
-            unregisterSignalHandlers();
-            await app.stop();
-        },
-    };
+    return app;
 }
 
 if(import.meta.main) {
-    // Logger configuration comes first so the guard's own log lines use the configured timezone.
     // LOG_TIMEZONE env var, else the system default.
     setTimezone(env.get('LOG_TIMEZONE').asString() ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
 
-    // Do NOT await the launch. Bun --hot starts no further re-evaluation until this module's
-    // top-level await settles (+~100ms), and the launch takes seconds (debounce, createApp,
-    // Discord connect): blocking here turns a burst of file changes (a git checkout) into full
-    // restarts seconds apart. Returning at once lets each change re-evaluate within milliseconds,
-    // so a burst lands inside the guard's 1s debounce and only the newest generation builds.
-    // The generation is claimed synchronously inside the call; the detached promise never rejects
-    // (a launch failure is logged and exits 1), so nothing here can go unhandled.
-    // boundary cast: globalThis persists across Bun --hot evaluations.
-    const hotReloadHost = globalThis as unknown as Record<string, unknown>;
-    void launchHotReloadDetached({
-        host:       hotReloadHost,
+    await launchApp({
+        create: createEntryApplication,
         logger,
-        create:     createEntryApplication,
-        onLaunched: (launched) => {
-            // Kept for a Bun that does define import.meta.hot under --hot: then dispose fires first and
-            // the globalThis handle becomes a harmless second stop (app.stop() is idempotent).
-            // Bun's ambient ImportMeta types require hot, but the runtime omits it without --hot.
-            const runtimeMeta = import.meta as Omit<ImportMeta, 'hot'> & { hot?: ImportMeta['hot'] };
-            runtimeMeta.hot?.dispose(async () => {
-                logger.info('Hot reload detected, cleaning up...');
-                await launched.stop();
-            });
-        },
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- a fatal launch failure terminates the process, like createEntryApplication's startup failure
-        exit: code => process.exit(code),
+        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- a failed start ends the process
+        exit:   code => process.exit(code),
     });
 }

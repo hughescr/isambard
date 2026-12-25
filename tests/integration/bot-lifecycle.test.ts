@@ -1,4 +1,3 @@
-import type { Database } from 'bun:sqlite';
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Client } from 'discord.js';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
@@ -828,73 +827,44 @@ describe('Bot Lifecycle Integration', () => {
             expect(() => db.query('SELECT 1').get()).toThrow('closed');
         });
 
-        it('cleans a failed second construction and can rebuild again without reclosing old owners', async () => {
-            const constructionFailure = new Error('second bot construction failed');
-            const dbs: Database[] = [];
-            const dbCloses: ReturnType<typeof spyOn<Database, 'close'>>[] = [];
-            openAppDatabase.mockImplementation((path) => {
-                expect(path).toBe(TEST_APP_DB_PATH);
-                const db = createTestDatabase();
-                dbs.push(db);
-                const close = spyOn(db, 'close');
-                dbCloses.push(close);
-                spies.push(close);
-                return db;
-            });
-
-            const bots: DiscordBot[] = [];
-            let botBuilds = 0;
+        it.each([
+            { failedConstruction: true },
+            { failedConstruction: false },
+        ])('releases every owner exactly once (%j)', async ({ failedConstruction }) => {
+            const constructionFailure = new Error('bot construction failed');
+            const db = createTestDatabase();
+            const dbClose = spyOn(db, 'close');
+            openAppDatabase.mockImplementationOnce(() => db);
             const createBot = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
-                botBuilds += 1;
-                if(botBuilds === 2) {
+                if(failedConstruction) {
                     throw constructionFailure;
                 }
-                const bot: DiscordBot = {
-                    start:          mock(async () => undefined),
-                    stop:           mock(async () => undefined),
-                    triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
-                };
-                bots.push(bot);
-                return bot;
+                return mockDiscordBot;
             });
             const healthStop = spyOn(servicesModule.ServiceHealthRegistryImpl.prototype, 'stop');
-            const outboxOwners: { stop: ReturnType<typeof mock> }[] = [];
-            const sagaOwners: { stop: ReturnType<typeof mock> }[] = [];
-            const createOutbox = spyOn(servicesModule, 'createOutboxDrainer').mockImplementation(() => {
-                const owner = {
-                    drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
-                    stop:  mock(async () => undefined),
-                };
-                outboxOwners.push(owner);
-                return owner;
-            });
-            const createSaga = spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockImplementation(() => {
-                const owner = {
-                    start:       mock(() => undefined),
-                    stop:        mock(async () => undefined),
-                    wake:        mock(() => undefined),
-                    executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
-                };
-                sagaOwners.push(owner);
-                return owner;
-            });
-            const reporterOwners: { start: ReturnType<typeof mock>, stop: ReturnType<typeof mock> }[] = [];
-            const createReporter = spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockImplementation(() => {
-                const owner = {
-                    start:      mock(() => undefined),
-                    stop:       mock(async () => undefined),
-                    wake:       mock(() => undefined),
-                    reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
-                };
-                reporterOwners.push(owner);
-                return owner;
-            });
+            const drainer = {
+                drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
+                stop:  mock(async () => undefined),
+            };
+            const executor = {
+                start:       mock(() => undefined),
+                stop:        mock(async () => undefined),
+                wake:        mock(() => undefined),
+                executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
+            };
+            const reporter = {
+                start:      mock(() => undefined),
+                stop:       mock(async () => undefined),
+                wake:       mock(() => undefined),
+                reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
+            };
             spies.push(
                 createBot,
+                dbClose,
                 healthStop,
-                createOutbox,
-                createSaga,
-                createReporter,
+                spyOn(servicesModule, 'createOutboxDrainer').mockReturnValue(drainer),
+                spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockReturnValue(executor),
+                spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockReturnValue(reporter),
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
@@ -903,34 +873,20 @@ describe('Bot Lifecycle Integration', () => {
                 } as unknown as Config)
             );
 
-            const app = await createApp();
-            await app.start();
-            await app.stop();
-            expect(reporterOwners[0].start).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1]);
-            expect(() => dbs[0].query('SELECT 1').get()).toThrow('closed');
+            if(failedConstruction) {
+                await expect(createApp()).rejects.toBe(constructionFailure);
+            } else {
+                const app = await createApp();
+                await app.start();
+                await app.stop();
+            }
 
-            await expect(app.start()).rejects.toBe(constructionFailure);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1]);
-            expect(() => dbs[1].query('SELECT 1').get()).toThrow('closed');
-            expect(healthStop).toHaveBeenCalledTimes(2);
-            expect(outboxOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(outboxOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[0].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(bots[0].stop).toHaveBeenCalledTimes(1);
-
-            await app.start();
-            await app.stop();
-            expect(createBot).toHaveBeenCalledTimes(3);
-            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1, 1]);
-            expect(outboxOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(sagaOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(reporterOwners[2].stop).toHaveBeenCalledTimes(1);
-            expect(bots[0].stop).toHaveBeenCalledTimes(1);
-            expect(bots[1].stop).toHaveBeenCalledTimes(1);
+            for(const release of [dbClose, healthStop, drainer.stop, executor.stop, reporter.stop]) {
+                expect(release).toHaveBeenCalledTimes(1);
+            }
+            expect(mockDiscordBot.stop).toHaveBeenCalledTimes(failedConstruction ? 0 : 1);
+            expect(reporter.start).toHaveBeenCalledTimes(failedConstruction ? 0 : 1);
+            expect(() => db.query('SELECT 1').get()).toThrow('closed');
         });
 
         it('releases later owners after bot.stop rejects without repeating teardown', async () => {
@@ -971,7 +927,7 @@ describe('Bot Lifecycle Integration', () => {
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
             expect(dbClose).toHaveBeenCalledTimes(1);
             expect(healthStop).toHaveBeenCalledTimes(1);
-            await expect(app.start()).rejects.toBe(stopFailure);
+            await expect(app.start()).rejects.toThrow('a start after a stop');
             expect(app.stop()).toBe(firstStop);
             expect(createBot).toHaveBeenCalledTimes(1);
         });
@@ -1092,7 +1048,7 @@ describe('Bot Lifecycle Integration', () => {
             const starting = app.start();
             const early = stopBeforeStartSettles ? app.stop() : undefined;
             await expect(starting).rejects.toBe(startFailure);
-            // The hot-reload guard's path: the start transition has settled before its stop.
+            // launchApp's path: the start has settled before its stop.
             const stopping = early ?? app.stop();
             await stopping;
 
@@ -1119,54 +1075,31 @@ describe('Bot Lifecycle Integration', () => {
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });
 
-        it('should allow multiple start/stop cycles', async () => {
-            const bots: DiscordBot[] = [];
-            const firstConfig = {
+        it('starts once and stops once: a repeated start or stop joins the first, and a start after the stop is an error', async () => {
+            const config = {
                 discord: mockDiscordConfig,
                 agent:   mockAgentConfig,
                 session: mockSessionConfig,
                 storage: { dbPath: TEST_APP_DB_PATH },
             } as unknown as Config;
-            const nextConfig = {
-                ...firstConfig,
-                session: { ...mockSessionConfig, shutdownDeadlineMs: mockSessionConfig.shutdownDeadlineMs + 1000 },
-            };
-            let configLoads = 0;
-            const createBot = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
-                const bot: DiscordBot = {
-                    start:          mock(async () => undefined),
-                    stop:           mock(async () => undefined),
-                    triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
-                };
-                bots.push(bot);
-                return bot;
-            });
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockImplementation(() => {
-                    configLoads += 1;
-                    return configLoads === 1 ? firstConfig : nextConfig;
-                }),
-                createBot
-            );
+            const createBot = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
+            spies.push(spyOn(configLoader, 'loadConfig').mockReturnValue(config), createBot);
 
             const app = await createApp();
-            expect(app.config).toBe(firstConfig);
+            expect(app.config).toBe(config);
 
-            await app.start();
-            await app.stop();
-            const secondStart = app.start();
-            expect(app.start()).toBe(secondStart);
-            const secondStop = app.stop();
-            await secondStart;
-            expect(app.config).toBe(nextConfig);
-            await secondStop;
+            const starting = app.start();
+            expect(app.start()).toBe(starting);
+            await starting;
+            expect(app.start()).toBe(starting);
+            const stopping = app.stop();
+            expect(app.stop()).toBe(stopping);
+            await stopping;
+            await expect(app.start()).rejects.toThrow('a start after a stop');
 
-            expect(createBot).toHaveBeenCalledTimes(2);
-            expect(bots[0]).not.toBe(bots[1]);
-            for(const bot of bots) {
-                expect(bot.start).toHaveBeenCalledTimes(1);
-                expect(bot.stop).toHaveBeenCalledTimes(1);
-            }
+            expect(createBot).toHaveBeenCalledTimes(1);
+            expect(mockDiscordBot.start).toHaveBeenCalledTimes(1);
+            expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });
     });
 

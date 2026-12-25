@@ -39,4 +39,4 @@ keychain_service="${ISAMBARD_OP_KEYCHAIN_SERVICE:-isambard-op-service-account}"
 token="$(security find-generic-password -a "$(id -un)" -s "$keychain_service" -w 2>/dev/null)" || token=""
 [ -n "$token" ] || die "cannot read the 1Password service account token from the login keychain (service $keychain_service) or it is empty"
 
-OP_SERVICE_ACCOUNT_TOKEN="$token" exec op run --env-file=isambard.op.env --env-file=isambard.local.env -- env -u OP_SERVICE_ACCOUNT_TOKEN bun --no-env-file --hot src/index.ts
+OP_SERVICE_ACCOUNT_TOKEN="$token" exec op run --env-file=isambard.op.env --env-file=isambard.local.env -- env -u OP_SERVICE_ACCOUNT_TOKEN bun --no-env-file src/index.ts

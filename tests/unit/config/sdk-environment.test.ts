@@ -182,6 +182,10 @@ describe('scripts/start.sh', () => {
         expect(START_SCRIPT_TEXT).toContain('--no-env-file');
     });
 
+    test('starts the application without hot reload', () => {
+        expect(contentLines(START_SCRIPT_LINES).at(-1)).toEndWith(' bun --no-env-file src/index.ts');
+    });
+
     test('never names the service account token on a line that prints', () => {
         const printing = START_SCRIPT_LINES.filter(line => /^\s*(?:echo|printf)\b/u.test(line));
 

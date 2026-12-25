@@ -142,7 +142,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
    Both env files must exist in the checkout you start from (step 3 creates the second), and the service account token must be in the login keychain (step 2).
    ```bash
-   bun run start   # scripts/start.sh: op run with both env files, then bun --no-env-file --hot src/index.ts
+   bun run start   # scripts/start.sh: op run with both env files, then bun --no-env-file src/index.ts
    ```
 
 ## Development
@@ -152,7 +152,7 @@ See [.claude/CLAUDE.md](.claude/CLAUDE.md) for the development rules (test-first
 | Command | Description |
 |---------|-------------|
 | `bun run deploy:running` | Deploy local `develop` to `running/` and restart Izzy (see below; not a rollback command) |
-| `bun run start` | Start Izzy with hot reload |
+| `bun run start` | Start Izzy; a changed file takes effect at the next start |
 | `bun run test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
@@ -162,7 +162,7 @@ See [.claude/CLAUDE.md](.claude/CLAUDE.md) for the development rules (test-first
 
 ### Worktrees and deployment
 
-The project uses git worktrees to separate development from production execution, so that an edit in the main directory does not hot-reload the running instance:
+The project uses git worktrees to separate development from production execution, so that an edit in the main directory does not change the files that the running instance uses:
 
 | Directory | Branch | Purpose |
 |-----------|--------|---------|

@@ -482,6 +482,45 @@ describe('createApp', () => {
         expect(host.stop).toHaveBeenCalledBefore(closeBrowser);
     });
 
+    test.each([undefined, new Error('tailscale failed')])('a normal stop cleans up the draft preview once, and closes the WildDuck client only after that has settled (failure: %p)', async (failure) => {
+        const { createBotSpy } = wireHappyPath(spies);
+        const cleanup = Promise.withResolvers<void>();
+        const cleanUp = mock(() => cleanup.promise);
+        const shutdown = mock(async () => undefined);
+        spies.unshift(
+            spyOn(staticWildDuckClientModule, 'startDraftPreview').mockImplementation((_config, deps) => {
+                deps.registerCleanup({ name: 'email preview server', run: cleanUp });
+                return { urlFor: () => undefined, inboundUrlFor: () => undefined, ready: Promise.resolve(true) };
+            }),
+            // @ts-expect-error - Test replaces the constructor with a client that records shutdown
+            spyOn(staticWildDuckClientModule, 'WildDuckClient').mockImplementation(() => ({
+                init: mock(async () => undefined), shutdown,
+            } as unknown as InstanceType<typeof staticWildDuckClientModule.WildDuckClient>))
+        );
+
+        const app = await staticIndexModule.createApp();
+        mockLogger.error.mockClear();
+        const stopping = app.stop();
+        for(let turn = 0; turn < 200; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- lets the stop run until it waits for the preview
+            await Promise.resolve();
+        }
+        expect(cleanUp).toHaveBeenCalledTimes(1);
+        const host = createBotSpy.mock.results[0].value as staticDiscordModule.DiscordBot;
+        expect(host.stop).toHaveBeenCalledBefore(cleanUp);
+        expect(shutdown).not.toHaveBeenCalled();
+        if(failure === undefined) {
+            cleanup.resolve();
+        } else {
+            cleanup.reject(failure);
+        }
+        await expect(stopping).resolves.toBeUndefined();
+
+        expect(shutdown).toHaveBeenCalledTimes(1);
+        expect(cleanUp).toHaveBeenCalledTimes(1);
+        expect(mockLogger.error.mock.calls).toEqual(failure === undefined ? [] : [[{ error: 'tailscale failed', msg: 'Best-effort shutdown failed: email preview server' }]]);
+    });
+
     test('waits for an in-flight email reconnect before closing its client', async () => {
         const { emailSetupSpy } = wireHappyPath(spies);
         emailSetupSpy.mockRejectedValueOnce(new Error('email wiring failed'));
@@ -1022,7 +1061,7 @@ describe('createApp', () => {
             await app.stop();
         });
 
-        test('#113: an app.start() after an intervening app.stop() rebuilds the lifecycle and launches a fresh startSessions chain', async () => {
+        test('an app.start() after an app.stop() is an error, builds nothing and launches no second startSessions chain', async () => {
             wireHappyPath(spies);
             const startSessionsSpy = spyOn(staticRuntimeModule, 'startSessions');
             spies.push(
@@ -1037,10 +1076,10 @@ describe('createApp', () => {
 
             await app.start();
             await app.stop();
-            await app.start();
+            await expect(app.start()).rejects.toThrow('a start after a stop');
 
-            expect(startSessionsSpy).toHaveBeenCalledTimes(2);
-            await app.stop();
+            expect(startSessionsSpy).toHaveBeenCalledTimes(1);
+            expect(openAppDatabase).toHaveBeenCalledTimes(1);
         });
     });
 
@@ -2871,8 +2910,6 @@ describe('createApp', () => {
 
     describe('App stop idempotency', () => {
         test('should only call bot.stop() once when stop() is called multiple times', async () => {
-            mockLogger.debug.mockClear();
-
             const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
             spies.push(loadPluginsSpy);
 
@@ -3020,11 +3057,6 @@ describe('createApp', () => {
 
             // Verify bot.stop() was only called once (idempotent)
             expect(mockBotStop).toHaveBeenCalledTimes(1);
-
-            // Optionally verify logger.debug was called with skip message on second call
-            const debugCalls = mockLogger.debug.mock.calls;
-            const skipMessage = debugCalls.find((call: unknown[]) => (call[0] as string).includes('already stopped'));
-            expect(skipMessage).toBeDefined();
         });
     });
 });

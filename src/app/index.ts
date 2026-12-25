@@ -31,17 +31,8 @@ export {
 export {
     registerSignalHandlers,
     createDiscordRecoveryHandler,
+    launchApp,
     type RegisterSignalHandlersParams,
     type CreateDiscordRecoveryHandlerParams
 } from './lifecycle';
-export {
-    registerHotReloadInstance,
-    stopPreviousHotReloadInstance,
-    launchHotReloadInstance,
-    launchHotReloadDetached,
-    HOT_RELOAD_KEY,
-    type HotReloadInstance,
-    type HotReloadLogger,
-    type HotReloadEntryLogger
-} from './hot-reload-guard';
 export { createStartupChain, type StartupChain } from './startup-chain';

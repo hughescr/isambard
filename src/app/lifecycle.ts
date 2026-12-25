@@ -1,8 +1,7 @@
 /**
- * Process-lifecycle seams extracted from `src/index.ts` (P10): OS signal handling and the
- * Discord-reconnect recovery subscriber. Both were previously inlined in the composition root
- * with no test coverage; here they are small, injectable, unit-tested functions, and
- * `src/index.ts` becomes thin composition wiring around them.
+ * Process-lifecycle seams extracted from `src/index.ts` (P10): the launch, OS signal handling and
+ * the Discord-reconnect recovery subscriber. Here they are small, injectable, unit-tested
+ * functions, and `src/index.ts` is thin composition wiring around them.
  *
  * @module app/lifecycle
  */
@@ -77,8 +76,7 @@ export function stopThenExit({ stop, deadlineMs, clock, logger, exit, exitCode, 
  * shutdown is already running, is logged and otherwise ignored — `stop()` is never called twice
  * and the process never double-exits.
  * @param params See {@link RegisterSignalHandlersParams}.
- * @returns An `unregister` function that removes both listeners (used by the `bun --hot` cleanup
- * path so a hot reload never leaves a stale pair of handlers registered alongside a fresh pair).
+ * @returns An `unregister` function that removes both listeners.
  */
 export function registerSignalHandlers(params: RegisterSignalHandlersParams): () => void {
     const { proc, stop, deadlineMs, clock, logger, exit } = params;
@@ -109,6 +107,43 @@ export function registerSignalHandlers(params: RegisterSignalHandlersParams): ()
         proc.off('SIGINT', sigintHandler);
         proc.off('SIGTERM', sigtermHandler);
     };
+}
+
+/** Dependencies for {@link launchApp}. */
+export interface LaunchAppParams {
+    /** Builds the application without starting it. A failed build releases what it opened itself. */
+    create: () => Promise<{ start: () => Promise<void>, stop: () => Promise<void> }>
+    logger: { error: (entry: { error: string, stack?: string, msg: string }) => void }
+    /** Terminates the process — injected so tests observe the call instead of actually exiting. */
+    exit:   (code: number) => void
+}
+
+/**
+ * Builds and starts the application. A failed start still owns what it opened (the database above
+ * all), so it is stopped before the failure is logged and the process ends with exit code 1.
+ * Never rejects.
+ */
+export async function launchApp({ create, logger, exit }: LaunchAppParams): Promise<void> {
+    try {
+        const app = await create();
+        try {
+            await app.start();
+        } catch (startError) {
+            try {
+                await app.stop();
+            } catch (error) {
+                logger.error({ error: error instanceof Error ? error.message : String(error), msg: 'Stop after a failed start failed' });
+            }
+            throw startError;
+        }
+    } catch (error) {
+        logger.error({
+            error: error instanceof Error ? error.message : String(error),
+            stack: error instanceof Error ? error.stack : undefined,
+            msg:   'Fatal: application failed to start',
+        });
+        exit(1);
+    }
 }
 
 /** Dependencies for {@link createDiscordRecoveryHandler}. */
