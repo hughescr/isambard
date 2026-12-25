@@ -1,5 +1,5 @@
 /**
- * Batch DOI lookup through Crossref's `/works` filter (#157, design §5.2): one request for every DOI
+ * Batch DOI lookup through Crossref's `/works` filter (#157): one request for every DOI
  * in a call, mapped to Zotero item types and fields. A DOI Crossref does not know is simply absent
  * from the result. A `validation-failure` body (for example a `select` field Crossref no longer
  * accepts) is a typed error, never "not found" for every DOI.
@@ -141,7 +141,7 @@ function plainAbstract(abstract: string): string {
 
 type FieldSetter = (field: string, value: string | null | undefined) => void;
 
-/** The fields specific to one item type (design §5.2 type table). */
+/** The fields specific to one item type. */
 function setTypeFields(itemType: string, work: CrossrefWork, set: FieldSetter): void {
     const container = work['container-title']?.[0];
     switch(itemType) {

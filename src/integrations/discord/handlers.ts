@@ -13,7 +13,8 @@ import { isUnknownMessageError } from './outbox-replay';
 import { sendEnvelopeResponse } from './response-sender';
 import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
-import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type DiscordQueryEnvelope, type TimeHeaderProvider, type TurnResult } from '@/agent';
+import { buildDiscordEnvelope, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type DiscordQueryEnvelope, type TimeHeaderProvider, type TurnResult } from '@/agent';
+import { ResponseUnavailableError } from '@/errors';
 import { raceDeadline } from '@/services';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
@@ -182,10 +183,9 @@ export interface PerchRoutingDeps {
     /**
      * Session-peers block 4: renders the perch-channel envelope's time header, called with the
      * author's resolved timezone. The composition root supplies the perch role's provider (which
-     * appends the ambient other-session/quota lines); omitted, this falls back to the bare
-     * `formatTimeHeader`, exactly as before that block.
+     * appends the ambient other-session/quota lines).
      */
-    timeHeader?:       TimeHeaderProvider
+    timeHeader:        TimeHeaderProvider
 }
 
 /**
@@ -484,8 +484,7 @@ async function buildPerchEnvelope(message: Message, perch: PerchRoutingDeps): Pr
         isDM:        false,
         now:         new Date(),
         timezone,
-        // Stryker disable next-line llm: timeHeader is a function or undefined, so ?? and || are identical.
-        timeHeader:  (perch.timeHeader ?? formatTimeHeader)(timezone),
+        timeHeader:  perch.timeHeader(timezone),
     });
 }
 
@@ -511,10 +510,13 @@ async function runPerchTurn(message: Message, perch: PerchRoutingDeps, inOrder: 
 
 /**
  * Ends the perch turn of a message. Only a completed turn handles the message, also when Izzy chose
- * not to reply; the channel's HANDLED watermark then advances, and a response is delivered to the
- * originating channel through `perch.conductor.deliver` (the same idempotent, journal-backed path
- * `coordinator-setup.ts` uses for conversation turns) rather than a raw send, so a crash between
- * the turn settling and the send landing is recovered on the next boot.
+ * not to reply. A response goes to the originating channel through `perch.conductor.deliver`, the
+ * same journal-backed path that `coordinator-setup.ts` uses for conversation turns.
+ *
+ * The channel's HANDLED watermark advances once the response was sent or queued. No later start posts
+ * a perch response, so one that was neither, because the session is closing or no send was possible,
+ * leaves the message unhandled, and the next start replays it. Any other failure can come after a
+ * part was posted, so the message then counts as handled and is not answered twice.
  * @returns `false`, with nothing recorded, when the turn did not complete: the caller must send
  *   the message elsewhere.
  */
@@ -525,22 +527,31 @@ async function settlePerchTurn(message: Message, result: TurnResult | undefined,
     const { envelopeId, response } = result;
     const channelId = createChannelId(message.channel.id);
 
+    let isSettled = !response;
     if(response) {
         try {
-            await perch.conductor.deliver(envelopeId, () => sendEnvelopeResponse({
-                envelopeId,
-                kind:              'discord',
-                channelId,
-                text:              response,
-                responseRouter:    perch.responseRouter,
-                discordCapability: perch.discordCapability,
-            }));
+            // A closing conductor returns without calling this.
+            await perch.conductor.deliver(envelopeId, async () => {
+                const outcome = await sendEnvelopeResponse({
+                    envelopeId,
+                    kind:              'discord',
+                    channelId,
+                    text:              response,
+                    responseRouter:    perch.responseRouter,
+                    discordCapability: perch.discordCapability,
+                });
+                isSettled = true;
+                return outcome;
+            });
         } catch (err) {
+            isSettled = !(err instanceof ResponseUnavailableError);
             logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel response delivery failed' });
         }
     }
 
-    if(inboxManager) {
+    if(!isSettled) {
+        logger.warn({ envelopeId, channelId, msg: 'Perch-channel response was neither sent nor queued; the next start replays the message' });
+    } else if(inboxManager) {
         try {
             await inboxManager.recordHandled(channelId, message.id, message.createdAt.toISOString());
         } catch (err) {

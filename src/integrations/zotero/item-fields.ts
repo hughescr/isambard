@@ -1,5 +1,5 @@
 /**
- * Fitting resolved metadata to a Zotero item template (#157, design §5.5).
+ * Fitting resolved metadata to a Zotero item template (#157).
  *
  * Crossref, arXiv and page metadata are first mapped to a `MappedItem` with Zotero field names.
  * `fitToTemplate` then keeps only the fields the item type's template (`GET /items/new`) has; any

@@ -1,5 +1,5 @@
 /**
- * Plain text to Zotero note HTML (#157, design §8.2). The text is HTML-escaped first, so no raw
+ * Plain text to Zotero note HTML (#157). The text is HTML-escaped first, so no raw
  * HTML from Izzy (or from anything Izzy read) ever reaches a note.
  */
 

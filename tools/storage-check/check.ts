@@ -1,8 +1,8 @@
 /**
- * The read-only storage check (#155; one item of the trial period's ready-to-delete checklist in
- * docs/storage-operations.md): the file's integrity, its foreign keys,
- * its schema version and a row count per table, with a verdict that is clean only when nothing is
- * wrong. It runs only reads, through a connection the caller opened read-only.
+ * The read-only storage check (#155; "Checking a database" in docs/storage-operations.md explains
+ * what it prints): the file's integrity, its foreign keys, its schema version and a row count per
+ * table, with a verdict that is clean only when nothing is wrong. It runs only reads, through a
+ * connection the caller opened read-only.
  *
  * The keyword indexes (`memory_fts` over the memories and `memory_revisions_fts` over the revision
  * history, both FTS5, with their triggers) are inspected in `sqlite_schema` and, when complete,

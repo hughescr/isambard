@@ -1,7 +1,7 @@
 /**
- * The store of approved outbound actions and their admin pings (#155, design §5.9). Every
+ * The store of approved outbound actions and their admin pings (#155). Every
  * conditional write is a guarded `UPDATE … WHERE <expected state>` whose changed-row count decides
- * the outcome (contract C4); `updated_at` is the revision the guards compare.
+ * the outcome; `updated_at` is the revision the guards compare.
  */
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';

@@ -1,99 +1,52 @@
-# Adding a New Platform Integration
+# Adding a new platform
 
-## Overview
+How to add a communication platform, so that Izzy can use it with tools, see it in the history of a person, and have their actions there logged. Copy from the existing platforms: Bluesky (`src/integrations/bsky/`) is the most complete example. [architecture.md](architecture.md) explains the parts.
 
-This guide explains how to add a new communication platform to Isambard's cross-platform awareness system. Following these steps ensures the new platform participates in:
+Work through the steps in order. In the examples the platform is `yourplatform`. Many lists are exhaustive: once the name is in them, `bun run typecheck` shows the places that still miss it.
 
-- Agent-facing MCP tools (if the platform supports interactive operations)
-- Cross-platform person history (`getPersonContext`)
-- Automatic activity logging
-- Contact identifier resolution
+## 1. The module and its boundaries
 
-The patterns established by Discord, Email, and Bluesky are the canonical examples. This guide references those implementations throughout.
+In `boundaries.config.mjs`:
 
----
+1. Add the folder to `modules`: `yourplatform: 'src/integrations/yourplatform'`. A folder that is not in the list is a lint error.
+2. Add what it may import to `allow`: `yourplatform: ['utils', 'errors', 'config', 'storage', 'services']`.
+3. Connect it to `agent`, in both directions. If types are enough, add `allowTypeOnly` entries, as `email` has. Only if it must call agent functions at runtime, add `allow` entries, as `bsky` has.
+4. Add it to `APP_MAY_IMPORT`, so that `src/app/` and `src/index.ts` can use it.
+5. If its approval cards need its types, add it to the list of `discord`. Never the other way: a platform must not import `discord`, nor `discord.js` or `@discordjs/*`.
 
-## Architecture
+`bun run lint` reports each import that is not allowed.
 
-### Where platform code lives
+## 2. Settings and errors
 
-Each platform integration lives under `src/integrations/{platform}/`. For example:
+1. Add the settings to the schema in `src/config/schemas.ts`, and read them in `src/config/loader.ts`. Put each variable name in the list there: `SECRET_ENV_VAR_NAMES` for a secret, `PLAIN_ENV_VAR_NAMES` for the rest.
+2. A secret comes from 1Password through a reference in `isambard.op.env`. **Create the field in 1Password first**: a reference to a missing field stops the start of Izzy.
+3. Put the error classes in `src/errors/yourplatform.ts`, below `IsambardError`, and export them from `@/errors`. Do not make an `errors.ts` in the integration folder. Example: `src/errors/bsky.ts`.
 
-- `src/integrations/discord/` — Discord bot integration
-- `src/integrations/email/` — WildDuck email integration
-- `src/integrations/bsky/` — Bluesky AT Protocol integration
+## 3. The client
 
-### Module boundary rules
+In `src/integrations/yourplatform/`:
 
-Module boundaries are enforced by the `@hughescr/module-boundaries/dependencies` Oxlint rule, configured by one policy file: `boundaries.config.mjs` calls the shared package's `defineBoundaries` and `oxlint.config.ts` extends the result (default deny — every permitted edge is listed under a module's `allow` key). It is not a single ladder: `agent` and `email` import each other (type-only, both directions), and so do `agent` and `bsky` (runtime values, both directions); `discord` may import every other platform integration, but no other platform integration may import `discord`. `boundaries.config.mjs` is the full allow-list, and the Layering section of `docs/architecture.md` gives the reasons for it.
+- `types.ts`: the types of the platform (posts, messages, users).
+- `client.ts`: wraps the SDK or the HTTP API. It gets its credentials through the constructor, returns the types of `types.ts`, and throws the errors of step 2.
+- `index.ts`: exports only what other modules need. `bun dead-code` reports the rest.
 
-```
-utils → errors → config → storage → services → agent ⇄ {email, bsky} → {discord, caldav} → app
-```
+Add the platform to `serviceNameSchema` in `src/services/types.ts`, so that its health is watched and its tools are refused during an outage. Connect it to the health registry and the reconnection loop as the other services are, in `src/index.ts` and `src/app/`.
 
-(`caldav` is independent of `agent` — it never imports it — and `discord` is the only integration allowed to import every other one, for its approval-UI adapters.)
+## 4. Contacts
 
-**Key rules for a new platform:**
+In `src/storage/contacts/types.ts`:
 
-1. Add a `modules` entry for your platform in `boundaries.config.mjs`:
-   ```js
-   yourplatform: 'src/integrations/yourplatform',
-   ```
-   Every file under `src/` must belong to a module, so a folder without an entry is reported by `dependencies`.
+1. Add the platform to `platformTypeSchema`. The value of such an identifier is what a person uses there (a handle, an address). The history provider gets exactly this value.
+2. If the platform has an internal ID that Izzy must not see, add an optional field to `contactInternalSchema`. `stripInternal()` removes it before a tool returns a contact.
 
-2. Decide the direction(s) your platform needs and add the matching `allow` list. Every new platform integration may depend on `utils`, `errors`, `config`, `storage`, `services`:
-   ```js
-   yourplatform: ['utils', 'errors', 'config', 'storage', 'services'],
-   ```
-   If your platform's MCP tools or context injection need agent-owned ports (`PlatformHistoryProvider`, `NotifyFn`, `ActivityLogger`) as *types only*, mirror the `agent ⇄ email` pair (an `allowTypeOnly` entry each way) rather than granting a full value import — that keeps the agent module from acquiring a runtime dependency it doesn't need. If your platform genuinely needs to call agent-exported functions at runtime (as Bluesky does), mirror the `agent ⇄ bsky` pair instead (`allow` entries, both directions). Either way, `agent` also needs an entry allowing it to import your platform (value or type, matching what its MCP adapter and context builder actually use).
+This rule is about contacts. A tool may show a native ID when another tool needs it back.
 
-3. Your platform must **not** import `discord` — email, Bluesky and CalDAV never do (discord.js and Discord UI stay entirely inside `src/integrations/discord/` and `src/app/`, per the fence below). If `discord` needs to reference your platform (e.g., for approval flows), add your type to the `discord` allow list, not the reverse.
+## 5. History
 
-4. Add your module to `APP_MAY_IMPORT` in `boundaries.config.mjs` so the composition root (`app` and `main`) can wire it in.
-
-5. `discord.js` and `@discordjs/*` are fenced separately, by `oxlint.config.ts`'s `no-restricted-imports` (not the boundaries rule): only `src/integrations/discord/**` and `src/app/**` may import them, and your platform's integration folder must not. The one existing exemption is `src/agent/discord-mcp-server.ts` (the Discord MCP adapter the agent module hosts by convention), which carries its own scoped `// eslint-disable-next-line no-restricted-imports -- <reason>` (Oxlint honours the ESLint directive syntax) rather than an `ignorePatterns` entry — don't take that as precedent for a new platform's integration folder.
-
-Run `bun run lint` to check for boundary violations. The boundary rules resolve paths against the `root` in `boundaries.config.mjs`, not the working directory.
-
-### How the platform connects to the agent layer
-
-The agent receives platform data through three channels:
-
-1. **MCP servers** — agent-callable tools for interactive operations (read, write, send)
-2. **History providers** — passive history fetched by `getPersonContext` and auto-injected context
-3. **Activity logger** — fire-and-forget event recording at action sites
-
-The composition root (`src/index.ts` and `src/app/`) wires all three together.
-
----
-
-## Components to Implement
-
-### 1. Platform Client
-
-Create the core API wrapper under `src/integrations/{platform}/`:
-
-**`types.ts`** — domain types for the platform (posts, messages, users, etc.)
-
-**`src/errors/<platform>.ts`** — every existing platform's error hierarchy lives here (not inside `src/integrations/<platform>/`), re-exported from the `@/errors` barrel. See `src/errors/bsky.ts` for a complete example with `BskyError`, `BskyAuthError`, and `BskyRateLimitError`. Add your new platform's error subtree there, extending `IsambardError` (`src/errors/base.ts`), rather than creating an integration-local `errors.ts`.
-
-**`client.ts`** — wraps the platform SDK or HTTP API. Design principles:
-- Accept credentials via constructor (injected from config)
-- Return typed domain objects from `types.ts`
-- Throw errors from `src/errors/<platform>.ts`
-- Expose methods that mirror what the MCP tools need
-
-See `src/integrations/bsky/client.ts` for a complete example wrapping `@atproto/api`.
-
-### 2. History Provider
-
-The history provider is how your platform participates in `getPersonContext`.
-
-Implement `PlatformHistoryProvider` from `src/agent/history-providers/types.ts`:
+1. Add the platform to `knownPlatformSchema` in `src/agent/history-providers/types.ts`. Then add its cases to the two switches in `coordinator.ts` in that folder: its label, and `buildHistoryScope`. If the provider needs a field of `_internal`, add a variant to `HistoryScope` for it.
+2. Write `src/integrations/yourplatform/history-provider.ts`, which implements `PlatformHistoryProvider`:
 
 ```typescript
-import type { PlatformHistoryProvider, HistoryFetchParams, HistoryFetchResult, HistoryEntry } from '@/agent';
-
 export class YourPlatformHistoryProvider implements PlatformHistoryProvider {
     readonly platform = 'yourplatform';
 
@@ -101,24 +54,17 @@ export class YourPlatformHistoryProvider implements PlatformHistoryProvider {
 
     async fetchHistory(params: HistoryFetchParams): Promise<HistoryFetchResult> {
         try {
-            // fetch using params.identifier (the platform-specific identifier for this person)
-            // use params.maxMessages, params.startTime, params.endTime for filtering
-            // params.scope carries your platform's typed HistoryScope variant, if it has one
+            // Also honour params.startTime and params.endTime.
             const { items, more } = await this.client.getMessages(params.identifier, params.maxMessages ?? 10);
             return {
                 platform:  'yourplatform',
-                entries:   items.map((item): HistoryEntry => ({
-                    platform:  'yourplatform',
-                    timestamp: item.createdAt,   // ISO 8601 string
-                    summary:   item.text,
-                })),
-                coverage:  'complete',           // zero entries here means genuinely no matches
-                truncated: more,                 // more may exist: a fetch cap, a page, or sources skipped by a cap
+                entries:   items.map((item): HistoryEntry => ({ platform: 'yourplatform', timestamp: item.createdAt, summary: item.text })),
+                coverage:  'complete',
+                truncated: more,
                 failures:  [],
             };
         } catch (err: unknown) {
             logger.warn({ err }, 'YourPlatformHistoryProvider: failed to fetch history');
-            // never return an empty "complete" result for a failure, and never throw
             return {
                 platform:  'yourplatform',
                 entries:   [],
@@ -131,171 +77,69 @@ export class YourPlatformHistoryProvider implements PlatformHistoryProvider {
 }
 ```
 
-**Key points:**
+Izzy must be able to tell "nothing there" from "could not look":
 
-- `params.identifier` is the platform-specific value stored in the contact record (e.g., a handle, email address). It is already resolved from the contact by the `PersonHistoryCoordinator`.
-- Report errors in the result, not as an empty list: `coverage: 'unavailable'` when nothing could be read, `'partial'` when some sources (channels, mailboxes) failed and others were read, with one `failures` entry per failed source. `source` is a non-sensitive label (it reaches the model); `error` stays internal. Discovery steps (looking up a DM channel, listing channels) are sources too: catch their failures per source so the others still contribute, rather than letting one reject the whole fetch. A failing provider must still not break history for other platforms — the coordinator also turns a rejected call into an unavailable result.
-- If your platform needs extra per-contact data from `Contact._internal`, add a variant to `HistoryScope` in `src/agent/history-providers/types.ts` and a case to `buildHistoryScope` in the coordinator (the exhaustive switch fails typecheck until you do, once the platform is added to `knownPlatformSchema`).
-- Cursor-backed providers must continue fetching until the requested time window is covered or the cursor exhausts. If a local fetch or discovery page cap stops a cursor while matching records may remain, set `truncated: true`; a zero-entry result with `truncated: true` is not proof that no history exists. Use `complete` with `truncated: true` for a successfully read but bounded source set, rather than treating that bounded observation as an unqualified empty result.
-- The coordinator reports your platform in the tool's `coverage` block: `notConfigured` when no provider is registered, `notApplicable` when the contact has no identifier on it, `unavailable` without a call when service health already reports it down.
+- Never throw, and never return an empty `complete` result after a failure. Use `unavailable` when nothing could be read, and `partial` when some sources failed, with one entry in `failures` for each. The search for a channel or a conversation is a source too: catch its failure on its own.
+- The model reads `source`, so put nothing private in it. `error` stays internal.
+- Read pages until the time window is covered or the data ends. If a limit of your own stops you before that, set `truncated: true`.
 
-See `src/integrations/bsky/history-provider.ts` for a complete example with author-feed and direct-conversation scopes, and `src/integrations/discord/history-provider.ts` for per-channel partial coverage.
+Examples: `src/integrations/bsky/history-provider.ts`, and `src/integrations/discord/history-provider.ts` for `partial`.
 
-### 3. Contact Identifiers
+## 6. Tools
 
-Add your platform name to the `PlatformType` enum in `src/storage/contacts/types.ts`:
+Only if Izzy can act on the platform or read from it on request. Write `src/agent/yourplatform-mcp-server.ts`, like `src/agent/bsky-mcp-server.ts`:
 
-```typescript
-// Current:
-export const platformTypeSchema = z.enum(['name', 'nickname', 'discord', 'email', 'bsky']);
+1. Use `createSdkMcpServer`, and declare the tools with a maker from `src/agent/mcp-helpers.ts`:
 
-// After adding your platform:
-export const platformTypeSchema = z.enum(['name', 'nickname', 'discord', 'email', 'bsky', 'yourplatform']);
-```
+   ```typescript
+   const tool = createToolMaker({ needs: { service: 'yourplatform', healthRegistry, reconnectionLoop } });
+   ```
 
-**What the agent sees vs internal IDs:**
+   It refuses a call while the service is down, and answers for a handler that throws. For tools that can need an approval, make a second maker that also has `approvalService: 'discord'`.
+2. Return results only with `mcpTextResult`, `mcpJsonResult`, `mcpErrorResult` and `mcpRefusal` from the same file.
+3. Put the default of an input in its zod schema (`.default(5)`), not in the handler, and name it in `.describe()`.
+4. In tests, call the tools with `callTool` or `getToolHandler` from `tests/helpers/sdk-mcp-client.ts`, which check the input as the real server does.
+5. Add the server to two tables in the tests: `SERVERS` in `tests/integration/tool-servers-in-an-outage.test.ts`, and `serverFactories` in `tests/unit/agent/mcp-tool-input-schema-guard.test.ts`, with each default in `defaultedFields`.
 
-- Contact identifiers exposed to the agent should be human-readable (e.g., handles, display names, email addresses).
-- Internal platform IDs (e.g., Discord user IDs, Bluesky DIDs) that the agent must never see go in `contact._internal`. Add optional fields there:
-  ```typescript
-  const contactInternalSchema = z.object({
-      discordUserId:       z.string().optional(),
-      bskyDid:             z.string().optional(),
-      yourPlatformUserId:  z.string().optional(),  // add here
-  }).optional();
-  ```
-- The `PersonHistoryCoordinator` and MCP tools call `stripInternal()` before returning contacts to the agent.
-- This rule is about contact identifiers specifically, not every internal ID in the system: Discord's branded `ChannelId`/`UserId` (`src/config/discord-ids.ts`) are part of the routing API the session bridge and Discord send port use directly, not something MCP tools hide. Bluesky's DID-hiding is per-tool rather than a blanket rule — `listConversations`/`getDirectMessages` resolve DIDs to handles before returning, while `getProfile`/`getPost`/`getAuthorFeed`/`searchPosts`/`getFeed` return the DID unprojected (see `docs/architecture.md`'s Platform Integrations section); follow whichever shape fits your platform's own tools rather than assuming every read must hide its native ID.
+## 7. Actions that need an approval
 
-**Identifier format guidance:** The value stored in `ContactIdentifier.value` is what the history provider receives as `params.identifier`. It should be the natural identifier that uniquely addresses a person on the platform (e.g., `@handle`, `user@example.com`).
+What is approved must come from your own store, never from the text of the card, and a request must be decided only once.
 
-### 4. MCP Tools (if interactive)
+1. In the integration, store the checked request before the card is posted, and offer plain operations to approve and to reject it (`src/integrations/bsky/approval-request-backend.ts` and `outbound-approvals.ts`). The approval takes the request out of the store and records the action in one transaction, through `ApprovedRequestWriter`. A new table is a new schema version: see `src/storage/sqlite/schema.ts` and [storage-operations.md](storage-operations.md).
+2. Add the type of the action to `approvedOutboundActionTypeSchema` in `src/services/approved-outbound-action/types.ts`. In `executor.ts` in that folder, add it to `requiredServiceFor` and `sentActivityFor`.
+3. In `src/app/approved-action-handlers.ts`, add the handler that sends it, and the check that finds out whether an unconfirmed send arrived.
+4. Write the card, its buttons and its form in `src/integrations/discord/approvals/`, as a subclass of `DiscordOutboundApprovalInteractionHandler` (see `bsky-adapter.ts`).
 
-If the platform supports agent-initiated actions (send a message, read a feed, follow a person), create an MCP server under `src/agent/`:
+## 8. The activity log
 
-```
-src/agent/yourplatform-mcp-server.ts
-```
+Add the types to `ActivityType` in `src/agent/activity-types.ts`: `yourplatform-sent`, and for approvals `yourplatform-send-approved` and `yourplatform-rejected`. An entry must say only what has happened:
 
-Follow the patterns in `src/agent/bsky-mcp-server.ts` or `src/agent/email-mcp-server.ts`:
+| Entry | Who logs it, and when |
+|---|---|
+| `*-sent`, direct action | The tool, after the client call succeeded. |
+| `*-send-approved` | The approval service, after the approval is stored. It never logs `*-sent`. |
+| `*-sent`, approved action | The executor, after the send succeeded and was recorded (`sentActivityFor`). |
+| `*-rejected` | The approval service, after the rejection is stored. |
 
-- Use `createSdkMcpServer` from `@anthropic-ai/claude-agent-sdk`, and declare the tools with `const tool = createToolMaker({ needs: { service: 'yourplatform', healthRegistry, reconnectionLoop } })` from `src/agent/mcp-helpers.ts`. It takes the same arguments as the SDK's own `tool()`; it also refuses a call while your service is down, and answers a handler that throws. Use a second maker with `approvalService: 'discord'` for the tools that can need an admin's approval. Then add your server and its tools to the table in `tests/integration/tool-servers-in-an-outage.test.ts`.
-- Declare a tool input's default in its zod schema (`z.number().int().positive().default(5)`), not in the handler, and state it in the `.describe()` text; the SDK applies it before the handler runs, and `tools/list` still advertises the field as optional. The SDK validates tool arguments with the zod copy bundled inside it, which can differ from ours, so `tests/unit/agent/mcp-tool-input-schema-guard.test.ts` runs every registered tool through the SDK's own schemas: add your server factory to it, and list each defaulted field in its `defaultedFields` table.
-- Return results via `mcpTextResult`, `mcpJsonResult`, `mcpErrorResult` and `mcpRefusal` (an error with exactly your text) from `src/agent/mcp-helpers.ts`
-- In tests, call a tool with `callTool` or `getToolHandler` from `tests/helpers/sdk-mcp-client.ts`, which check the arguments as the real server does
-- Accept human-readable identifiers (names, handles) where you can; hiding a native ID is about `Contact._internal` specifically, not a blanket rule for every MCP tool — expose a platform's own native ID when its routing API needs one back (see "What the agent sees vs internal IDs" above)
-- For outbound actions that need admin approval, expose plain approval operations from your integration — inputs are identifiers and decisions, never Discord interactions, and what is approved comes from your own store, never from the text of the card. Bluesky is the model: it stores the checked request before the card is posted (`src/integrations/bsky/approval-request-backend.ts`), and a decision takes the request out of the store and records the approval in one transaction through `ApprovedRequestWriter` (`BskyOutboundApprovals` in `src/integrations/bsky/outbound-approvals.ts`), so a request is decided once. Then add a Discord adapter under `src/integrations/discord/approvals/` that extends `DiscordOutboundApprovalInteractionHandler` and owns the card, buttons and modal (see `bsky-adapter.ts`). Your integration folder must not import `discord.js` or `@discordjs/*`.
-
-### 5. Activity Logger Hooks
-
-When your platform performs an action (send, reject, etc.), log it via the activity logger. The event must describe what has actually happened — an admin approval is not a successful send.
-
-First, add `ActivityType` values for your platform in `src/agent/activity-types.ts` (storage's activity logger is generic; the agent owns the action vocabulary):
+The log must never hold up or break the action:
 
 ```typescript
-export type ActivityType
-    = | 'email-send-approved' | 'email-sent' | 'email-rejected'
-      | 'bsky-reply-approved' | 'bsky-post-sent' | 'bsky-post-rejected'
-      | 'bsky-dm-approved' | 'bsky-dm-sent' | 'bsky-dm-rejected'
-      | 'discord-exchange'
-      | 'perch-start' | 'perch-end'
-      | 'catchup-start' | 'catchup-complete'
-      | 'yourplatform-send-approved' | 'yourplatform-sent' | 'yourplatform-rejected';  // add here
-```
-
-(There is no `perch-suspend`/`perch-resume`/`catchup-suspend` — the conductor's perch driver and startup catch-up turn don't suspend/resume; see the Session Architecture section of `docs/architecture.md`.)
-
-For a direct action that does not need approval, log the `*-sent` event only after the client call succeeds. For an approval-backed action, inject the activity logger into both the approval service and the `ApprovedOutboundActionExecutor` when wiring them in `src/index.ts`:
-
-1. After the approval service has durably created its `ApprovedOutboundAction`, fire-and-forget a `*-approved` event. This records the admin decision, not delivery.
-2. Extend the executor's action-to-activity mapping for the new action type. It emits the `*-sent` event only after the executor has successfully sent and durably settled the action as `executed`; it must not be emitted by the approval handler.
-3. Log a `*-rejected` event after a rejection is recorded.
-
-For example, an approval handler logs this after its `actionWriter.create()` completes:
-
-```typescript
-void activityLogger.log({
-    type:    'yourplatform-send-approved',
-    summary: `Message to ${recipient} approved for sending`,
-    tags:    ['yourplatform', recipient],
-}).catch(() => undefined);
-```
-
-The executor owns the eventual sent event, using the same fire-and-forget pattern only from its settled-success path:
-
-```typescript
-void activityLogger.log({
-    type:    'yourplatform-sent',
-    summary: `Message sent to ${recipient}`,
-    tags:    ['yourplatform', recipient],
-}).catch(() => undefined);
-```
-
-The logger stores entries at `/events/activity/{type}/{timestamp}` with an `[auto]` prefix so the agent knows these are framework-generated. The agent's system prompt tells it not to duplicate these with manual `logEvent` calls.
-
-### 6. Wiring
-
-Wire everything together in the composition root.
-
-**`src/app/mcp-servers.ts`** — add your MCP server to the instance set `createMcpServerInstances` returns (it builds a fresh set of server instances per session role from the shared dependencies `createMcpSharedDeps` builds once). Add an optional `yourplatform` group to `MCPServersOptions` (mirroring `bsky`), fill it in `src/index.ts`, and add the server to the returned map under its SDK name:
-
-```typescript
-yourplatform: yourplatform && createYourPlatformMCPServer({ ...yourplatform, healthRegistry }),
-```
-
-The name must also be in `SessionMcpServerName` in `src/agent/session/query-options.ts`. A server in the map has no permission by that alone: to permit its tools, also add the name to `OPTIONAL_MCP_SERVER_ORDER` in the same file.
-
-For direct MCP actions, fire-and-forget activity logging can be called inline after the client action succeeds. Approval-backed actions need the activity logger injected into the approval service and the `ApprovedOutboundActionExecutor` here, so approval and settled-success events occur at their respective lifecycle points (see "5. Activity Logger Hooks" above).
-
-**`src/index.ts`** (or the relevant `src/app/*.ts` factory) — instantiate your client and history provider, then register the provider with `PersonHistoryCoordinator`:
-
-```typescript
-const yourPlatformClient   = new YourPlatformClient(config.yourPlatform);
-const yourPlatformHistory  = new YourPlatformHistoryProvider(yourPlatformClient);
-
-const coordinator = new PersonHistoryCoordinator({
-    contactBackend:       contactBackend,
-    providers: [
-        discordHistoryProvider,
-        emailHistoryProvider,
-        bskyHistoryProvider,
-        yourPlatformHistory,  // add here
-    ],
+void activityLogger.log({ type: 'yourplatform-sent', summary: `Message sent to ${recipient}`, tags: ['yourplatform', recipient] }).catch((err: unknown) => {
+    logger.warn({ err }, 'Activity log failed');
 });
 ```
 
-**`src/integrations/{platform}/index.ts`** — export public API via barrel:
+## 9. Wiring
 
-```typescript
-export { YourPlatformClient }              from './client.js';
-export { YourPlatformHistoryProvider }     from './history-provider.js';
-export type { YourPlatformMessage, ... }   from './types.js';
-```
+1. `src/index.ts`: create the client, only when the platform is configured, and add the history provider in `createHistoryCoordinator`.
+2. `src/app/mcp-servers.ts`: add an optional group to `MCPServersOptions`, fill it in `src/index.ts`, and return the server from `createMcpServerInstances`.
+3. `src/agent/session/query-options.ts`: add the name to `SessionMcpServerName` **and** to `OPTIONAL_MCP_SERVER_ORDER`. Without the second, Izzy sees the tools but has no permission to use them.
+4. Pass the activity logger to the approval service and to the executor.
 
-Export only what other modules need. Run `bun dead-code` (knip) to verify no unused exports accumulate.
+## 10. Checks
 
-**`boundaries.config.mjs`** — add your platform module and its `allow` list (see Architecture section above).
-
----
-
-## Checklist
-
-- [ ] `src/integrations/{platform}/types.ts` — domain types
-- [ ] `src/errors/{platform}.ts` — error hierarchy extending `IsambardError`, re-exported from `@/errors`
-- [ ] `src/integrations/{platform}/client.ts` — API/SDK wrapper
-- [ ] `src/integrations/{platform}/history-provider.ts` — implements `PlatformHistoryProvider`
-- [ ] `src/integrations/{platform}/index.ts` — barrel exports (public API only)
-- [ ] `src/storage/contacts/types.ts` — add platform to `platformTypeSchema`
-- [ ] `src/agent/{platform}-mcp-server.ts` — MCP tools (if platform supports interactive ops)
-- [ ] `src/agent/activity-types.ts` — add `*-approved`, `*-sent`, and rejection `ActivityType` values as applicable
-- [ ] Direct actions log `*-sent` only after the client action succeeds (fire-and-forget)
-- [ ] Approval handlers log `*-approved` after their durable approval write; never `*-sent`
-- [ ] `ApprovedOutboundActionExecutor` maps approval-backed actions to `*-sent` and logs only from the settled-success path
-- [ ] `src/app/mcp-servers.ts` — register MCP server
-- [ ] `src/index.ts` / `src/app/*.ts` — instantiate client, register history provider
-- [ ] `boundaries.config.mjs` — add the module and its `allow` list
-- [ ] All barrel exports updated; run `bun dead-code` to check for leaks
-- [ ] Tests for client, history provider, and MCP server with 100% mutation score
-- [ ] `bun run typecheck` — zero errors
-- [ ] `bun run lint` — zero warnings
-- [ ] `bun run mutate` — 100% mutation score for changed files (static/module-level mutants always re-execute locally — `tools/run-stryker.sh` prunes their stale cached verdicts before every run — so a killing test you just added will actually be picked up)
+- [ ] Tests for the client, the history provider, the tools and the approvals
+- [ ] `bun run test`, `bun run typecheck` and `bun run lint` without a finding
+- [ ] `bun dead-code` without an unused export
+- [ ] `bun mutate` at 100% (what that does not cover in new functions: [mutation-testing.md](mutation-testing.md))
+- [ ] The platform is in `docs/architecture.md`

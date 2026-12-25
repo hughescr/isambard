@@ -1,5 +1,5 @@
 /**
- * Output shaping for the Zotero tools (#157, design §8.1): compact item summaries, notes as plain
+ * Output shaping for the Zotero tools (#157): compact item summaries, notes as plain
  * text, attachments and reader annotations, and collection paths. Long text is clipped per field
  * with `truncated: true`, and authorship is `izzy` or the Zotero username.
  */

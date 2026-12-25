@@ -1,2666 +1,934 @@
-import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
-import type { Message, User, Guild, TextChannel, DMChannel, Client } from 'discord.js';
+/**
+ * The way of a Discord message through `createMessageHandler` and `dispatchAdmittedMessage`.
+ *
+ * Each case makes a {@link scenario}, says something in it, and ends with `finish`, which passes on
+ * the errors of the handler and compares everything that was logged as a warning or an error. The
+ * handler catches many failures only to log them, so a broken fake shows up there as well.
+ */
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
+import type { Client, Message } from 'discord.js';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
-import type { Conductor, SendOutcome, TurnResult } from '@/agent';
+import type { QueryEnvelope, SendOutcome, SubmitOptions, TurnResult } from '@/agent';
 import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
-import type { QuestionRegistry } from '@/agent/question-registry/registry';
 import type { PendingQuestion } from '@/agent/question-registry/types';
-import type { DiscordCapability } from '@/integrations/discord/capability';
-import type { ChannelRegistryManager, DMTracker, ResponseRouter } from '@/integrations/discord/channel-registry';
+import { ResponseUnavailableError } from '@/errors';
+import { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { createMessageHandler, dispatchAdmittedMessage } from '@/integrations/discord/handlers';
-import type { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
-import type { IngressGate, IngressGateAdmitResult } from '@/integrations/discord/ingress-gate';
-import type { MessageCoordinator } from '@/integrations/discord/message-coordinator';
-import * as responseSenderModule from '@/integrations/discord/response-sender';
-import { createChannelId, type UserId, type ChannelId  } from '@/integrations/discord/types';
+import type { IngressGateAdmitResult } from '@/integrations/discord/ingress-gate';
+import * as responseSender from '@/integrations/discord/response-sender';
+import { createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
 
-// Helper to create a mock coordinator for tests
-function createMockCoordinator() {
+type HandlerOptions = Parameters<typeof createMessageHandler>[0];
+
+const BOT = createUserId('99');
+const SERVER = createGuildId('500');
+const NOW = new Date('2026-12-01T17:30:00.000Z');
+const SENT_AT = '2026-12-01T17:29:58.123Z';
+const SENT: SendOutcome = { kind: 'committed', disposition: 'sent', channelId: createChannelId('perch'), messageIds: ['50'] };
+const UNSETTLED = { envelopeId: 'e1', channelId: 'perch', msg: 'Perch-channel response was neither sent nor queued; the next start replays the message' };
+const CUT_SHORT_NOTE = '[Note from the host, not from the author: Izzy-perch began to work on this message and was cut short. Check what is already done before you repeat it.]';
+
+const sendTyping = async (): Promise<void> => undefined;
+/** A text channel has a parent too, its category, which must not be taken for the parent of a thread. */
+const garden = { id: 'garden', name: 'garden-name', parentId: 'category', isThread: () => false, sendTyping };
+const direct = { id: 'direct', isThread: () => false, sendTyping };
+const thread = { id: 'thread', name: 'thread-name', parentId: 'garden', isThread: () => true, sendTyping };
+const perchTime = { ...garden, id: 'perch', name: 'perch-name' };
+
+const ada = { id: '7', username: 'ada', tag: 'ada#1', bot: false };
+const inDirect = { channel: direct, guild: null };
+const inPerch = { channel: perchTime };
+
+/** A message whose raw text differs from its cleaned text, as with every mention. */
+function fakeMessage(overrides: Record<string, unknown> = {}): Message {
     return {
-        handleMessage: mock(),
-    } as unknown as MessageCoordinator & {
-        handleMessage: ReturnType<typeof mock>
+        id:           '1',
+        content:      'Ask <@8> about roses',
+        cleanContent: 'Ask @Sam about roses',
+        author:       ada,
+        guild:        { id: SERVER },
+        channel:      garden,
+        createdAt:    new Date(SENT_AT),
+        attachments:  new Map(),
+        ...overrides,
+    } as unknown as Message;
+}
+
+/** A reply to message 40, by the author that `original` resolves to. */
+function replyTo(original: string | Promise<string>) {
+    const fetchReference = mock(async () => ({ author: { id: await original } }));
+    return { reference: { messageId: '40' }, fetchReference };
+}
+
+const question = { questionId: 'q1', questionText: 'Which roses?', originMessageId: '30', targetUserId: createUserId('8') } as PendingQuestion;
+
+const fails = (err: Error) => (): never => {
+    throw err;
+};
+const callsOf = (fake: { mock: { calls: unknown[][] } }): unknown[][] => fake.mock.calls;
+const logged = (log: { mock: { calls: unknown[][] } }): unknown[] => log.mock.calls.flat();
+
+/** Lets everything run that does not wait for a promise or a timer of the test. */
+async function settle(): Promise<void> {
+    for(let i = 0; i < 20; i++) {
+        // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
+        await Promise.resolve();
+    }
+}
+
+interface Setup {
+    /** The channels that are muted. */
+    muted?:   string[]
+    gate?:    IngressGateAdmitResult
+    /** Parts of the handler's options to leave out or to replace. */
+    options?: Partial<HandlerOptions>
+}
+
+/**
+ * A message handler with everything that the bot gives it, and fakes behind that. `events` has what
+ * the handler did, in order; the fakes have the arguments.
+ */
+function scenario({ muted = [], gate = 'pass', options: replaced = {} }: Setup = {}) {
+    const events: string[] = [];
+    const happens = (event: string) => (): void => void events.push(event);
+
+    const backend = {
+        isChannelMuted:     mock((channelId: string) => muted.includes(channelId)),
+        wellKnownChannelId: mock((type: string) => (type === 'perch-time' ? createChannelId('perch') : undefined)),
+    };
+    const channelRegistry = new ChannelRegistryManager({
+        backend:     backend as unknown as ConstructorParameters<typeof ChannelRegistryManager>[0]['backend'],
+        homeGuildId: SERVER,
+        client:      { ws: { on: happens('listens') } } as unknown as Client,
+    });
+    events.length = 0;
+    const shouldProcess = spyOn(channelRegistry, 'shouldProcess');
+
+    const handleMessage = mock((context: DiscordMessageContext, _message: Message, _channel: unknown) => happens(`coordinator ${context.messageId}`)());
+    const inbox = {
+        noteSeen:       mock((_channelId: string, id: string): boolean | undefined => void events.push(`seen ${id}`)),
+        recordActivity: mock(async (_channelId: string, _scope: string, id: string, _at: string) => happens(`receipt ${id}`)()),
+        recordHandled:  mock(async (_channelId: string, id: string, _at: string) => happens(`handled ${id}`)()),
+    };
+    const questions = {
+        findPendingQuestion: mock((_channelId: string, _threadId?: string): PendingQuestion | undefined => undefined),
+        resolveWithAnswer:   mock(happens('question answered')),
+        cancel:              mock(happens('question cancelled')),
+    };
+    const classify = mock(async (_question: PendingQuestion, _message: MessageToClassify): Promise<ClassificationResult> => 'answer');
+    const trackFromMessage = mock(happens('tracked'));
+    const addRecentMessage = mock(happens('recent'));
+    const admit = mock((message: Message) => {
+        events.push(`gate ${message.id}`);
+        return gate;
+    });
+
+    const completed = (response = 'Nothing new'): TurnResult => ({ envelopeId: 'e1', sessionId: 's1', contextUsagePercent: 0, status: 'completed', response });
+    const submit = mock(async (envelope: QueryEnvelope, _options: SubmitOptions): Promise<TurnResult> => {
+        events.push(`perch ${/messageIds=\[(\w+)\]/.exec(envelope.text)![1]}`);
+        return completed();
+    });
+    const deliver = mock(async (_envelopeId: string, send: () => Promise<SendOutcome>): Promise<{ outcome: 'committed' | 'skipped' }> => {
+        const result = await send();
+        events.push(`delivered ${result.kind === 'committed' ? result.disposition : result.kind}`);
+        return { outcome: 'committed' };
+    });
+    const send = spyOn(responseSender, 'sendEnvelopeResponse').mockResolvedValue(SENT);
+    const loadUserTimezone = mock(async (_userId: string): Promise<string | undefined> => 'Europe/London');
+    const perch = {
+        conductor:         { submit, deliver },
+        responseRouter:    { is: 'the router' },
+        discordCapability: { is: 'the capability' },
+        contextBuilder:    { loadUserTimezone },
+        timeHeader:        (timezone: string) => `[clock of ${timezone}]`,
+    } as unknown as NonNullable<HandlerOptions['perch']>;
+
+    const options = {
+        botUserId:        BOT,
+        coordinator:      { handleMessage },
+        inboxManager:     inbox,
+        questionRegistry: questions,
+        answerClassifier: { classify },
+        dmTracker:        { trackFromMessage },
+        ingressGate:      { admit },
+        channelRegistry, addRecentMessage, perch,
+        ...replaced,
+    } as unknown as HandlerOptions;
+    const handle = createMessageHandler(options);
+    const handled: Promise<void>[] = [];
+
+    return {
+        events, options, backend, shouldProcess, handleMessage, inbox, questions, classify, trackFromMessage, addRecentMessage, admit,
+        completed, submit, deliver, send, loadUserTimezone,
+        /** A live message. */
+        say(overrides?: Record<string, unknown>): Message {
+            const message = fakeMessage(overrides);
+            handled.push(handle(message));
+            return message;
+        },
+        /** A message that the ingress gate held back. The bot makes the perch routing anew for each message. */
+        drain(overrides?: Record<string, unknown>): void {
+            handled.push(dispatchAdmittedMessage(fakeMessage(overrides), BOT, options.coordinator, { ...options, perch: { ...perch } }));
+        },
+        /** Waits for all messages, and passes on what the handler threw. The logged warnings and errors must be the expected ones, by default none. */
+        async finish(expected: { warn?: unknown[], error?: unknown[] } = {}): Promise<void> {
+            await Promise.all(handled);
+            expect(logged(mockLogger.warn)).toEqual(expected.warn ?? []);
+            expect(logged(mockLogger.error)).toEqual(expected.error ?? []);
+        },
+        /** The messages that the coordinator got, as pairs of id and text. */
+        toCoordinator: () => handleMessage.mock.calls.map(([{ messageId, content }]) => [messageId, content]),
+        dispatchedIds: () => handleMessage.mock.calls.map(([{ messageId }]) => messageId),
     };
 }
 
-// Helper to create a mock ingress gate for tests — only admit()'s behaviour varies per test,
-// open()/stop()/state() are unused stubs so the mock satisfies IngressGate<Message>.
-function createMockIngressGate(admitResult: () => IngressGateAdmitResult) {
-    return {
-        admit: mock(admitResult),
-        open:  mock(() => undefined),
-        stop:  mock(() => undefined),
-        state: mock(() => 'open' as const),
-    } as unknown as IngressGate<Message> & { admit: ReturnType<typeof mock> };
-}
+/** What happens to a message that is not for Izzy. */
+const IGNORED = ['seen 1'];
+/** What happens to an ordinary message that goes to the coordinator. */
+const toChat = (id = '1') => [`seen ${id}`, `receipt ${id}`, 'recent', `gate ${id}`, `coordinator ${id}`];
 
-// Helper for tests that don't care about gate behaviour at all — always admits ('pass').
-function createPassingIngressGate() {
-    return createMockIngressGate(() => 'pass');
-}
-
-describe('Discord Event Handlers', () => {
+describe('message handler', () => {
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
-        mockLogger.warn.mockClear();
-        // Reset the retry mock to default behavior (execute once, no retry delays)
+        jest.useFakeTimers();
+        jest.setSystemTime(NOW);
+        for(const log of [mockLogger.debug, mockLogger.info, mockLogger.warn, mockLogger.error]) {
+            log.mockClear();
+        }
         mockWithDiscordRetry.mockReset();
-        mockWithDiscordRetry.mockImplementation(async <T>(
-            operation: () => Promise<T>,
-            _options?: unknown
-        ): Promise<T> => {
-            // By default, just execute the operation once without any retry logic
-            return operation();
+        mockWithDiscordRetry.mockImplementation(async operation => operation());
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+        jest.restoreAllMocks();
+    });
+
+    describe('an ordinary message', () => {
+        it('is noted, checkpointed and put into the recent messages before the gate decides, and then goes to the coordinator with its cleaned text', async () => {
+            const s = scenario();
+            const message = s.say();
+            await s.finish();
+
+            expect(s.events).toEqual(toChat());
+            expect(s.inbox.noteSeen.mock.calls).toEqual([['garden', '1']]);
+            expect(s.inbox.recordActivity.mock.calls).toEqual([['garden', SERVER, '1', SENT_AT]]);
+            expect(callsOf(s.addRecentMessage)).toEqual([['Ask @Sam about roses', 'user']]);
+            expect(s.admit.mock.calls).toEqual([[message]]);
+            expect(callsOf(s.handleMessage)[0]).toEqual([{
+                guildId: SERVER, channelId: 'garden', userId: '7', username: 'ada', messageId: '1', content: 'Ask @Sam about roses', timestamp: SENT_AT, botUserId: BOT, attachments: undefined,
+            }, message, garden]);
+            // The objects themselves: a copy of one of discord.js has no methods.
+            expect(s.admit.mock.calls[0][0]).toBe(message);
+            expect(s.handleMessage.mock.calls[0][1]).toBe(message);
+            expect(s.handleMessage.mock.calls[0][2]).toBe(garden);
+        });
+
+        it('goes to the coordinator in a direct message too, which is tracked by author and channel', async () => {
+            const s = scenario();
+            s.say(inDirect);
+            await s.finish();
+
+            expect(s.events).toEqual(['seen 1', 'tracked', 'receipt 1', 'recent', 'gate 1', 'coordinator 1']);
+            expect(callsOf(s.trackFromMessage)).toEqual([['7', 'direct']]);
+            expect(s.inbox.recordActivity.mock.calls).toEqual([['direct', 'DM', '1', SENT_AT]]);
+            expect(s.handleMessage.mock.calls[0][0]).toMatchObject({ guildId: 'DM', channelId: 'direct' });
+        });
+
+        it('carries its attachments to the coordinator', async () => {
+            const s = scenario();
+            s.say({ attachments: new Map([['60', { name: 'rose.heic', contentType: null, url: 'https://cdn/rose', size: 12, width: 3, height: null }]]) });
+            await s.finish();
+
+            expect(s.handleMessage.mock.calls[0][0].attachments).toEqual([{ url: 'https://cdn/rose', filename: 'rose.heic', contentType: 'image/heic', size: 12, width: 3, height: undefined }]);
+        });
+
+        it('goes to the coordinator without a channel when its channel cannot show typing', async () => {
+            const s = scenario();
+            s.say({ channel: { id: 'garden', isThread: () => false } });
+            await s.finish();
+
+            expect(s.events).toEqual(toChat());
+            expect(s.handleMessage.mock.calls[0][2]).toBeUndefined();
+        });
+
+        it('needs only the registry, the coordinator and the gate', async () => {
+            const s = scenario({ options: { inboxManager: undefined, questionRegistry: undefined, answerClassifier: undefined, dmTracker: undefined, addRecentMessage: undefined, perch: undefined } });
+            s.say(inDirect);
+            await s.finish();
+            s.say({ ...inPerch, id: '2' });
+            await s.finish();
+
+            expect(s.events).toEqual(['gate 1', 'coordinator 1', 'gate 2', 'coordinator 2']);
+        });
+
+        it('finds a coordinator that came later than the handler, and a perch routing that came later than the first message', async () => {
+            const s = scenario({ options: { coordinator: undefined, perch: undefined } });
+            const later = scenario();
+            s.options.coordinator = later.options.coordinator;
+            s.say(inPerch);
+            await s.finish();
+            expect(later.events).toEqual(['coordinator 1']);
+
+            s.options.perch = later.options.perch;
+            s.say({ ...inPerch, id: '2' });
+            await s.finish();
+            expect(later.events).toEqual(['coordinator 1', 'perch 2', 'delivered sent']);
+        });
+
+        it.each([
+            ['in a server', {}, false, false],
+            ['in a direct message', inDirect, true, false],
+            ['with a mention', { content: 'Hi <@99>' }, false, true],
+        ])('leaves a trace of the decision %s', async (_where, overrides, isDM, isMention) => {
+            const s = scenario();
+            const { channel } = s.say(overrides);
+            await s.finish();
+
+            expect(logged(mockLogger.debug)).toEqual([
+                { authorId: '7', channelId: channel.id, isDM, msg: 'Message received from ada#1' },
+                { isDM, isMention, isReplyToBot: false, shouldRespond: true, msg: `Filtering: isDM=${isDM}, isMention=${isMention}, isReplyToBot=false → shouldRespond=true` },
+            ]);
         });
     });
 
-    describe('createMessageHandler', () => {
-        let mockMessage: Message;
-        let mockTextChannel: TextChannel;
-        let mockDMChannel: DMChannel;
+    describe('who and what is ignored', () => {
+        it.each([
+            ['another bot', { ...ada, bot: true }],
+            ['Izzy', { ...ada, id: BOT }],
+        ])('a message by %s is only noted as seen, although it mentions Izzy', async (_who, author) => {
+            const s = scenario();
+            s.say({ author, content: 'Hi <@99>' });
+            await s.finish();
 
-        beforeEach(() => {
-            const mockUser = {
-                id:       '111111111111111111',
-                username: 'testuser',
-                bot:      false,
-            } as User;
-
-            const mockGuild = {
-                id: '222222222222222222',
-            } as Guild;
-
-            mockTextChannel = {
-                id:         '333333333333333333',
-                name:       '333333333333333333',
-                type:       0, // GuildText
-                sendTyping: mock(async () => undefined),
-                isThread:   mock(() => false),
-                isDMBased:  mock(() => false),
-                channelId:  '333333333333333333',
-            } as unknown as TextChannel;
-
-            mockDMChannel = {
-                id:        '444444444444444444',
-                type:      1, // DM
-                isThread:  mock(() => false),
-                isDMBased: mock(() => true),
-                channelId: '444444444444444444',
-            } as unknown as DMChannel;
-
-            mockMessage = {
-                id:           '555555555555555555',
-                content:      'Test message',
-                cleanContent: 'Test message',
-                author:       mockUser,
-                guild:        mockGuild,
-                channel:      mockTextChannel,
-                channelId:    '333333333333333333',
-                createdAt:    new Date('2025-01-15T12:00:00.000Z'),
-                attachments:  new Map(),
-                reply:        mock(async () => mockMessage), // Return mockMessage for chaining replies
-                client:       {
-                    channels: {
-                        fetch: mock(async (id: string) => {
-                            // Return mockTextChannel for the test channel ID
-                            if(id === '333333333333333333') {
-                                return mockTextChannel;
-                            }
-                            return null;
-                        }),
-                    },
-                } as unknown as Client,
-            } as unknown as Message;
+            expect(s.events).toEqual(IGNORED);
+            expect(s.questions.findPendingQuestion).not.toHaveBeenCalled();
         });
 
-        it('should ignore messages from bots', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each(['9', '999'])('a message by user %s, whose id is only like that of Izzy, is not ignored', async (id) => {
+            const s = scenario();
+            s.say({ author: { ...ada, id } });
+            await s.finish();
 
-            mockMessage.author.bot = true;
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+            expect(s.events).toEqual(toChat());
         });
 
-        it('should ignore messages from the bot itself', async () => {
-            const botId = '999999999999999999';
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       botId as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('a message that Izzy already got is dropped', async () => {
+            const s = scenario();
+            s.inbox.noteSeen.mockReturnValue(false);
+            s.say();
+            await s.finish();
 
-            mockMessage.author.id = botId;
-            mockMessage.author.bot = false;
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+            expect(s.events).toEqual([]);
+            expect(s.shouldProcess).not.toHaveBeenCalled();
+            expect(logged(mockLogger.info)).toEqual([{ channelId: 'garden', messageId: '1', msg: 'Izzy already got this message: not processing it again' }]);
         });
 
-        it('should not ignore a user whose id merely begins with the bot\'s id', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '99999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('a message that the inbox calls new is processed', async () => {
+            const s = scenario();
+            s.inbox.noteSeen.mockReturnValue(true);
+            s.say();
+            await s.finish();
 
-            mockMessage.author.id = '999999999999999999';
-            mockMessage.author.bot = false;
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+            expect(s.toCoordinator()).toEqual([['1', 'Ask @Sam about roses']]);
+            expect(mockLogger.info).not.toHaveBeenCalled();
         });
 
-        it('should process DM messages', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each([['a message', {}], ['one that it ignores', { author: { ...ada, bot: true } }]])('%s is noted as seen before the handler first waits', async (_which, overrides) => {
+            const s = scenario();
+            s.say(overrides);
 
-            const dmMessage = {
-                ...mockMessage,
-                channel:   mockDMChannel,
-                channelId: '444444444444444444',
-                guild:     null,
-            } as unknown as Message;
+            expect(s.events).toEqual(['seen 1']);
+            await s.finish();
+        });
+    });
 
-            await handler(dmMessage);
+    describe('in a muted channel', () => {
+        it.each([
+            ['ignores an ordinary message', {}, IGNORED],
+            ['processes a mention', { content: 'Hi <@99>, are you there?' }, toChat()],
+            ['processes a mention in the older form', { content: 'Hi <@!99>, are you there?' }, toChat()],
+            ['ignores a mention that is not closed', { content: 'Hi <@99 and <@!99' }, IGNORED],
+            ['processes a direct message', inDirect, ['seen 1', 'tracked', ...toChat().slice(1)]],
+            ['processes a reply to Izzy', replyTo(BOT), toChat()],
+            ['ignores a reply to someone else', replyTo('8'), IGNORED],
+        ])('%s', async (_what, overrides, events) => {
+            const s = scenario({ muted: ['garden', 'direct'] });
+            s.say(overrides);
+            await s.finish();
 
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            expect(context.channelId).toBe('444444444444444444');
-            expect(context.userId).toBe('111111111111111111');
+            expect(s.events).toEqual(events);
         });
 
-        it('should log warning and continue processing when DM tracking fails', async () => {
-            const mockDmTracker = {
-                trackFromMessage: mock(() => { throw new Error('database write failed'); }),
-            };
+        it('takes a reply as one to Izzy when its original message cannot be fetched', async () => {
+            const err = Object.assign(new Error('Missing Access'), { code: 50_001 });
+            const s = scenario({ muted: ['garden'] });
+            s.say(replyTo(Promise.reject(err)));
+            await s.finish({ warn: [{ err, channelId: 'garden', messageId: '1', msg: 'Cannot fetch the original message of a reply: taking it as a reply to the bot' }] });
 
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-                dmTracker:       mockDmTracker as unknown as DMTracker,
-            });
-
-            const dmMessage = {
-                ...mockMessage,
-                channel:   mockDMChannel,
-                channelId: '444444444444444444',
-                guild:     null,
-            } as unknown as Message;
-
-            await handler(dmMessage);
-
-            // Verify DM tracking was attempted
-            expect(mockDmTracker.trackFromMessage).toHaveBeenCalled();
-
-            // Verify warning was logged
-            expect(mockLogger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    error:     expect.any(Error),
-                    userId:    '111111111111111111',
-                    channelId: '444444444444444444',
-                    msg:       'Failed to track DM channel, continuing message processing',
-                })
-            );
-
-            // Verify message processing continued despite tracking failure
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            expect(context.channelId).toBe('444444444444444444');
-            expect(context.userId).toBe('111111111111111111');
+            expect(s.events).toEqual(toChat());
         });
 
-        it('should track a DM with the author id and the channel id', async () => {
-            const mockDmTracker = {
-                trackFromMessage: mock(() => undefined),
-            };
+        it('takes a reply as none to Izzy when its original message was deleted', async () => {
+            const s = scenario({ muted: ['garden'] });
+            s.say(replyTo(Promise.reject(Object.assign(new Error('Unknown Message'), { code: 10_008 }))));
+            await s.finish();
 
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-                dmTracker:       mockDmTracker as unknown as DMTracker,
-            });
-
-            const dmMessage = {
-                ...mockMessage,
-                channel:   mockDMChannel,
-                channelId: '444444444444444444',
-                guild:     null,
-            } as unknown as Message;
-
-            await handler(dmMessage);
-
-            // The tracker keys the DM on the AUTHOR's user id + the CHANNEL's id — passing the
-            // channel id where a user id belongs (or vice versa) would file the DM under the wrong
-            // contact, silently, since the tracker resolves ids.
-            expect(mockDmTracker.trackFromMessage).toHaveBeenCalledWith(
-                '111111111111111111',
-                '444444444444444444'
-            );
+            expect(s.events).toEqual(IGNORED);
         });
 
-        it('should process messages with bot mentions', async () => {
-            const botId = '999999999999999999';
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       botId as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each([
+            ['processes a reply when the channel is not muted', [], {}, toChat()],
+            ['processes a reply that mentions Izzy', ['garden'], { content: 'Hi <@99>' }, toChat()],
+            ['ignores a reference that names no message', ['garden'], { reference: {} }, IGNORED],
+            ['ignores a message that is no reply', ['garden'], { reference: null }, IGNORED],
+        ])('%s, without a lookup of an original message', async (_what, muted, overrides, events) => {
+            const reply = replyTo(BOT);
+            const s = scenario({ muted });
+            s.say({ ...reply, ...overrides });
+            await s.finish();
 
-            mockMessage.content = `<@${botId}> hello there`;
-            Object.defineProperty(mockMessage, 'cleanContent', { value: `<@${botId}> hello there`, writable: true });
-
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
+            expect(reply.fetchReference).not.toHaveBeenCalled();
+            expect(s.events).toEqual(events);
         });
 
-        it('should process messages in monitored channels', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('processes the message when the mute setting cannot be read', async () => {
+            const err = new Error('database is locked');
+            const s = scenario({ muted: ['garden'] });
+            s.backend.isChannelMuted.mockImplementation(fails(err));
+            s.say();
+            await s.finish({ error: [{ err, channelId: 'garden', msg: 'Cannot read the mute setting: processing the message as in a channel that is not muted' }] });
 
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
+            expect(s.events).toEqual(toChat());
         });
 
-        it('should ignore messages in non-monitored channels without mention', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => false) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each([['with an inbox', {}], ['without an inbox', { inboxManager: undefined }]])('passes on a failure of the registry itself, %s', async (_which, options) => {
+            const s = scenario({ options });
+            s.shouldProcess.mockRejectedValue(new Error('registry unavailable'));
+            s.say();
 
-            await handler(mockMessage);
+            await expect(s.finish()).rejects.toThrow('registry unavailable');
+        });
+    });
 
-            expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+    describe('in a thread', () => {
+        it.each([
+            ['processes a message when neither the thread nor its channel is muted', [], {}, toChat()],
+            ['ignores a message when the channel is muted', ['garden'], {}, IGNORED],
+            ['ignores a message when the thread is muted', ['thread'], {}, IGNORED],
+            ['processes a mention although the channel is muted', ['garden'], { content: 'Hi <@99>' }, toChat()],
+            ['processes a reply to Izzy although the channel is muted', ['garden'], replyTo(BOT), toChat()],
+            ['does not take the muted channel for a direct message when the thread has no server', ['garden'], { guild: null }, IGNORED],
+            ['processes a message when the channel is unknown', ['garden'], { channel: { ...thread, parentId: null } }, toChat()],
+        ])('%s', async (_what, muted, overrides, events) => {
+            const s = scenario({ muted });
+            s.say({ channel: thread, ...overrides });
+            await s.finish();
+
+            expect(s.events).toEqual(events);
         });
 
-        it('should pass correct context to onMessage callback', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each([
+            ['a mention', { content: 'Hi <@99>' }, true, false],
+            ['a reply to Izzy', replyTo(BOT), false, true],
+        ])('asks for the thread and then for its channel, with the marks of %s', async (_what, overrides, isMention, isReplyToBot) => {
+            const s = scenario({ muted: ['thread'] });
+            s.say({ channel: thread, ...overrides });
+            await s.finish();
 
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-
-            expect(context.guildId).toBe('222222222222222222');
-            expect(context.channelId).toBe('333333333333333333');
-            expect(context.userId).toBe('111111111111111111');
-            expect(context.messageId).toBe('555555555555555555');
-            expect(context.content).toBe('Test message');
-            expect(context.timestamp).toBe('2025-01-15T12:00:00.000Z');
+            expect(s.shouldProcess.mock.calls.slice(-2)).toEqual([
+                [createChannelId('thread'), false, isMention, isReplyToBot],
+                [createChannelId('garden'), false, isMention, isReplyToBot],
+            ]);
         });
 
-        it('should pass the message cleanContent to the coordinator, not the raw content', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('does not take the category of an ordinary channel for its parent', async () => {
+            const s = scenario({ muted: ['category'] });
+            s.say();
+            await s.finish();
 
-            // Discord's cleanContent has the mention markup resolved; the conductor should see
-            // that form, not the raw `<@id>` snowflake.
-            mockMessage.content = 'raw <@999999999999999999> text';
-            Object.defineProperty(mockMessage, 'cleanContent', { value: 'raw @testuser text', writable: true });
+            expect(s.events).toEqual(toChat());
+            expect(s.shouldProcess).toHaveBeenCalledTimes(1);
+        });
+    });
 
-            await handler(mockMessage);
+    describe('while a question waits', () => {
+        /** A scenario with a waiting question, and what the classifier says to the next message. */
+        function asked(verdict: ClassificationResult, setup?: Setup) {
+            const s = scenario(setup);
+            s.questions.findPendingQuestion.mockReturnValue(question);
+            s.classify.mockResolvedValue(verdict);
+            return s;
+        }
+        const classified = (classification: ClassificationResult) => ({ questionId: 'q1', channelId: 'garden', threadId: undefined, classification, msg: `Message classified as ${classification}` });
 
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            expect(context.content).toBe('raw @testuser text');
+        it.each([['', []], [', also in a muted channel', ['garden']]])('an answer resolves the question and goes nowhere else%s', async (_where, muted) => {
+            const s = asked('answer', { muted });
+            s.say();
+            await s.finish();
+
+            expect(s.events).toEqual(['seen 1', 'question answered']);
+            expect(s.questions.findPendingQuestion.mock.calls).toEqual([['garden', undefined]]);
+            expect(s.classify.mock.calls).toEqual([[question, {
+                content: 'Ask @Sam about roses', authorId: '7', channelId: 'garden', threadId: undefined, referencedMessageId: undefined, isBotMentioned: false, targetUserId: '8',
+            }]]);
+            expect(callsOf(s.questions.resolveWithAnswer)).toEqual([['q1', { content: 'Ask @Sam about roses', responderId: '7', messageId: '1', channelId: 'garden', threadId: undefined }]]);
+            expect(logged(mockLogger.debug)).toContainEqual(classified('answer'));
+            expect(logged(mockLogger.info)).toEqual([{ questionId: 'q1', responderId: '7', messageId: '1', msg: 'Question resolved with text answer' }]);
         });
 
-        it('should handle DM messages with null guild', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it.each([['its channel', 'garden', 'garden'], ['the thread, if the channel is unknown', null, 'thread']])('a question in a thread is found and answered by the thread and %s', async (_by, parentId, channelId) => {
+            const s = asked('answer');
+            s.say({ channel: { ...thread, parentId } });
+            await s.finish();
 
-            const dmMessage = {
-                ...mockMessage,
-                channel:   mockDMChannel,
-                channelId: '444444444444444444',
-                guild:     null,
-            } as unknown as Message;
-
-            await handler(dmMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            // DM messages use the 'DM' scope in place of a guild id
-            expect(context.guildId).toBe('DM');
+            expect(s.questions.findPendingQuestion.mock.calls).toEqual([[channelId, 'thread']]);
+            expect(s.classify.mock.calls[0][1]).toMatchObject({ channelId: 'thread', threadId: 'thread' });
+            expect(callsOf(s.questions.resolveWithAnswer)).toMatchObject([['q1', { channelId, threadId: 'thread' }]]);
         });
 
-        it('should format timestamp as ISO datetime', async () => {
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       '999999999999999999' as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('the classifier hears of a mention and of the message that is replied to', async () => {
+            const s = asked('answer');
+            s.say({ ...replyTo('8'), content: 'Hi <@99>' });
+            await s.finish();
 
-            const timestampMessage = {
-                ...mockMessage,
-                channelId: '333333333333333333',
-                createdAt: new Date('2025-12-24T15:30:45.123Z'),
-            } as unknown as Message;
-
-            await handler(timestampMessage);
-
-            const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            expect(context.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-            expect(context.timestamp).toBe('2025-12-24T15:30:45.123Z');
+            expect(s.classify.mock.calls[0][1]).toMatchObject({ isBotMentioned: true, referencedMessageId: '40' });
         });
 
-        it('should handle messages with alternative mention format', async () => {
-            const botId = '999999999999999999';
-            const mockCoordinator = createMockCoordinator();
-            const handler = createMessageHandler({
-                ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                botUserId:       botId as UserId,
-                coordinator:     mockCoordinator,
-            });
+        it('an interruption cancels the question and goes to the coordinator', async () => {
+            const s = asked('interruption');
+            s.say();
+            await s.finish();
 
-            // Some clients use <@!userId> format
-            mockMessage.content = `<@!${botId}> hello`;
-            Object.defineProperty(mockMessage, 'cleanContent', { value: `<@!${botId}> hello`, writable: true });
-
-            await handler(mockMessage);
-
-            expect(mockCoordinator.handleMessage).toHaveBeenCalled();
+            expect(s.events).toEqual(['seen 1', 'question cancelled', ...toChat().slice(1)]);
+            expect(callsOf(s.questions.cancel)).toEqual([['q1']]);
+            expect(logged(mockLogger.debug)).toContainEqual(classified('interruption'));
+            expect(logged(mockLogger.info)).toEqual([{ questionId: 'q1', msg: 'Question cancelled due to interruption' }]);
         });
 
-        describe('mention detection anywhere in the message', () => {
-            // In these channels only a mention is processed, so shouldRespond mirrors isMention —
-            // an isMention computed from the wrong string predicate surfaces as a dropped dispatch.
-            function createMentionOnlyHandler(mockCoordinator: ReturnType<typeof createMockCoordinator>) {
-                return createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock((_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
+        it.each([
+            ['now, what about the weather?', ['question cancelled', ...toChat().slice(1)]],
+            ['no thanks', ['question answered']],
+        ])('the real classifier reads "%s" as a whole', async (cleanContent, events) => {
+            const s = scenario({ options: { answerClassifier: new AnswerClassifier({ classifyWithLLM: async () => 'interruption' }) } });
+            s.questions.findPendingQuestion.mockReturnValue(question);
+            s.say({ cleanContent });
+            await s.finish();
+
+            expect(s.events).toEqual(['seen 1', ...events]);
+        });
+
+        it('an unrelated message gets a polite reply, under one nonce for each try, and the question goes on waiting', async () => {
+            mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+            const reply = mock(async (_reply: unknown) => undefined).mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }));
+            const s = asked('unrelated');
+            s.say({ reply });
+            await s.finish();
+
+            expect(s.events).toEqual(['seen 1']);
+            expect(reply.mock.calls[0]).toEqual([{
+                content: "I'm not sure if this message is for me. If you'd like my help, please @mention me!", nonce: expect.stringMatching(/^iz[0-9a-f]{17}000000$/), enforceNonce: true,
+            }]);
+            expect(reply.mock.calls.slice(1)).toEqual([reply.mock.calls[0]]);
+            expect(logged(mockLogger.debug).slice(-2)).toEqual([classified('unrelated'), { questionId: 'q1', msg: 'Message classified as unrelated, question still pending' }]);
+        });
+
+        it.each([
+            ['the question cannot be looked up', 'find', []],
+            ['the classifier fails', 'classify', []],
+            ['the classifier fails, in a muted channel', 'classify', ['garden']],
+            ['the polite reply cannot be sent', 'reply', []],
+        ])('the message goes to the coordinator, and the question goes on waiting, when %s', async (_why, failing, muted) => {
+            const err = new Error('unavailable');
+            const s = asked('unrelated', { muted });
+            if(failing === 'find') {
+                s.questions.findPendingQuestion.mockImplementation(fails(err));
+            } else if(failing === 'classify') {
+                s.classify.mockRejectedValue(err);
+            }
+            s.say({ reply: () => Promise.reject(err) });
+            await s.finish({ error: [{ err, channelId: 'garden', messageId: '1', msg: 'Cannot tell whether a message answers a question; Izzy gets it as an ordinary message' }] });
+
+            expect(s.events).toEqual(toChat());
+        });
+
+        it.each([['registry', 'questionRegistry'], ['classifier', 'answerClassifier']])('a message is an ordinary one when there is no %s', async (_part, part) => {
+            const s = asked('answer', { options: { [part]: undefined } });
+            s.say();
+            await s.finish();
+
+            expect(s.events).toEqual(toChat());
+        });
+
+        it('without a question, the classifier is not asked', async () => {
+            const s = scenario();
+            s.say();
+            await s.finish();
+
+            expect(s.questions.findPendingQuestion).toHaveBeenCalledTimes(1);
+            expect(s.classify).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('when a step fails', () => {
+        it('gives a message to Izzy although its receipt cannot be saved', async () => {
+            const err = new Error('database is locked');
+            const s = scenario();
+            s.inbox.recordActivity.mockRejectedValue(err);
+            s.say();
+            await s.finish({ error: [{ err, channelId: 'garden', messageId: '1', msg: 'Cannot save the receipt of a message; Izzy gets it anyway' }] });
+
+            expect(s.events).toEqual(toChat().filter(event => event !== 'receipt 1'));
+        });
+
+        it('processes a direct message that cannot be tracked', async () => {
+            const error = new Error('database is locked');
+            const s = scenario();
+            s.trackFromMessage.mockImplementation(fails(error));
+            s.say(inDirect);
+            await s.finish({ warn: [{ error, userId: '7', channelId: 'direct', msg: 'Failed to track DM channel, continuing message processing' }] });
+
+            expect(s.events).toEqual(toChat());
+        });
+
+        it('passes on a failure of the coordinator', async () => {
+            const s = scenario();
+            s.handleMessage.mockImplementation(fails(new Error('dispatch failed')));
+            s.say();
+
+            await expect(s.finish()).rejects.toThrow('dispatch failed');
+        });
+    });
+
+    describe('order of arrival', () => {
+        it.each([
+            ['saved', (receipt: PromiseWithResolvers<void>) => receipt.resolve(), []],
+            ['refused', (receipt: PromiseWithResolvers<void>) => receipt.reject(new Error('late')), [expect.objectContaining({ err: new Error('late') })]],
+        ])('a message waits for the one before it in its channel, whose receipt is %s late, but not for another channel', async (_how, end, error) => {
+            const receipt = Promise.withResolvers<void>();
+            const s = scenario();
+            s.inbox.recordActivity.mockReturnValueOnce(receipt.promise);
+            s.say();
+            s.say({ id: '2', content: 'Hi <@99>' });
+            s.say({ id: '3', ...inDirect });
+            await settle();
+            expect(s.dispatchedIds()).toEqual(['3']);
+            expect(s.inbox.recordActivity.mock.calls.map(call => call[2])).toEqual(['1', '3']);
+
+            end(receipt);
+            await s.finish({ error });
+            expect(s.dispatchedIds()).toEqual(['3', '1', '2']);
+        });
+
+        describe('after a reply whose original message is slow, in a muted channel', () => {
+            /** The reply, and then a mention. */
+            function replyThenMention() {
+                const original = Promise.withResolvers<string>();
+                const s = scenario({ muted: ['garden'] });
+                s.say(replyTo(original.promise));
+                s.say({ id: '2', content: 'Hi <@99>' });
+                return { s, original };
             }
 
-            it('should treat a mention that is neither first nor last in the content as a mention', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMentionOnlyHandler(mockCoordinator);
+            it('a mention waits for up to 15 seconds', async () => {
+                const { s, original } = replyThenMention();
+                await settle();
+                jest.advanceTimersByTime(14_999);
+                await settle();
+                expect(s.toCoordinator()).toEqual([]);
 
-                mockMessage.content = 'hey <@999999999999999999> are you there';
-                Object.defineProperty(mockMessage, 'cleanContent', { value: 'hey @testuser are you there', writable: true });
-
-                await handler(mockMessage);
-
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-            });
-
-            it('should treat an alternative-format mention that is neither first nor last as a mention', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMentionOnlyHandler(mockCoordinator);
-
-                mockMessage.content = 'hey <@!999999999999999999> are you there';
-                Object.defineProperty(mockMessage, 'cleanContent', { value: 'hey @testuser are you there', writable: true });
-
-                await handler(mockMessage);
-
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+                original.resolve(BOT);
+                await s.finish();
+                expect(s.dispatchedIds()).toEqual(['1', '2']);
+                expect(jest.getTimerCount()).toBe(0);
             });
 
             it.each([
-                ['standard', '<@999999999999999999 malformed'],
-                ['alternative', '<@!999999999999999999 malformed'],
-            ])('does not treat an unterminated $0 mention as a bot mention', async (_format, content) => {
-                const mockCoordinator = createMockCoordinator();
-                const shouldProcess = mock(async (_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention);
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                mockMessage.content = content;
-                Object.defineProperty(mockMessage, 'cleanContent', { value: content, writable: true });
-
-                await handler(mockMessage);
-
-                expect(shouldProcess).toHaveBeenCalledWith('333333333333333333', false, false, false);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-        });
-
-        describe('isDM detection logging', () => {
-            it('should log isDM as true when guild is null (DM)', async () => {
-                const dmMessage = {
-                    ...mockMessage,
-                    guild:   null,
-                    channel: mockDMChannel,
-                } as unknown as Message;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(dmMessage);
-
-                // Find the "Message received" log call
-                type LogCall = [Record<string, unknown>];
-                const messageReceivedCall = (mockLogger.debug.mock.calls as LogCall[]).find((call): boolean => {
-                    const obj = call[0] as { msg?: string };
-                    return obj.msg?.includes('Message received') ?? false;
-                });
-
-                expect(messageReceivedCall).toBeDefined();
-                // Kills BooleanLiteral mutant (!message.guild → message.guild)
-                expect((messageReceivedCall![0] as { isDM: boolean }).isDM).toBe(true);
-            });
-
-            it('should log isDM as false when guild exists', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(mockMessage);
-
-                // Find the "Message received" log call
-                type LogCall = [Record<string, unknown>];
-                const messageReceivedCall = (mockLogger.debug.mock.calls as LogCall[]).find((call): boolean => {
-                    const obj = call[0] as { msg?: string };
-                    return obj.msg?.includes('Message received') ?? false;
-                });
-
-                expect(messageReceivedCall).toBeDefined();
-                // Verify isDM is false when guild exists
-                expect((messageReceivedCall![0] as { isDM: boolean }).isDM).toBe(false);
-            });
-        });
-
-        describe('filtering debug logging', () => {
-            it('should log filtering decision with mention info when bot mentioned', async () => {
-                // Create message with explicit guild to ensure isDM=false
-                const guildMessage = {
-                    ...mockMessage,
-                    guild:     { id: '222222222222222222' },
-                    channel:   mockTextChannel,
-                    channelId: '333333333333333333',
-                    content:   '<@999999999999999999> hello',
-                } as unknown as Message;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(guildMessage);
-
-                // Find the filtering call from our captured calls
-                type LogCall = [Record<string, unknown>];
-                const filteringCall = (mockLogger.debug.mock.calls as LogCall[]).find((call): boolean => {
-                    const obj = call[0] as { msg?: string, isMention?: boolean };
-                    return (obj.msg?.includes('Filtering:') ?? false) && obj.isMention === true;
-                });
-
-                expect(filteringCall).toBeDefined();
-                const logObj = filteringCall![0] as {
-                    isDM:          boolean
-                    isMention:     boolean
-                    shouldRespond: boolean
-                    msg:           string
-                };
-
-                expect(logObj.isDM).toBe(false);
-                expect(logObj.isMention).toBe(true);
-                expect(logObj.shouldRespond).toBe(true);
-                expect(logObj.msg).toContain('isDM=false');
-                expect(logObj.msg).toContain('isMention=true');
-                expect(logObj.msg).toContain('shouldRespond=true');
-            });
-
-            it('should log filtering for DM channel correctly', async () => {
-                const dmMessage = {
-                    ...mockMessage,
-                    guild:   null,
-                    channel: mockDMChannel,
-                    content: 'hello',
-                } as unknown as Message;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(dmMessage);
-
-                // Find the filtering call from our captured calls
-                type LogCall = [Record<string, unknown>];
-                const filteringCall = (mockLogger.debug.mock.calls as LogCall[]).find((call): boolean => {
-                    const obj = call[0] as { msg?: string, isDM?: boolean };
-                    return (obj.msg?.includes('Filtering:') ?? false) && obj.isDM === true;
-                });
-
-                expect(filteringCall).toBeDefined();
-                const logObj = filteringCall![0] as {
-                    isDM:               boolean
-                    isMention:          boolean
-                    isMonitoredChannel: boolean
-                    shouldRespond:      boolean
-                    msg:                string
-                };
-
-                expect(logObj.isDM).toBe(true);
-                expect(logObj.msg).toContain('isDM=true');
-            });
-        });
-
-        describe('early return behavior for bot and self messages', () => {
-            it('should process non-bot user messages normally in monitored channel', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Ensure message is from a non-bot, non-self user
-                mockMessage.author.bot = false;
-                mockMessage.author.id = '111111111111111111'; // Different from bot ID
-                await handler(mockMessage);
-
-                // Verify message was processed and reply was sent
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should distinguish between bot messages and self messages', async () => {
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Test 1: Bot message (author.bot = true) - should be ignored
-                mockMessage.author.bot = true;
-                mockMessage.author.id = 'some-other-bot-id';
-                await handler(mockMessage);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-
-                // Reset
-                mockCoordinator.handleMessage.mockClear();
-
-                // Test 2: Self message (same user ID as bot) - should be ignored
-                // eslint-disable-next-line eslint-core/require-atomic-updates -- test mock setup: single-threaded, no concurrent access
-                mockMessage.author.bot = false;
-                // eslint-disable-next-line eslint-core/require-atomic-updates -- test mock setup: single-threaded, no concurrent access
-                mockMessage.author.id = botId;
-                await handler(mockMessage);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-
-                // Reset
-                mockCoordinator.handleMessage.mockClear();
-
-                // Test 3: Normal user message - should be processed
-                // eslint-disable-next-line eslint-core/require-atomic-updates -- test mock setup: single-threaded, no concurrent access
-                mockMessage.author.id = '111111111111111111';
-                await handler(mockMessage);
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should return early for bot messages even in monitored channel with mention', async () => {
-                // This test ensures the bot check early return works even when
-                // all other conditions (monitored channel, mention) would trigger processing
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Message is from a bot, in monitored channel, with mention
-                mockMessage.author.bot = true;
-                mockMessage.content = `<@${botId}> hello`;
-                Object.defineProperty(mockMessage, 'cleanContent', { value: `<@${botId}> hello`, writable: true });
-                await handler(mockMessage);
-
-                // Should still be ignored because author.bot is true
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should return early for self messages even in monitored channel with mention', async () => {
-                // This test ensures the self-message check works even when
-                // all other conditions would trigger processing
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Message is from the bot itself (not marked as bot but same ID)
-                mockMessage.author.bot = false;
-                mockMessage.author.id = botId;
-                mockMessage.content = `<@${botId}> hello`;
-                Object.defineProperty(mockMessage, 'cleanContent', { value: `<@${botId}> hello`, writable: true });
-                await handler(mockMessage);
-
-                // Should still be ignored because author.id matches botUserId
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should check bot flag before checking author ID', async () => {
-                // Test that bot messages are filtered even if the bot's author ID
-                // doesn't match botUserId (i.e., messages from OTHER bots)
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Message from a different bot (not our bot)
-                mockMessage.author.bot = true;
-                mockMessage.author.id = '888888888888888888'; // Different ID
-                await handler(mockMessage);
-
-                // Should be ignored because author.bot is true
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-        });
-
-        describe('question registry integration', () => {
-            let mockQuestionRegistry: QuestionRegistry;
-            let mockAnswerClassifier: AnswerClassifier;
-            let mockPendingQuestion: PendingQuestion;
-
-            beforeEach(() => {
-                mockPendingQuestion = {
-                    questionId:      'q123',
-                    questionText:    'What color do you prefer?',
-                    channelId:       '333333333333333333' as ChannelId,
-                    threadId:        undefined,
-                    triggerUserId:   '999999999999999999' as UserId,
-                    originMessageId: '777777777777777777',
-                    createdAt:       Date.now(),
-                    expiresAt:       Date.now() + 300_000,
-                    state:           'waiting',
-                    options:         [{ label: 'Red', value: 'red' }, { label: 'Blue', value: 'blue' }],
-                };
-
-                mockQuestionRegistry = {
-                    register: mock(async () => ({
-                        questionId: 'q1',
-                        answer:     null,
-                        timedOut:   false,
-                        channelId:  '123456' as ChannelId,
-                    })),
-                    findPendingQuestion: mock((_channelId: ChannelId, _threadId?: string) => mockPendingQuestion),
-                    getQuestion:         mock((_questionId: string) => mockPendingQuestion),
-                    resolveWithAnswer:   mock(() => undefined),
-                    cancel:              mock(() => undefined),
-                    stop:                mock(() => undefined),
-                } as unknown as QuestionRegistry;
-
-                mockAnswerClassifier = {
-                    classify: mock<(question: PendingQuestion, message: MessageToClassify) => Promise<ClassificationResult>>(async (_question: PendingQuestion, _message: MessageToClassify) => 'answer'),
-                };
-            });
-
-            describe('answer word boundaries', () => {
-                let mockCoordinator: ReturnType<typeof createMockCoordinator>;
-                let handler: ReturnType<typeof createMessageHandler>;
-
-                beforeEach(() => {
-                    mockCoordinator = createMockCoordinator();
-                    handler = createMessageHandler({
-                        ingressGate:      createPassingIngressGate(),
-                        channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                        botUserId:        '999999999999999999' as UserId,
-                        coordinator:      mockCoordinator,
-                        questionRegistry: mockQuestionRegistry,
-                        answerClassifier: new AnswerClassifier({ classifyWithLLM: async () => 'interruption' }),
-                    });
-                });
-
-                it.each(['now, what about the weather?', 'yesterday was busy'])('routes "%s" to chat', async (content) => {
-                    Object.assign(mockMessage, { content, cleanContent: content });
-                    await handler(mockMessage);
-
-                    expect(mockQuestionRegistry.resolveWithAnswer).not.toHaveBeenCalled();
-                    expect(mockQuestionRegistry.cancel).toHaveBeenCalledWith('q123');
-                    expect(mockCoordinator.handleMessage).toHaveBeenCalledWith(expect.objectContaining({ content }), mockMessage, mockTextChannel);
-                });
-
-                it.each(['no thanks', 'yes!'])('resolves the pending question with "%s"', async (content) => {
-                    Object.assign(mockMessage, { content, cleanContent: content });
-                    await handler(mockMessage);
-
-                    expect(mockQuestionRegistry.resolveWithAnswer).toHaveBeenCalledWith('q123', {
-                        content,
-                        responderId: '111111111111111111',
-                        messageId:   '555555555555555555',
-                        channelId:   '333333333333333333',
-                        threadId:    undefined,
-                    });
-                    expect(mockQuestionRegistry.cancel).not.toHaveBeenCalled();
-                    expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-                });
-            });
-
-            it('should resolve pending question when message is classified as answer', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should find the pending question
-                expect(mockQuestionRegistry.findPendingQuestion).toHaveBeenCalledWith('333333333333333333', undefined);
-
-                // Should classify the message
-                expect(mockAnswerClassifier.classify).toHaveBeenCalledWith(mockPendingQuestion, {
-                    content:             'Test message',
-                    authorId:            '111111111111111111',
-                    channelId:           '333333333333333333',
-                    threadId:            undefined,
-                    referencedMessageId: undefined,
-                    isBotMentioned:      false,
-                });
-
-                // Should resolve the question with the answer
-                expect(mockQuestionRegistry.resolveWithAnswer).toHaveBeenCalledWith('q123', {
-                    content:     'Test message',
-                    responderId: '111111111111111111',
-                    messageId:   '555555555555555555',
-                    channelId:   '333333333333333333',
-                    threadId:    undefined,
-                });
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    questionId:     'q123',
-                    channelId:      '333333333333333333',
-                    threadId:       undefined,
-                    classification: 'answer',
-                    msg:            'Message classified as answer',
-                });
-                expect(mockLogger.info).toHaveBeenCalledWith({
-                    questionId:  'q123',
-                    responderId: '111111111111111111',
-                    messageId:   '555555555555555555',
-                    msg:         'Question resolved with text answer',
-                });
-
-                // Should NOT call onMessage (early return after resolving)
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-
-                // Should NOT send polite reply (this is an answer, not unrelated)
-                expect(mockMessage.reply).not.toHaveBeenCalled();
-            });
-
-            it('should cancel pending question when message is classified as interruption', async () => {
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'interruption' as ClassificationResult
-                );
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should cancel the pending question
-                expect(mockQuestionRegistry.cancel).toHaveBeenCalledWith('q123');
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    questionId:     'q123',
-                    channelId:      '333333333333333333',
-                    threadId:       undefined,
-                    classification: 'interruption',
-                    msg:            'Message classified as interruption',
-                });
-                expect(mockLogger.info).toHaveBeenCalledWith({
-                    questionId: 'q123',
-                    msg:        'Question cancelled due to interruption',
-                });
-
-                // Should continue normal processing (call coordinator.handleMessage)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-
-                // Should NOT send polite reply (this is an interruption, not unrelated)
-                expect(mockMessage.reply).not.toHaveBeenCalled();
-            });
-
-            it('should send polite reply when message is classified as unrelated', async () => {
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'unrelated' as ClassificationResult
-                );
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should NOT cancel or resolve the question (question remains pending)
-                expect(mockQuestionRegistry.cancel).not.toHaveBeenCalled();
-                expect(mockQuestionRegistry.resolveWithAnswer).not.toHaveBeenCalled();
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    questionId:     'q123',
-                    channelId:      '333333333333333333',
-                    threadId:       undefined,
-                    classification: 'unrelated',
-                    msg:            'Message classified as unrelated',
-                });
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    questionId: 'q123',
-                    msg:        'Message classified as unrelated, question still pending',
-                });
-
-                // Should send polite reply asking for @mention
-                expect(mockMessage.reply).toHaveBeenCalledWith({
-                    content:      "I'm not sure if this message is for me. If you'd like my help, please @mention me!",
-                    nonce:        expect.stringMatching(/^iz[0-9a-f]{17}000000$/),
-                    enforceNonce: true,
-                });
-
-                // Should NOT continue normal processing (early return after polite reply)
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should repeat the polite reply under the same nonce when its first try is lost', async () => {
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'unrelated' as ClassificationResult
-                );
-                mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
-                const reply = mockMessage.reply as unknown as ReturnType<typeof mock>;
-                reply.mockImplementationOnce(async () => {
-                    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
-                });
-
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      createMockCoordinator(),
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                expect(reply).toHaveBeenCalledTimes(2);
-                expect(reply.mock.calls[1]).toEqual(reply.mock.calls[0]);
-            });
-
-            it.each([
-                ['the classifier fails', true, true],
-                ['the classifier fails, in a muted channel', true, false],
-                ['the answer to an unrelated message cannot be sent', false, true],
-            ])('should give a message to Izzy as an ordinary one, and keep the question, when %s', async (_reason, isClassifierDown, shouldProcess) => {
-                mockLogger.error.mockClear();
-                const failure = new Error('retry exhausted');
-                const classify = mockAnswerClassifier.classify as ReturnType<typeof mock>;
-                classify.mockImplementation(async () => 'unrelated' as ClassificationResult);
-                (isClassifierDown ? classify : mockWithDiscordRetry).mockRejectedValueOnce(failure);
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => shouldProcess) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                expect(mockQuestionRegistry.cancel).not.toHaveBeenCalled();
-                expect(mockQuestionRegistry.resolveWithAnswer).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-                expect(mockLogger.error.mock.calls).toEqual([[
-                    { err: failure, channelId: '333333333333333333', messageId: mockMessage.id, msg: 'Cannot tell whether a message answers a question; Izzy gets it as an ordinary message' },
-                ]]);
-            });
-
-            it('should return early after sending polite reply for unrelated message', async () => {
-                // This test specifically verifies the early return behavior (return true)
-                // by ensuring no downstream processing happens after the unrelated classification
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'unrelated' as ClassificationResult
-                );
-
-                // Mock the reply to throw after being called - if early return doesn't work,
-                // downstream code would fail
-                const replySpy = mock(async (_options: unknown) => ({ id: 'reply-msg-id' } as Message));
-                mockMessage.reply = replySpy as typeof mockMessage.reply;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should have called reply exactly once
-                expect(replySpy).toHaveBeenCalledTimes(1);
-
-                // Should NOT proceed to onMessage (verifies early return)
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should retry reply when Discord network error occurs for unrelated message', async () => {
-                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
-                    async () => 'unrelated' as ClassificationResult
-                );
-
-                // Mock reply to fail once with network error then succeed
-                let callCount = 0;
-                const replySpy = mock(async (_options: unknown) => {
-                    callCount++;
-                    if(callCount === 1) {
-                        // Create a network error (transient - will be retried)
-                        const error = new Error('Connection reset') as Error & { code: string };
-                        error.code = 'ECONNRESET';
-                        throw error;
-                    }
-                    return { id: 'reply-msg-id' } as Message;
-                });
-                mockMessage.reply = replySpy as typeof mockMessage.reply;
-
-                // Configure withDiscordRetry mock to actually retry on transient errors (but without delays)
-                mockWithDiscordRetry.mockImplementation(async <T>(
-                    operation: () => Promise<T>,
-                    _options?: unknown
-                ): Promise<T> => {
-                    try {
-                        return await operation();
-                    } catch (error) {
-                        // Check if it's a transient network error
-                        if(typeof error === 'object' && error !== null && 'code' in error) {
-                            const code = (error as { code: string }).code;
-                            const transientErrors = new Set<string>(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED']);
-                            if(transientErrors.has(code)) {
-                                // Retry immediately without delay
-                                return operation();
-                            }
-                        }
-                        throw error;
-                    }
-                });
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                // Wait for handler to complete (retry will happen automatically)
-                await handler(mockMessage);
-
-                // Should have retried and eventually succeeded (called twice: fail + success)
-                expect(callCount).toBe(2);
-                // Even with retry, should NOT call onMessage (early return)
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should proceed normally when no pending question exists', async () => {
-                (mockQuestionRegistry.findPendingQuestion as ReturnType<typeof mock>).mockReturnValue(null);
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should NOT call classifier
-                expect(mockAnswerClassifier.classify).not.toHaveBeenCalled();
-
-                // Should proceed normally (call onMessage)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should proceed normally when question registry is not configured', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    // No questionRegistry or answerClassifier
-                });
-
-                await handler(mockMessage);
-
-                // Should proceed normally (call onMessage)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should include threadId when message is in a thread', async () => {
-                const threadChannel = {
-                    ...mockTextChannel,
-                    id:        '888888888888888888',
-                    channelId: '888888888888888888',
-                    parentId:  '333333333333333333', // Thread's parent channel ID
-                    isThread:  mock(() => true),
-                    isDMBased: mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    channel:   threadChannel,
-                    channelId: '888888888888888888',
-                } as unknown as Message;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(threadMessage);
-
-                // Should find pending question using parent channel ID + thread ID
-                expect(mockQuestionRegistry.findPendingQuestion).toHaveBeenCalledWith(
-                    '333333333333333333', // Parent channel ID
-                    '888888888888888888'  // Thread ID
-                );
-
-                // Should pass threadId to classifier
-                expect(mockAnswerClassifier.classify).toHaveBeenCalledWith(
-                    mockPendingQuestion,
-                    expect.objectContaining({
-                        threadId: '888888888888888888',
-                    })
-                );
-            });
-
-            it('should use channel ID directly for regular channels (not threads)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(mockMessage);
-
-                // Should find pending question using channel ID with no thread ID
-                expect(mockQuestionRegistry.findPendingQuestion).toHaveBeenCalledWith(
-                    '333333333333333333', // Channel ID
-                    undefined             // No thread ID
-                );
-
-                // Should pass undefined threadId to classifier
-                expect(mockAnswerClassifier.classify).toHaveBeenCalledWith(
-                    mockPendingQuestion,
-                    expect.objectContaining({
-                        threadId: undefined,
-                    })
-                );
-            });
-
-            it('should include referencedMessageId when message is a reply', async () => {
-                const replyMessage = {
-                    ...mockMessage,
-                    channelId: '333333333333333333',
-                    reference: { messageId: '666666666666666666' },
-                } as unknown as Message;
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:        '999999999999999999' as UserId,
-                    coordinator:      mockCoordinator,
-                    questionRegistry: mockQuestionRegistry,
-                    answerClassifier: mockAnswerClassifier,
-                });
-
-                await handler(replyMessage);
-
-                // Should pass referencedMessageId to classifier
-                expect(mockAnswerClassifier.classify).toHaveBeenCalledWith(
-                    mockPendingQuestion,
-                    expect.objectContaining({
-                        referencedMessageId: '666666666666666666',
-                    })
-                );
-            });
-        });
-
-        describe('thread parent check arguments', () => {
-            const parentChannelId = createChannelId('parent-channel-123');
-            const threadChannelId = createChannelId('thread-456');
-            const botId = '999999999999999999';
-
-            function makeThreadMessage(overrides: Record<string, unknown>): Message {
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   parentChannelId,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-                return { ...mockMessage, channel: mockThreadChannel, channelId: threadChannelId, ...overrides } as unknown as Message;
-            }
-
-            function handlerWith(shouldProcess: ReturnType<typeof mock>): (message: Message) => Promise<void> {
-                return createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     createMockCoordinator(),
-                });
-            }
-
-            it.each([
-                ['a mention', { content: `<@${botId}> hi` }, true, false],
-                ['a reply to the bot', { content: 'hi', reference: { messageId: 'ref-1' }, fetchReference: async () => ({ author: { id: botId } }) }, false, true],
-            ])('checks the parent channel as a non-DM, passing %s as the mention and reply flags in that order', async (_label, overrides, isMention, isReplyToBot) => {
-                const shouldProcess = mock((_channelId: ChannelId, _isDM: boolean, mention: boolean, replyToBot: boolean) => mention || replyToBot);
-
-                await handlerWith(shouldProcess)(makeThreadMessage(overrides));
-
-                expect(shouldProcess.mock.calls.slice(-2)).toEqual([
-                    [threadChannelId, false, isMention, isReplyToBot],
-                    [parentChannelId, false, isMention, isReplyToBot],
-                ]);
-            });
-
-            it('checks the parent channel as a non-DM even when the message itself is direct-message scoped', async () => {
-                const shouldProcess = mock((_channelId: ChannelId, _isDM: boolean, _isMention: boolean, _isReplyToBot: boolean) => true);
-
-                await handlerWith(shouldProcess)(makeThreadMessage({ guild: null }));
-
-                expect(shouldProcess.mock.calls).toEqual([
-                    [threadChannelId, true, false, false],
-                    [parentChannelId, false, false, false],
-                ]);
-            });
-        });
-
-        describe('thread mute inheritance', () => {
-            it('should not process messages in threads when parent channel is muted', async () => {
-                const parentChannelId = createChannelId('parent-channel-123');
-                const threadChannelId = createChannelId('thread-456');
-
-                // Mock a thread channel
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   parentChannelId,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    content:      'Test message in thread',
-                    cleanContent: 'Test message in thread',
-                    channel:      mockThreadChannel,
-                    channelId:    threadChannelId,
-                } as unknown as Message;
-
-                // Mock channelRegistry to return false for muted parent channel
-                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                    // Thread itself is not muted, but parent is
-                    if(channelId === threadChannelId && !isMention && !isReplyToBot) {
-                        return true;
-                    }
-                    // Parent channel is muted
-                    if(channelId === parentChannelId && !isDM && !isMention && !isReplyToBot) {
-                        return false;
-                    }
-                    return true;
-                }) };
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: mockChannelRegistry as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(threadMessage);
-
-                // Should NOT process the message (parent muted)
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should process messages in threads when parent channel is unmuted', async () => {
-                const parentChannelId = createChannelId('parent-channel-123');
-                const threadChannelId = createChannelId('thread-456');
-
-                // Mock a thread channel
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   parentChannelId,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    content:      'Test message in thread',
-                    cleanContent: 'Test message in thread',
-                    channel:      mockThreadChannel,
-                    channelId:    threadChannelId,
-                } as unknown as Message;
-
-                // Mock channelRegistry to return true for unmuted parent
-                const mockChannelRegistry = { shouldProcess: mock(() => true) };
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: mockChannelRegistry as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(threadMessage);
-
-                // SHOULD process the message (parent unmuted)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should process mentions in threads even when parent channel is muted', async () => {
-                const botId = '999999999999999999';
-                const parentChannelId = createChannelId('parent-channel-123');
-                const threadChannelId = createChannelId('thread-456');
-
-                // Mock a thread channel
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   parentChannelId,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    content:      `<@${botId}> hello from thread`,
-                    cleanContent: `<@${botId}> hello from thread`,
-                    channel:      mockThreadChannel,
-                    channelId:    threadChannelId,
-                } as unknown as Message;
-
-                // Mock channelRegistry to return false for muted parent channel (without overrides)
-                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                    // Mentions always override
-                    if(isMention) {
-                        return true;
-                    }
-                    // Parent channel is muted
-                    if(channelId === parentChannelId && !isDM && !isReplyToBot) {
-                        return false;
-                    }
-                    return true;
-                }) };
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: mockChannelRegistry as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(threadMessage);
-
-                // SHOULD process the message (mention override)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should process replies to bot in threads even when parent channel is muted', async () => {
-                const botId = '999999999999999999';
-                const parentChannelId = createChannelId('parent-channel-123');
-                const threadChannelId = createChannelId('thread-456');
-
-                // Mock a thread channel
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   parentChannelId,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    content:      'replying to bot message',
-                    cleanContent: 'replying to bot message',
-                    channel:      mockThreadChannel,
-                    channelId:    threadChannelId,
-                    reference:    {
-                        messageId: '888888888888888888',
-                        channelId: threadChannelId,
-                        guildId:   '222222222222222222',
-                    },
-                    fetchReference: mock(async () => ({
-                        author: {
-                            id:  botId,
-                            bot: true,
-                        },
-                    })),
-                } as unknown as Message;
-
-                // Mock channelRegistry to return false for muted parent channel (without overrides)
-                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                    // Replies to bot always override
-                    if(isReplyToBot) {
-                        return true;
-                    }
-                    // Parent channel is muted
-                    if(channelId === parentChannelId && !isDM && !isMention) {
-                        return false;
-                    }
-                    return true;
-                }) };
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: mockChannelRegistry as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(threadMessage);
-
-                // SHOULD process the message (reply to bot override)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
-            it('should handle threads without parentId gracefully', async () => {
-                const threadChannelId = createChannelId('thread-456');
-
-                // Mock a thread channel without parentId
-                const mockThreadChannel = {
-                    id:         threadChannelId,
-                    type:       11, // PublicThread
-                    isThread:   mock(() => true),
-                    parentId:   null,
-                    sendTyping: mock(async () => undefined),
-                    isDMBased:  mock(() => false),
-                } as unknown as TextChannel;
-
-                const threadMessage = {
-                    ...mockMessage,
-                    content:      'Test message in thread',
-                    cleanContent: 'Test message in thread',
-                    channel:      mockThreadChannel,
-                    channelId:    threadChannelId,
-                } as unknown as Message;
-
-                const mockChannelRegistry = { shouldProcess: mock(() => true) };
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: mockChannelRegistry as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                await handler(threadMessage);
-
-                // Should still process (no parent to check)
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-        });
-
-        describe('inbox manager integration', () => {
-            it.each([
-                ['a message that the handler still filters', false],
-                ['a message from a bot, which it then ignores', true],
-            ])('tells the inbox before anything else that it saw %s', async (_label, isBot) => {
-                const noteSeen = mock(() => undefined);
-                const forgetSeen = mock(() => undefined);
-                const filtering = Promise.withResolvers<boolean>();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => filtering.promise) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                    inboxManager:    { noteSeen, forgetSeen } as unknown as InboxManager,
-                });
-
-                const handled = handler({ ...mockMessage, author: { ...mockMessage.author, bot: isBot } } as unknown as Message);
-
-                expect(noteSeen.mock.calls as unknown[][]).toEqual([[createChannelId('333333333333333333'), mockMessage.id]]);
-                filtering.resolve(false);
-                await handled;
-                expect(forgetSeen).not.toHaveBeenCalled();
-            });
-
-            it('keeps a dispatched message noted when the dispatch fails', async () => {
-                const forgetSeen = mock(() => undefined);
-                const coordinator = createMockCoordinator();
-                coordinator.handleMessage = mock(() => {
-                    throw new Error('dispatch failed');
-                });
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator,
-                    inboxManager:    {
-                        noteSeen:       mock(() => undefined),
-                        forgetSeen,
-                        recordActivity: mock(async () => undefined),
-                    } as unknown as InboxManager,
-                });
-
-                await expect(handler(mockMessage)).rejects.toThrow('dispatch failed');
-                expect(forgetSeen).not.toHaveBeenCalled();
-            });
-
-            it('passes on a failure before the dispatch when there is no inbox', async () => {
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => Promise.reject(new Error('registry unavailable'))) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                });
-
-                await expect(handler(mockMessage)).rejects.toThrow('registry unavailable');
-            });
-
-            it('should log a receipt that cannot be saved, and still give the message to Izzy', async () => {
-                mockLogger.error.mockClear();
-                const failure = new Error('inbox unavailable');
-                const mockInboxManager = {
-                    noteSeen:       mock(() => undefined),
-                    recordActivity: mock(() => Promise.reject(failure)),
-                } as unknown as InboxManager;
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-                expect(mockLogger.error.mock.calls).toEqual([[
-                    { err: failure, channelId: '333333333333333333', messageId: mockMessage.id, msg: 'Cannot save the receipt of a message; Izzy gets it anyway' },
-                ]]);
-            });
-        });
-
-        describe('isTypingChannel type guard', () => {
-            it('should pass undefined as channel arg when message.channel has no sendTyping (type guard — object without method)', async () => {
-                // When message.channel is an object but lacks sendTyping, isTypingChannel returns false
-                // and coordinator.handleMessage should receive undefined as the channel argument
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Channel has id (needed for createChannelId) but no sendTyping method
-                const channelWithoutTyping = {
-                    id:        '333333333333333333',
-                    type:      0,
-                    isThread:  mock(() => false),
-                    isDMBased: mock(() => false),
-                } as unknown as typeof mockTextChannel;
-                const messageWithChannelNoTyping = {
-                    ...mockMessage,
-                    channel: channelWithoutTyping,
-                } as unknown as Message;
-
-                await handler(messageWithChannelNoTyping);
-
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-                // Third arg should be undefined: isTypingChannel(obj without sendTyping) → false → channel = undefined
-                const thirdArg = mockCoordinator.handleMessage.mock.calls[0][2];
-                expect(thirdArg).toBeUndefined();
-            });
-
-            it('should pass channel when message.channel has sendTyping (type guard — object with method)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // mockTextChannel has sendTyping, so isTypingChannel returns true
-                await handler(mockMessage);
-
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-                // Third arg should be the channel itself
-                const thirdArg = mockCoordinator.handleMessage.mock.calls[0][2];
-                expect(thirdArg).toBe(mockTextChannel);
-            });
-        });
-
-        describe('ingress gate integration (conductor mode)', () => {
-            function createMockInboxManager() {
-                return {
-                    noteSeen:       mock(() => undefined),
-                    recordActivity: mock(async () => undefined),
-                } as unknown as InboxManager & { recordActivity: ReturnType<typeof mock> };
-            }
-
-            it('records activity with guildId \'DM\' for a direct message (no guild)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const ingressGate = createMockIngressGate(() => 'buffered');
-                const dmMessage = { ...mockMessage, guild: null, channel: mockDMChannel, channelId: mockDMChannel.id } as unknown as Message;
-
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate,
-                });
-
-                await handler(dmMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledWith(
-                    expect.anything(),
-                    'DM',
-                    expect.anything(),
-                    expect.anything()
-                );
-            });
-
-            it('records the message id and the ISO creation time of the message as the activity checkpoint', async () => {
-                const mockInboxManager = createMockInboxManager();
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                    inboxManager:    mockInboxManager,
-                    ingressGate:     createMockIngressGate(() => 'buffered'),
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledWith(
-                    '333333333333333333',
-                    '222222222222222222',
-                    '555555555555555555',
-                    '2025-01-15T12:00:00.000Z'
-                );
-            });
-
-            it('checkpoints nothing for a message that does not warrant a response', async () => {
-                const mockInboxManager = createMockInboxManager();
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => false) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                    inboxManager:    mockInboxManager,
-                    ingressGate:     createMockIngressGate(() => 'pass'),
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).not.toHaveBeenCalled();
-            });
-
-            it('checkpoints but does not enqueue when the gate is buffering', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const ingressGate = createMockIngressGate(() => 'buffered');
-
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate,
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(ingressGate.admit).toHaveBeenCalledWith(mockMessage);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('checkpoints and enqueues when the gate is open (pass)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const ingressGate = createMockIngressGate(() => 'pass');
-
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate,
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-            });
-
-            it('checkpoints only (does not enqueue) when the gate is stopped', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const ingressGate = createMockIngressGate(() => 'dropped');
-
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate,
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('checkpoints strictly before the gate is consulted', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const callOrder: string[] = [];
-                mockInboxManager.recordActivity = mock(async () => {
-                    callOrder.push('checkpoint');
-                });
-                const ingressGate = createMockIngressGate(() => {
-                    callOrder.push('admit');
-                    return 'pass';
-                });
-
-                const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate,
-                });
-
-                await handler(mockMessage);
-
-                expect(callOrder).toEqual(['checkpoint', 'admit']);
-            });
-        });
-
-        describe('order of arrival', () => {
-            const botUserId = '999999999999999999' as UserId;
-            const inboxManagerWith = (
-                recordActivity: (channelId: string, guildId: string, messageId: string) => Promise<void>,
-                noteSeen: () => boolean | undefined = mock(() => undefined)
-            ) => ({
-                noteSeen, recordActivity, recordHandled: mock(async () => undefined),
-            } as unknown as InboxManager);
-            const registry = { shouldProcess: mock(() => true), wellKnownChannelId: mock(() => '333333333333333333') } as unknown as ChannelRegistryManager;
-            const say = (id: string, content = 'hello'): Message => ({ ...mockMessage, id, content } as unknown as Message);
-            const dispatchedIds = (coordinator: ReturnType<typeof createMockCoordinator>) => (coordinator.handleMessage.mock.calls as [unknown, Message][]).map(([, message]) => message.id);
-
-            async function settle(): Promise<void> {
-                for(let i = 0; i < 20; i++) {
-                    // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
-                    await Promise.resolve();
-                }
-            }
-
-            it('gives the messages of a channel to the coordinator in order, although the checks of the first one take longer', async () => {
-                const receipts: string[] = [];
-                const slowReceipt = Promise.withResolvers<void>();
-                const coordinator = createMockCoordinator();
-                const inboxManager = inboxManagerWith(async (_channelId, _guildId, messageId) => {
-                    receipts.push(messageId);
-                    await (messageId === '1' ? slowReceipt.promise : undefined);
-                });
-                const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator, inboxManager });
-
-                const first = handler(say('1'));
-                const second = handler(say('2', `<@${botUserId}> hello`));
+                ['comes', (original: PromiseWithResolvers<string>) => original.resolve('8')],
+                ['fails', (original: PromiseWithResolvers<string>) => original.reject(new Error('Unknown Message'))],
+            ])('the reply counts as one to Izzy after 15 seconds, and nothing changes when the original message %s later', async (_how, end) => {
+                const { s, original } = replyThenMention();
                 await settle();
-                expect(receipts).toEqual(['1']);
-                slowReceipt.resolve();
-                await Promise.all([first, second]);
-
-                expect(receipts).toEqual(['1', '2']);
-                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-            });
-
-            describe('with a reply whose original message is slow', () => {
-                const muted = {
-                    ...registry, shouldProcess: mock((_channelId: string, _isDM: boolean, isMention: boolean, isReplyToBot: boolean) => isMention || isReplyToBot),
-                } as unknown as ChannelRegistryManager;
-
-                beforeEach(() => {
-                    jest.useFakeTimers();
-                    mockLogger.warn.mockClear();
-                });
-
-                afterEach(() => {
-                    jest.useRealTimers();
-                });
-
-                /** A reply, and then a mention, in the same channel. */
-                function replyThenMention(channelRegistry: ChannelRegistryManager, content = 'hello') {
-                    const original = Promise.withResolvers<Message>();
-                    const fetchReference = mock(() => original.promise);
-                    const coordinator = createMockCoordinator();
-                    const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry, botUserId, coordinator });
-                    const reply = { ...say('1', content), reference: { messageId: '0' }, fetchReference } as unknown as Message;
-                    const handled = Promise.all([handler(reply), handler(say('2', `<@${botUserId}> hello`))]);
-                    return { original, fetchReference, coordinator, handled };
-                }
-                const by = (id: string) => ({ author: { id } }) as unknown as Message;
-
-                it('waits for it when the reply is only processed as one to the bot, and keeps the order', async () => {
-                    const { original, coordinator, handled } = replyThenMention(muted);
-                    await settle();
-                    jest.advanceTimersByTime(14_999);
-                    await settle();
-                    expect(dispatchedIds(coordinator)).toEqual([]);
-
-                    original.resolve(by(botUserId));
-                    await handled;
-
-                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-                    expect(jest.getTimerCount()).toBe(0);
-                    expect(mockLogger.warn).not.toHaveBeenCalled();
-                });
-
-                it.each([
-                    ['resolves', (original: PromiseWithResolvers<Message>) => original.resolve(by(botUserId))],
-                    ['rejects', (original: PromiseWithResolvers<Message>) => original.reject(new Error('Unknown Message'))],
-                ])('takes it as a reply to the bot after 15 seconds, before the later mention, and changes nothing when the lookup %s later', async (_end, end) => {
-                    const { original, coordinator, handled } = replyThenMention(muted);
-                    await settle();
-                    jest.advanceTimersByTime(15_000);
-                    await handled;
-                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-                    expect(mockLogger.warn.mock.calls).toEqual([
-                        [{ channelId: '333333333333333333', messageId: '1', msg: 'No original message for a reply after 15 seconds: taking it as a reply to the bot' }],
-                    ]);
-
-                    end(original);
-                    await settle();
-                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-                });
-
-                it.each([
-                    ['in a channel that is not muted', registry, 'hello'],
-                    ['that mentions the bot', muted, `<@${botUserId}> hello`],
-                ])('does not look it up for a reply %s', async (_name, channelRegistry, content) => {
-                    const { fetchReference, coordinator, handled } = replyThenMention(channelRegistry, content);
-                    await handled;
-
-                    expect(fetchReference).not.toHaveBeenCalled();
-                    expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-                });
-            });
-
-            it('dispatches a message whose receipt failed before the next one', async () => {
-                const coordinator = createMockCoordinator();
-                const receipt = Promise.withResolvers<void>();
-                const inboxManager = inboxManagerWith((_channelId, _guildId, messageId) => (messageId === '1' ? receipt.promise : Promise.resolve()));
-                const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator, inboxManager });
-
-                const handled = [handler(say('1')), handler(say('2'))];
+                jest.advanceTimersByTime(15_000);
                 await settle();
-                expect(dispatchedIds(coordinator)).toEqual([]);
-                receipt.reject(new Error('database is locked'));
-                await Promise.all(handled);
+                expect(s.dispatchedIds()).toEqual(['1', '2']);
 
-                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-            });
-
-            it('does not hold a channel for the length of a perch turn', async () => {
-                const turn = Promise.withResolvers<TurnResult>();
-                const submit = mock(() => turn.promise);
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: registry,
-                    botUserId,
-                    coordinator:     createMockCoordinator(),
-                    perch:           {
-                        conductor:         { submit, deliver: mock(async () => undefined) } as unknown as Conductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                const first = handler(say('1'));
-                const second = handler(say('2'));
+                end(original);
                 await settle();
-
-                expect(submit).toHaveBeenCalledTimes(2);
-                turn.reject(new Error('turn over'));
-                await Promise.all([first, second]);
-            });
-
-            it('submits the perch messages in order, from the gate and live, although the first timezone lookup is slow; one that fails holds back nothing and goes to the coordinator', async () => {
-                const timezones = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
-                const submitted: string[] = [];
-                const perch = {
-                    conductor: {
-                        submit: mock(async (envelope: { text: string }) => {
-                            submitted.push(/messageIds=\[(\d+)\]/.exec(envelope.text)![1]);
-                            return { status: 'completed', response: '' };
-                        }),
-                    } as unknown as Conductor,
-                    responseRouter:    {} as unknown as ResponseRouter,
-                    discordCapability: {} as DiscordCapability,
-                    contextBuilder:    { loadUserTimezone: mock(async () => 'UTC').mockReturnValueOnce(timezones[0].promise).mockReturnValueOnce(timezones[1].promise) },
-                };
-                const coordinator = createMockCoordinator();
-                const handler = createMessageHandler({ ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator, perch });
-
-                // The bot makes the routing anew for each message; the conductor stays the same.
-                const fromGate = ['1', '2'].map(id => dispatchAdmittedMessage(say(id), botUserId, coordinator, { channelRegistry: registry, perch: { ...perch } }));
-                const live = handler(say('3'));
-                await settle();
-                expect(submitted).toEqual([]);
-
-                timezones[1].reject(new Error('database is locked'));
-                timezones[0].resolve('Europe/London');
-                await Promise.all([...fromGate, live]);
-                expect(submitted).toEqual(['1', '3']);
-                expect(dispatchedIds(coordinator)).toEqual(['2']);
-            });
-
-            it('gives the coordinator the messages whose perch turns failed in the order in which they arrived, although the later turn fails first', async () => {
-                const turns = [Promise.withResolvers<TurnResult>(), Promise.withResolvers<TurnResult>()];
-                const coordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: registry,
-                    botUserId,
-                    coordinator,
-                    perch:           {
-                        conductor:         { submit: mock().mockReturnValueOnce(turns[0].promise).mockReturnValueOnce(turns[1].promise) } as unknown as Conductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                const handled = [handler(say('1')), handler(say('2'))];
-                await settle();
-                turns[1].reject(new Error('Conductor is not open'));
-                await settle();
-                expect(dispatchedIds(coordinator)).toEqual([]);
-                turns[0].reject(new Error('Conductor is not open'));
-                await Promise.all(handled);
-
-                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-            });
-
-            it('gives the coordinator the messages of a lost perch session in the order in which they arrived, although the first timezone lookup is slow', async () => {
-                const firstTimezone = Promise.withResolvers<string>();
-                const coordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: registry,
-                    botUserId,
-                    coordinator,
-                    perch:           {
-                        conductor:         { submit: () => Promise.reject(new Error('Conductor is not open')) } as unknown as Conductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                        contextBuilder:    { loadUserTimezone: mock(async () => 'UTC').mockReturnValueOnce(firstTimezone.promise) },
-                    },
-                });
-
-                const handled = [handler(say('1')), handler(say('2'))];
-                await settle();
-                expect(dispatchedIds(coordinator)).toEqual([]);
-                firstTimezone.resolve('Europe/London');
-                await Promise.all(handled);
-
-                expect(dispatchedIds(coordinator)).toEqual(['1', '2']);
-            });
-
-            it('notes each message as seen at once, also one that it ignores', () => {
-                const noteSeen = mock(() => undefined);
-                const handler = createMessageHandler({
-                    ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator: createMockCoordinator(), inboxManager: inboxManagerWith(async () => undefined, noteSeen),
-                });
-
-                void handler({ ...mockMessage, id: '7', author: { ...mockMessage.author, bot: true } } as unknown as Message);
-
-                expect(noteSeen.mock.calls as unknown[][]).toEqual([['333333333333333333', '7']]);
-            });
-
-            it.each([
-                ['drops a message that Izzy already got', false, []],
-                ['processes a message that is new to Izzy', true, ['7']],
-            ])('%s', async (_name, isNew, processed) => {
-                mockLogger.info.mockClear();
-                const recordActivity = mock(async (_channelId: string, _guildId: string, _messageId: string) => undefined);
-                const coordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator, inboxManager: inboxManagerWith(recordActivity, mock(() => isNew)),
-                });
-
-                await handler(say('7'));
-
-                expect(recordActivity.mock.calls.map(call => call[2])).toEqual(processed);
-                expect(dispatchedIds(coordinator)).toEqual(processed);
-                const logged = { channelId: '333333333333333333', messageId: '7', msg: 'Izzy already got this message: not processing it again' };
-                expect(mockLogger.info.mock.calls.filter(([entry]) => (entry as { msg?: string }).msg === logged.msg)).toEqual(isNew ? [] : [[logged]]);
-            });
-
-            it('reads the coordinator and the perch routing for each message, because they can come later than the handler', async () => {
-                const coordinator = createMockCoordinator();
-                const options: Parameters<typeof createMessageHandler>[0] = {
-                    ingressGate: createPassingIngressGate(), channelRegistry: registry, botUserId, coordinator: undefined as unknown as MessageCoordinator,
-                };
-                const handler = createMessageHandler(options);
-                options.coordinator = coordinator;
-                await handler(say('1'));
-                expect(dispatchedIds(coordinator)).toEqual(['1']);
-
-                const submit = mock(async () => ({ status: 'completed', response: '' }));
-                options.perch = {
-                    conductor:         { submit } as unknown as Conductor,
-                    responseRouter:    {} as unknown as ResponseRouter,
-                    discordCapability: {} as DiscordCapability,
-                };
-                await handler(say('2'));
-                expect(submit).toHaveBeenCalledTimes(1);
-                expect(dispatchedIds(coordinator)).toEqual(['1']);
+                await s.finish({ warn: [{ channelId: 'garden', messageId: '1', msg: 'No original message for a reply after 15 seconds: taking it as a reply to the bot' }] });
+                expect(s.toCoordinator()).toHaveLength(2);
             });
         });
+    });
 
-        describe('perch-channel routing (conductor mode, P12)', () => {
-            const PERCH_CHANNEL_ID = '333333333333333333'; // matches mockTextChannel/mockMessage.channel.id
+    describe('at the ingress gate', () => {
+        it.each([
+            ['held back in the garden', 'buffered', garden],
+            ['held back in the perch channel', 'buffered', perchTime],
+            ['dropped', 'dropped', garden],
+        ] as const)('a message that is %s is checkpointed and recent, but goes to nobody', async (_how, gate, channel) => {
+            const s = scenario({ gate });
+            s.say({ channel });
+            await s.finish();
 
-            afterEach(() => {
-                jest.restoreAllMocks();
+            expect(s.events).toEqual(['seen 1', 'receipt 1', 'recent', 'gate 1']);
+        });
+
+        it('a message that was held back goes to the coordinator at once, before a later one can, and without a second receipt', async () => {
+            const s = scenario();
+            s.drain();
+            expect(s.events).toEqual(['coordinator 1']);
+
+            await s.finish();
+            expect(s.events).toEqual(['coordinator 1']);
+        });
+    });
+
+    describe('in the perch channel', () => {
+        it('a message goes to the perch session, and is handled once its response is delivered', async () => {
+            const s = scenario();
+            s.say({ ...inPerch, content: 'Ask <@99> about roses', cleanContent: 'Ask @Izzy about roses' });
+            await s.finish();
+
+            expect(s.events).toEqual(['seen 1', 'receipt 1', 'recent', 'gate 1', 'perch 1', 'delivered sent', 'handled 1']);
+            expect(callsOf(s.addRecentMessage)).toEqual([['Ask @Izzy about roses', 'user']]);
+            const [envelope, options] = s.submit.mock.calls[0];
+            expect(options).toEqual({ priority: 'normal', requestingChannelId: createChannelId('perch') });
+            expect(envelope).toMatchObject({ kind: 'discord', channelId: 'perch', authorId: '7', createdAt: NOW });
+            expect(envelope.text).toBe([
+                '[DISCORD #perch-name · 2026-12-01 17:30 GMT+0 · @ada · channelId=perch · authorId=7 · messageIds=[1]]',
+                '[clock of Europe/London]',
+                'ada: Ask @Izzy about roses',
+            ].join('\n\n'));
+            expect(s.loadUserTimezone.mock.calls).toEqual([['7']]);
+
+            expect(s.deliver.mock.calls[0][0]).toBe('e1');
+            const { responseRouter, discordCapability } = s.options.perch!;
+            expect(s.send.mock.calls).toEqual([[{ envelopeId: 'e1', kind: 'discord', channelId: createChannelId('perch'), text: 'Nothing new', responseRouter, discordCapability }]]);
+            expect(s.send.mock.calls[0][0].responseRouter).toBe(responseRouter);
+            expect(s.send.mock.calls[0][0].discordCapability).toBe(discordCapability);
+            expect(s.inbox.recordHandled.mock.calls).toEqual([['perch', '1', SENT_AT]]);
+        });
+
+        it.each([
+            ['has none stored', (s: ReturnType<typeof scenario>) => s.loadUserTimezone.mockResolvedValue(undefined)],
+            ['cannot be asked for it', (s: ReturnType<typeof scenario>) => Object.assign(s.options.perch!, { contextBuilder: undefined })],
+        ])('the envelope has the time zone of the server when the author %s', async (_why, change) => {
+            const s = scenario();
+            change(s);
+            s.say(inPerch);
+            await s.finish();
+
+            expect(s.submit.mock.calls[0][0].text).toContain(`[clock of ${Intl.DateTimeFormat().resolvedOptions().timeZone}]`);
+        });
+
+        it('a message from the ingress gate goes to the perch session too', async () => {
+            const s = scenario();
+            s.drain(inPerch);
+            await s.finish();
+
+            expect(s.events).toEqual(['perch 1', 'delivered sent', 'handled 1']);
+        });
+
+        it.each([
+            ['Izzy chose not to reply', (s: ReturnType<typeof scenario>) => s.submit.mockResolvedValue(s.completed('')), ['handled 1']],
+            ['the response is only queued', (s: ReturnType<typeof scenario>) => s.send.mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: createChannelId('perch'), outboxIds: ['o1'] }), ['perch 1', 'delivered queued', 'handled 1']],
+            ['the response is skipped', (s: ReturnType<typeof scenario>) => s.send.mockResolvedValue({ kind: 'skipped', reason: 'no-response' }), ['perch 1', 'delivered skipped', 'handled 1']],
+        ])('a completed turn handles the message, also when %s', async (_when, change, events) => {
+            const s = scenario();
+            change(s);
+            s.say(inPerch);
+            await s.finish();
+
+            expect(s.events.slice(4)).toEqual(events);
+        });
+
+        it('a completed turn needs no inbox', async () => {
+            const s = scenario({ options: { inboxManager: undefined } });
+            s.say(inPerch);
+            await s.finish();
+
+            expect(s.events).toEqual(['recent', 'gate 1', 'perch 1', 'delivered sent']);
+        });
+
+        it('a response whose send fails halfway still handles the message: a part of it can be posted', async () => {
+            const err = new Error('Discord API down');
+            const s = scenario();
+            s.send.mockRejectedValue(err);
+            s.say(inPerch);
+            await s.finish({ error: [{ err, channelId: 'perch', msg: 'Perch-channel response delivery failed' }] });
+
+            expect(s.events.slice(4)).toEqual(['perch 1', 'handled 1']);
+        });
+
+        it('a response that was sent handles the message, also when the session closed before it could record the delivery', async () => {
+            const s = scenario();
+            s.deliver.mockImplementation(async (_envelopeId, send) => {
+                await send();
+                return { outcome: 'skipped' };
             });
+            s.say(inPerch);
+            await s.finish();
 
-            function createMockInboxManager() {
-                return {
-                    noteSeen:       mock(() => undefined),
-                    recordActivity: mock(async () => undefined),
-                    recordHandled:  mock(async () => undefined),
-                } as unknown as InboxManager & {
-                    recordActivity: ReturnType<typeof mock>
-                    recordHandled:  ReturnType<typeof mock>
-                };
-            }
+            expect(s.send).toHaveBeenCalledTimes(1);
+            expect(s.events.slice(4)).toEqual(['perch 1', 'handled 1']);
+        });
 
-            function createMockChannelRegistry(wellKnownChannelId: string | null) {
-                return {
-                    shouldProcess:      mock(() => true),
-                    wellKnownChannelId: mock((type: string) => (type === 'perch-time' ? wellKnownChannelId ?? undefined : undefined)),
-                } as unknown as ChannelRegistryManager;
-            }
-
-            function createFakePerchConductor(turnResult: { response: string | null }) {
-                const deliveredPayloads: SendOutcome[] = [];
-                const deliveryErrors: Error[] = [];
-                return {
-                    // Without a response the turn completes with an empty one, as when Izzy says nothing.
-                    submit: mock(async (envelope: { id: string, kind: string, authorId?: string }, _options: { priority: string, requestingChannelId?: string }): Promise<TurnResult> => ({
-                        envelopeId: envelope.id, sessionId: 'perch-sess-1', contextUsagePercent: 0, status: 'completed', response: turnResult.response ?? '',
-                    })),
-                    deliver: mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
-                        try {
-                            const payload = await send();
-                            deliveredPayloads.push(payload);
-                            return { outcome: 'committed' as const, disposition: 'sent' as const };
-                        } catch (error) {
-                            deliveryErrors.push(error as Error);
-                            throw error;
-                        }
-                    }),
-                    deliveredPayloads,
-                    deliveryErrors,
-                };
-            }
-
-            it.each([
-                ['the perch session refuses the message, because it is lost (#282)', () => Promise.reject(new Error('Conductor is not open')), false],
-                ['the lookup of the timezone fails', undefined, false],
-                ['the turn fails', () => Promise.resolve({ status: 'failed', response: null, error: new Error('API error') }), true],
-                ['the turn is interrupted', () => Promise.resolve({ status: 'interrupted', response: null, cancellationSource: 'shutdown' }), true],
-            ])('hands a perch-channel message to the coordinator, not yet handled, when %s', async (_reason, submitted, isCutShort) => {
-                mockLogger.error.mockClear();
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                if(submitted) {
-                    perchConductor.submit.mockImplementation(submitted as unknown as typeof perchConductor.submit); // boundary cast: only the fields of a turn result that the handler reads
-                }
-                const loadUserTimezone = mock(() => (submitted ? Promise.resolve('UTC') : Promise.reject(new Error('database is locked'))));
-
-                await createMessageHandler({
-                    channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                    inboxManager:    mockInboxManager,
-                    ingressGate:     createMockIngressGate(() => 'pass'),
-                    perch:           {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                        contextBuilder:    { loadUserTimezone },
-                    },
-                })(mockMessage);
-
-                expect(perchConductor.submit).toHaveBeenCalledTimes(submitted ? 1 : 0);
-                expect(perchConductor.deliver).not.toHaveBeenCalled();
-                expect(mockInboxManager.recordHandled).not.toHaveBeenCalled();
-                expect((mockCoordinator.handleMessage.mock.calls as unknown as [{ content: string }][]).map(([{ content }]) => content)).toEqual([
-                    isCutShort ? '[Note from the host, not from the author: Izzy-perch began to work on this message and was cut short. Check what is already done before you repeat it.]\nTest message' : 'Test message',
-                ]);
-                const refusal = { err: expect.any(Error), channelId: PERCH_CHANNEL_ID, msg: 'Perch-channel envelope submission failed; the conversation gets the message' };
-                expect(mockLogger.error.mock.calls).toEqual(isCutShort ? [] : [[refusal]]);
+        it('a response that was sent handles the message, also when the delivery cannot be recorded', async () => {
+            const err = new Error('disk I/O error');
+            const s = scenario();
+            s.deliver.mockImplementation(async (_envelopeId, send) => {
+                await send();
+                throw err;
             });
+            s.say(inPerch);
+            await s.finish({ error: [{ err, channelId: 'perch', msg: 'Perch-channel response delivery failed' }] });
 
-            it('submits an admitted perch-channel message to the perch conductor with priority \'other\', never touching the coordinator', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+            expect(s.send).toHaveBeenCalledTimes(1);
+            expect(s.events.slice(4)).toEqual(['perch 1', 'handled 1']);
+        });
 
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
+        it('a response that the closing session refuses leaves the message unhandled for the next start', async () => {
+            const s = scenario();
+            s.deliver.mockResolvedValue({ outcome: 'skipped' });
+            s.say(inPerch);
+            await s.finish({ warn: [UNSETTLED] });
 
-                await handler(mockMessage);
+            expect(s.send).not.toHaveBeenCalled();
+            expect(s.events.slice(4)).toEqual(['perch 1']);
+        });
 
-                expect(perchConductor.submit).toHaveBeenCalledTimes(1);
-                const [rawEnvelope, submitOptions] = perchConductor.submit.mock.calls[0];
-                const envelope = rawEnvelope as typeof rawEnvelope & { channelId: string, text: string };
-                expect(envelope.kind).toBe('discord');
-                expect(envelope.authorId).toBe('111111111111111111');
-                expect(envelope.channelId).toBe(PERCH_CHANNEL_ID);
-                expect(envelope.text).toContain(`[DISCORD #${PERCH_CHANNEL_ID}`);
-                expect(envelope.text).toContain('messageIds=[555555555555555555]');
-                expect(envelope.text).toContain('authorId=111111111111111111');
-                expect(envelope.text).toContain('testuser: Test message');
-                expect(submitOptions.priority).toBe('normal');
-
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-
-                expect(sendEnvelopeResponseSpy).toHaveBeenCalledWith(expect.objectContaining({
-                    kind: 'discord', channelId: PERCH_CHANNEL_ID, text: 'Nothing much to report.',
-                }));
-                expect(perchConductor.deliveredPayloads).toEqual([{ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }]);
-                expect(perchConductor.deliveryErrors).toEqual([]);
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledWith(PERCH_CHANNEL_ID, mockMessage.id, mockMessage.createdAt.toISOString());
+        it.each(['unavailable', 'failed'])('a response that was neither posted nor queued leaves the message unhandled for the next start: %s', async (status) => {
+            const s = scenario();
+            s.send.mockRestore(); // the real function decides which error a send ends with
+            Object.assign(s.options.perch!, {
+                responseRouter:    { resolveEnvelopeTarget: async () => ({ targetChannelId: 'perch', shouldSend: true, content: 'Nothing new' }) },
+                discordCapability: { sendText: async () => ({ status, sentMessageIds: [], chunkCount: 1 }) },
             });
+            s.say(inPerch);
+            await s.finish({ warn: [UNSETTLED], error: [{ err: new ResponseUnavailableError(), channelId: 'perch', msg: 'Perch-channel response delivery failed' }] });
 
-            it('delivers the perch response under the submitted envelope\'s id, through the injected router and Discord capability', async () => {
-                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
-                const responseRouter = {} as unknown as ResponseRouter;
-                const discordCapability = {} as DiscordCapability;
+            expect(s.events.slice(4)).toEqual(['perch 1']);
+        });
 
-                const handler = createMessageHandler({
-                    channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                    ingressGate:     createMockIngressGate(() => 'pass'),
-                    perch:           { conductor: perchConductor, responseRouter, discordCapability },
-                });
+        it('a message that cannot be recorded as handled does not go to the coordinator as well', async () => {
+            const err = new Error('database is locked');
+            const s = scenario();
+            s.inbox.recordHandled.mockRejectedValue(err);
+            s.say(inPerch);
+            await s.finish({ warn: [{ err, channelId: 'perch', msg: 'Failed to record handled watermark for perch-channel message' }] });
 
-                await handler(mockMessage);
+            expect(s.events.slice(4)).toEqual(['perch 1', 'delivered sent']);
+        });
 
-                const [rawEnvelope] = perchConductor.submit.mock.calls[0] as unknown as [{ id: string }];
-                expect(perchConductor.deliver.mock.calls[0]?.[0]).toBe(rawEnvelope.id);
-                expect(sendEnvelopeResponseSpy).toHaveBeenCalledTimes(1);
-                const args = sendEnvelopeResponseSpy.mock.calls[0][0];
-                expect(args.envelopeId).toBe(rawEnvelope.id);
-                expect(args.discordCapability).toBe(discordCapability);
-                expect(args.responseRouter).toBe(responseRouter);
-            });
+        it.each([
+            { status: 'failed', response: null, error: new Error('API error') },
+            { status: 'interrupted', response: null, cancellationSource: 'shutdown' },
+            { status: 'withdrawn', response: null, cancellationSource: 'caller_signal' },
+        ] as const)('a $status turn leaves the message to the coordinator, with a note that it was begun', async (end) => {
+            const s = scenario();
+            s.submit.mockResolvedValue({ envelopeId: 'e1', sessionId: 's1', contextUsagePercent: 0, ...end });
+            s.say(inPerch);
+            await s.finish();
 
-            it('renders the perch-channel envelope\'s time header through an injected provider, called with the resolved zone (session-peers block 4)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                const timeHeader = mock((_userTimezone?: string) => 'AMBIENT-HEADER\n- Conversation: idle');
+            expect(s.toCoordinator()).toEqual([['1', `${CUT_SHORT_NOTE}\nAsk @Sam about roses`]]);
+            expect(s.events.slice(4)).toEqual(['coordinator 1']);
+        });
 
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                        contextBuilder:    { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
-                        timeHeader,
-                    },
-                });
+        it.each([
+            ['the perch session refuses it', 'submit'],
+            ['the time zone of the author cannot be read', 'loadUserTimezone'],
+        ] as const)('a message goes to the coordinator as it is when %s', async (_why, failing) => {
+            const err = new Error('unavailable');
+            const s = scenario();
+            s[failing].mockRejectedValue(err);
+            s.say(inPerch);
+            await s.finish({ error: [{ err, channelId: 'perch', msg: 'Perch-channel envelope submission failed; the conversation gets the message' }] });
 
-                await handler(mockMessage);
+            expect(s.toCoordinator()).toEqual([['1', 'Ask @Sam about roses']]);
+            expect(s.events.slice(4)).toEqual(['coordinator 1']);
+        });
 
-                expect(timeHeader).toHaveBeenCalledWith('Europe/London');
-                const [ambientEnvelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
-                expect(ambientEnvelope.text).toContain('- Conversation: idle');
-            });
+        it('a message in another channel goes to the coordinator', async () => {
+            const s = scenario();
+            s.say();
+            await s.finish();
 
-            it('renders the perch-channel envelope\'s time header with formatTimeHeader when no provider is injected', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const ingressGate = createMockIngressGate(() => 'pass');
+            expect(s.backend.wellKnownChannelId.mock.calls).toEqual([['perch-time']]);
+            expect(s.submit).not.toHaveBeenCalled();
+            expect(s.dispatchedIds()).toEqual(['1']);
+        });
 
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                        contextBuilder:    { loadUserTimezone: mock(() => Promise.resolve('Europe/London')) },
-                    },
-                });
+        it('a message goes to the coordinator when the perch channel cannot be read from the database', async () => {
+            const err = new Error('database is locked');
+            const s = scenario();
+            s.backend.wellKnownChannelId.mockImplementation(fails(err));
+            s.say(inPerch);
+            await s.finish({ error: [{ err, channelId: 'perch', msg: 'Failed to resolve the well-known perch-time channel; routing to the coordinator instead' }] });
 
-                await handler(mockMessage);
+            expect(s.events).toEqual(toChat());
+        });
 
-                const [defaultEnvelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
-                const text = defaultEnvelope.text;
-                expect(text).toContain('## Current Time');
-                expect(text).toContain('Europe/London');
-            });
+        it('a message goes to the coordinator when no channel is the perch channel', async () => {
+            const s = scenario();
+            s.backend.wellKnownChannelId.mockReturnValue(undefined);
+            s.say(inPerch);
+            await s.finish();
 
-            it('uses the message cleanContent for the perch envelope body and the recent-message ring buffer, not the raw content', async () => {
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const addRecentMessage = mock(() => undefined);
-                const ingressGate = createMockIngressGate(() => 'pass');
+            expect(s.events).toEqual(toChat());
+        });
 
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  createMockCoordinator(),
-                    inboxManager: mockInboxManager,
-                    addRecentMessage,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
+        it('a turn holds back no later message, but the outcomes wait for each other', async () => {
+            const turns = [Promise.withResolvers<TurnResult>(), Promise.withResolvers<TurnResult>()];
+            const s = scenario();
+            s.submit.mockReturnValueOnce(turns[0].promise).mockReturnValueOnce(turns[1].promise);
+            s.say(inPerch);
+            s.say({ ...inPerch, id: '2' });
+            await settle();
+            expect(s.submit).toHaveBeenCalledTimes(2);
 
-                const rawMessage = {
-                    ...mockMessage,
-                    content:      'hi <@999999999999999999> ping',
-                    cleanContent: 'hi @testuser ping',
-                } as unknown as Message;
+            turns[1].reject(new Error('Conductor is not open'));
+            await settle();
+            expect(s.toCoordinator()).toEqual([]);
 
-                await handler(rawMessage);
+            turns[0].reject(new Error('Conductor is not open'));
+            const refused = expect.objectContaining({ err: new Error('Conductor is not open') });
+            await s.finish({ error: [refused, refused] });
+            expect(s.dispatchedIds()).toEqual(['1', '2']);
+        });
 
-                const [envelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
-                expect(envelope.text).toContain('testuser: hi @testuser ping');
-                expect(addRecentMessage).toHaveBeenCalledWith('hi @testuser ping', 'user');
-            });
+        it('messages from the gate and live ones are submitted in order, although the first time zone is slow, and one that fails holds back nothing', async () => {
+            const timezones = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+            const err = new Error('database is locked');
+            const s = scenario();
+            s.loadUserTimezone.mockReturnValueOnce(timezones[0].promise).mockReturnValueOnce(timezones[1].promise);
+            s.drain(inPerch);
+            s.drain({ ...inPerch, id: '2' });
+            s.say({ ...inPerch, id: '3' });
+            await settle();
+            expect(s.submit).not.toHaveBeenCalled();
 
-            it('renders the envelope channel segment from the channel name, stamps it with the current time and passes the requesting channel id to submit', async () => {
-                jest.useFakeTimers();
-                jest.setSystemTime(new Date('2025-06-01T10:00:00.000Z'));
+            timezones[1].reject(err);
+            timezones[0].resolve('Europe/London');
+            await s.finish({ error: [expect.objectContaining({ err })] });
+            expect(s.events.filter(event => event.startsWith('perch'))).toEqual(['perch 1', 'perch 3']);
+            expect(s.dispatchedIds()).toEqual(['2']);
+        });
 
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const ingressGate = createMockIngressGate(() => 'pass');
+        it('the messages of a lost perch session go to the coordinator in order, although the first time zone is slow', async () => {
+            const timezone = Promise.withResolvers<string>();
+            const err = new Error('Conductor is not open');
+            const s = scenario();
+            s.loadUserTimezone.mockReturnValueOnce(timezone.promise);
+            s.submit.mockRejectedValue(err);
+            s.say(inPerch);
+            s.say({ ...inPerch, id: '2' });
+            await settle();
+            expect(s.toCoordinator()).toEqual([]);
 
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  createMockCoordinator(),
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                // The mock channel's own name differs from its id, so the envelope header shows
-                // which of the two the channel segment is built from.
-                const namedChannelMessage = {
-                    ...mockMessage,
-                    channel: { ...mockTextChannel, name: 'perch-time' },
-                } as unknown as Message;
-
-                await handler(namedChannelMessage);
-
-                const [envelope, submitOptions] = perchConductor.submit.mock.calls[0] as unknown as [
-                    { text: string, createdAt: Date },
-                    { priority: string, requestingChannelId?: string }
-                ];
-                expect(envelope.text).toContain('#perch-time');
-                expect(envelope.createdAt.getTime()).toBe(new Date('2025-06-01T10:00:00.000Z').getTime());
-                // The requesting channel id is what the conductor's reply routing falls back to.
-                expect(submitOptions).toEqual({ priority: 'normal', requestingChannelId: PERCH_CHANNEL_ID });
-
-                jest.useRealTimers();
-            });
-
-            it('still records inbox activity/checkpoint and addRecentMessage for a perch-channel message', async () => {
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const addRecentMessage = mock(() => undefined);
-                const ingressGate = createMockIngressGate(() => 'pass');
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  createMockCoordinator(),
-                    inboxManager: mockInboxManager,
-                    addRecentMessage,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(addRecentMessage).toHaveBeenCalledWith('Test message', 'user');
-                // No response from the perch turn — nothing to deliver, but the batch is still handled.
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledTimes(1);
-            });
-
-            it('swallows a recordHandled rejection for a perch-channel message and logs a warning, rather than throwing out of the handler', async () => {
-                const mockInboxManager = createMockInboxManager();
-                mockInboxManager.recordHandled.mockRejectedValueOnce(new Error('database unavailable'));
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const ingressGate = createMockIngressGate(() => 'pass');
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  createMockCoordinator(),
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await expect(handler(mockMessage)).resolves.toBeUndefined();
-
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledWith(PERCH_CHANNEL_ID, mockMessage.id, mockMessage.createdAt.toISOString());
-                expect(mockLogger.warn).toHaveBeenCalledWith(
-                    expect.objectContaining({ err: expect.any(Error), channelId: PERCH_CHANNEL_ID, msg: 'Failed to record handled watermark for perch-channel message' })
-                );
-            });
-
-            it('leaves a non-perch channel message routed to the coordinator, unaffected', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID); // perch channel is a DIFFERENT id from mockMessage's channel
-                const perchConductor = createFakePerchConductor({ response: 'irrelevant' });
-                const ingressGate = createMockIngressGate(() => 'pass');
-
-                const otherChannelMessage = { ...mockMessage, channel: { ...mockTextChannel, id: 'not-perch-channel' }, channelId: 'not-perch-channel' } as unknown as Message;
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:   '999999999999999999' as UserId,
-                    coordinator: mockCoordinator,
-                    ingressGate,
-                    perch:       {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(otherChannelMessage);
-
-                expect(perchConductor.submit).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-            });
-
-            it('a failed read of the perch-time channel id routes the message to the coordinator instead of dropping it', async () => {
-                const failure = new Error('database is locked');
-                const mockCoordinator = createMockCoordinator();
-                const perchConductor = createFakePerchConductor({ response: 'irrelevant' });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                const channelRegistry = {
-                    shouldProcess:      mock(() => true),
-                    wellKnownChannelId: mock(() => { throw failure; }),
-                } as unknown as ChannelRegistryManager;
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:   '999999999999999999' as UserId,
-                    coordinator: mockCoordinator,
-                    ingressGate,
-                    perch:       {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(perchConductor.submit).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
-                expect(mockLogger.error).toHaveBeenCalledWith({
-                    err:       failure,
-                    channelId: PERCH_CHANNEL_ID,
-                    msg:       'Failed to resolve the well-known perch-time channel; routing to the coordinator instead',
-                });
-            });
-
-            it('a perch-channel message buffered by the gate is NOT submitted to the perch conductor until admitted (gate runs first)', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: 'irrelevant' });
-                const ingressGate = createMockIngressGate(() => 'buffered');
-                const addRecentMessage = mock(() => undefined);
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    addRecentMessage,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(perchConductor.submit).not.toHaveBeenCalled();
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-                // The receipt-time checkpoint and idle-status ring-buffer entry still happen even though the message was buffered — they
-                // are NOT gated on admission (P12 folded gap: a message the boot sequence's replay
-                // later excludes from onDrain entirely must still get these).
-                expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
-                expect(addRecentMessage).toHaveBeenCalledWith('Test message', 'user');
-            });
-
-            it('dispatchAdmittedMessage (exported for the boot sequence\'s gate-drain callback) routes a perch-channel message the same way', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-
-                await dispatchAdmittedMessage(mockMessage, '999999999999999999' as UserId, mockCoordinator, {
-                    channelRegistry,
-                    perch: {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                expect(perchConductor.submit).toHaveBeenCalledTimes(1);
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('stamps the envelope with the author\'s stored timezone, not the process/server one', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: null });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                const loadUserTimezone = mock(async () => 'Europe/London');
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:   '999999999999999999' as UserId,
-                    coordinator: mockCoordinator,
-                    ingressGate,
-                    perch:       {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                        contextBuilder:    { loadUserTimezone },
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(loadUserTimezone).toHaveBeenCalledWith('111111111111111111');
-                const [envelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
-                expect(envelope.text).toContain('GMT'); // Europe/London: GMT in winter, GMT+1 in summer
-            });
-
-            it('a skipped perch response produces no delivery error and still advances the watermark', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' });
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledTimes(1);
-                expect(perchConductor.deliveryErrors).toEqual([]);
-                expect(mockLogger.error).not.toHaveBeenCalled();
-            });
-
-            it('accepts a queued perch response as delivered without raising the not-sent sentinel', async () => {
-                const mockInboxManager = createMockInboxManager();
-                const perchConductor = createFakePerchConductor({ response: 'Queued response' });
-                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
-                const handler = createMessageHandler({
-                    channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     createMockCoordinator(),
-                    inboxManager:    mockInboxManager,
-                    ingressGate:     createMockIngressGate(() => 'pass'),
-                    perch:           {
-                        conductor:         perchConductor, responseRouter:    {} as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(perchConductor.deliveryErrors).toEqual([]);
-                expect(perchConductor.deliveredPayloads).toEqual([{ kind: 'committed', disposition: 'queued', channelId: createChannelId('channel-1'), outboxIds: ['outbox-1'] }]);
-            });
-
-            it('a real delivery failure (not the not-sent sentinel) is logged but the watermark still advances', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const mockInboxManager = createMockInboxManager();
-                const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
-                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
-                const ingressGate = createMockIngressGate(() => 'pass');
-                spyOn(responseSenderModule, 'sendEnvelopeResponse').mockRejectedValue(new Error('Discord API down'));
-
-                const handler = createMessageHandler({
-                    channelRegistry,
-                    botUserId:    '999999999999999999' as UserId,
-                    coordinator:  mockCoordinator,
-                    inboxManager: mockInboxManager,
-                    ingressGate,
-                    perch:        {
-                        conductor:         perchConductor,
-                        responseRouter:    {} as unknown as ResponseRouter,
-                        discordCapability: {} as DiscordCapability,
-                    },
-                });
-
-                await handler(mockMessage);
-
-                expect(mockInboxManager.recordHandled).toHaveBeenCalledTimes(1);
-                expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                    channelId: PERCH_CHANNEL_ID,
-                    msg:       'Perch-channel response delivery failed',
-                }));
-            });
+            timezone.resolve('Europe/London');
+            await s.finish({ error: [expect.objectContaining({ err }), expect.objectContaining({ err })] });
+            expect(s.dispatchedIds()).toEqual(['1', '2']);
         });
     });
 });

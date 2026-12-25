@@ -40,7 +40,7 @@ export class ValidationError extends StorageError {
     }
 }
 
-/** Why the SQLite database was refused at open (#155, design §4.2). */
+/** Why the SQLite database was refused at open (#155). */
 export type DatabaseOpenRefusalReason = 'missing-file' | 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
 
 const DATABASE_OPEN_GUIDANCE = {

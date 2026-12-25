@@ -22,9 +22,9 @@ interface SetupPerchDriverParams {
     /** Optional composed perch-pause predicate, forwarded to {@link createPerchDriver}'s deps unchanged. */
     isPerchPaused?:    () => boolean
     /** Session-peers block 4: forwarded to {@link createPerchDriver} unchanged — see its own `PerchDriverDeps.timeHeader` doc. */
-    timeHeader?:       TimeHeaderProvider
+    timeHeader:        TimeHeaderProvider
     /** Slot-boundary callbacks, forwarded to {@link createPerchDriver} unchanged — see `PerchSlotHooks`. Supplied by `createPerchConductor`, so an identity-driven system-prompt reopen waits for the open slot to end. */
-    slotHooks?:        PerchSlotHooks
+    slotHooks:         PerchSlotHooks
 }
 
 /**
