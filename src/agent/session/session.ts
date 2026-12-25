@@ -20,7 +20,7 @@ import { echoedUserMessageUuids } from './result-echo';
 import type { ContextUsageSummary, SessionQuery, SessionQueryFn, SessionRole } from './types';
 
 /** Lifecycle state of a {@link SessionHandle}. */
-export type SessionState = 'opening' | 'open' | 'closed' | 'failed';
+type SessionState = 'opening' | 'open' | 'closed' | 'failed';
 
 /**
  * Adapts a raw SDK frame to the narrower observability event consumed by legacy observers.

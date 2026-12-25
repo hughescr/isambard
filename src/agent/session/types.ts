@@ -152,7 +152,7 @@ export interface TaskQueryEnvelope extends EnvelopeBase {
 }
 
 /** A host-originated envelope that opens a turn and carries no source metadata. */
-export interface HostQueryEnvelope extends EnvelopeBase, NoSource {
+interface HostQueryEnvelope extends EnvelopeBase, NoSource {
     mode: 'query'
     kind: 'perch' | 'notification' | 'catchup' | 'wrapup' | 'continuation' | 'compact'
 }

@@ -226,7 +226,7 @@ interface PendingPeerAdoption extends PendingAnnouncement {
 type PendingAdoption = PendingWakeAdoption | PendingPeerAdoption;
 
 /** Priority the host queues an envelope at: `'urgent'` before `'normal'` (design section 6). */
-export type SubmitPriority = 'urgent' | 'normal';
+type SubmitPriority = 'urgent' | 'normal';
 
 /** Options accepted by {@link Conductor.submit}. */
 export interface SubmitOptions {
@@ -253,13 +253,13 @@ export interface SubmitOptions {
 }
 
 /** Options accepted by {@link Conductor.interruptCurrent}. */
-export interface InterruptCurrentOptions {
+interface InterruptCurrentOptions {
     requestingChannelId?: ChannelId
     reason?:              string
 }
 
 /** Options accepted by {@link Conductor.shutdown}. */
-export interface ShutdownOptions {
+interface ShutdownOptions {
     turnWaitMs: number
     deadlineMs: number
 }
@@ -279,7 +279,7 @@ export interface ShutdownOptions {
  *   also used when shutdown's hard deadline closed the session on a running turn before any
  *   interrupt was sent (#120).
  */
-export type CancellationSource = 'caller_signal' | 'human_preempt' | 'human_wait' | 'compaction_ceiling' | 'interrupt_current' | 'shutdown';
+type CancellationSource = 'caller_signal' | 'human_preempt' | 'human_wait' | 'compaction_ceiling' | 'interrupt_current' | 'shutdown';
 
 /** The fields every {@link TurnResult} arm carries. */
 interface TurnResultBase {
@@ -357,7 +357,7 @@ export interface ConductorStatus {
 }
 
 /** One running turn, as {@link ConductorStatus} names it. */
-export interface TurnStatus {
+interface TurnStatus {
     kind:        TurnKind
     channelId?:  ChannelId
     envelopeId?: string
@@ -456,7 +456,7 @@ export type SendOutcome
       | { kind: 'skipped', reason: string };
 
 /** The outcome of a {@link Conductor.deliver} call. */
-export interface DeliverResult {
+interface DeliverResult {
     outcome:      'committed' | 'skipped' | 'already-committed'
     disposition?: 'sent' | 'queued'
 }

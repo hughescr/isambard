@@ -73,7 +73,7 @@ export interface LedgerWorkflowAgent {
 }
 
 /** A workflow task's shape, derived from the `workflow_progress` array of each `task_progress`. */
-export interface LedgerTaskWorkflow {
+interface LedgerTaskWorkflow {
     phases: LedgerWorkflowPhase[]
     agents: LedgerWorkflowAgent[]
 }
@@ -1207,7 +1207,7 @@ export function reduceLedger(ledger: Ledger, event: LedgerEvent): LedgerReductio
 }
 
 /** Called after every ledger change with the new ledger, the event that caused it and what it did to the tasks. */
-export type LedgerListener = (ledger: Ledger, event: LedgerEvent, taskChanges: readonly LedgerTaskChange[]) => void;
+type LedgerListener = (ledger: Ledger, event: LedgerEvent, taskChanges: readonly LedgerTaskChange[]) => void;
 
 /** Dependencies {@link createLedgerStore} needs beyond the reducer itself. */
 export interface LedgerStoreDeps {
