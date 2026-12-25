@@ -1,14 +1,10 @@
 /**
- * Process-lifecycle seams extracted from `src/index.ts` (P10): OS signal handling and the
- * Discord-reconnect recovery subscriber. Both were previously inlined in the composition root
- * with no test coverage; here they are small, injectable, unit-tested functions, and
- * `src/index.ts` becomes thin composition wiring around them.
+ * OS signal handling, as a small, injectable, unit-tested function that `src/index.ts` only wires.
  *
  * @module app/lifecycle
  */
 import type { Logger } from '@hughescr/logger';
 import type { Clock, TimerHandle } from '@/agent';
-import type { ServiceHealthChange } from '@/services';
 
 /** How much longer than `deadlineMs` the hard-exit timer waits before forcing `exit(1)` — headroom for `stop()`'s own bounded shutdown sequence to finish reporting `{ forced: true }` and unwind. */
 const HARD_EXIT_GRACE_MS = 10_000;
@@ -91,44 +87,5 @@ export function registerSignalHandlers(params: RegisterSignalHandlersParams): ()
     return () => {
         proc.off('SIGINT', sigintHandler);
         proc.off('SIGTERM', sigtermHandler);
-    };
-}
-
-/** Dependencies for {@link createDiscordRecoveryHandler}. */
-export interface CreateDiscordRecoveryHandlerParams {
-    /** Re-warms the channel-registry cache after a reconnect. */
-    warmCache:     () => Promise<void>
-    /** Submits a catch-up envelope through the conductor. */
-    submitCatchUp: () => Promise<void>
-    logger:        Pick<Logger, 'warn'>
-}
-
-/**
- * Builds the health-registry subscriber that runs Isambard's Discord-reconnect recovery phase:
- * re-warm the channel cache, then submit a catch-up envelope through the conductor. P13b: the
- * one-shot branch (recovering a stuck `processing_message` bot-state mode, then
- * `bot.triggerCatchUp()`) is gone — the conductor is the only path, and its ledger is the sole
- * writer of processing-state transitions. Catch-up on the FIRST connection is handled elsewhere
- * (`runConductorInboxInit`, run by `startSessions` in `src/app/runtime.ts` through the bot's
- * recovery adapter); this handler only fires on a later reconnect.
- * @param params See {@link CreateDiscordRecoveryHandlerParams}.
- * @returns A `ServiceHealthChange` listener, ready to pass to `healthRegistry.subscribe`.
- */
-export function createDiscordRecoveryHandler(params: CreateDiscordRecoveryHandlerParams): (change: ServiceHealthChange) => void {
-    const { warmCache, submitCatchUp, logger } = params;
-
-    return (change: ServiceHealthChange): void => {
-        if(change.service !== 'discord' || change.newState !== 'online') {
-            return;
-        }
-
-        void (async () => {
-            try {
-                await warmCache();
-                await submitCatchUp();
-            } catch (error) {
-                logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Discord recovery phase failed' });
-            }
-        })();
     };
 }

@@ -22,6 +22,7 @@ import { createDiscordBot as createRealDiscordBot, type DiscordBot, type Discord
 import { DiscordCapabilityImpl } from '@/integrations/discord/capability';
 import * as channelRegistryModule from '@/integrations/discord/channel-registry/discovery';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
+import { ResponseRouter } from '@/integrations/discord/channel-registry/response-router';
 import * as clientModule from '@/integrations/discord/client';
 import * as handlersModule from '@/integrations/discord/handlers';
 import type { InboxManager } from '@/integrations/discord/inbox';
@@ -37,6 +38,7 @@ import type { EmailSetupResult } from '@/integrations/discord/setup/email-setup'
 import * as eventHandlerSetupModule from '@/integrations/discord/setup/event-handler-setup';
 import * as perchSetupModule from '@/integrations/discord/setup/perch-setup';
 import * as presenceSetupModule from '@/integrations/discord/setup/presence-setup';
+import * as reconnectCatchupModule from '@/integrations/discord/setup/reconnect-catchup';
 import * as wakeDeliveryModule from '@/integrations/discord/setup/wake-delivery';
 import * as taskBoardSetupModule from '@/integrations/discord/task-board/setup';
 import { createChannelId, createGuildId, createUserId, type ExchangeSpeaker } from '@/integrations/discord/types';
@@ -2201,140 +2203,72 @@ describe('createDiscordBot', () => {
             expect(globalThis.__discordClient).toBe(client);
         });
 
-        test('triggerCatchUp submits a catch-up envelope through the conductor in conductor mode when unread mail remains', async () => {
-            const client = makeMockClientForConductor();
-            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
-            stubCoordinator();
-
-            const submitConductorCatchUpSpy = spyOn(catchupSetupModule, 'submitConductorCatchUp').mockResolvedValue(undefined);
-            spies.push(submitConductorCatchUpSpy);
-
-            const inboxManager = {
-                loadUnread:        mock(async () => undefined),
-                getUnreadOverview: mock(() => ({ totalUnread: 1, channels: [{ channelId: 'c1' }] })),
-                replayUnhandled:   mock(async () => []),
-                recordHandled:     mock(async () => undefined),
-                setBotUserId:      mock(() => undefined),
-            } as unknown as InboxManager;
-
-            const deps = conductorDeps();
-            const bot = createDiscordBot({
-                config:          mockConfig,
-                channelRegistry: mockChannelRegistry,
-                inboxManager,
-                ...deps,
-            });
-
-            await triggerReady(client);
-            await bot.triggerCatchUp();
-
-            expect(submitConductorCatchUpSpy).toHaveBeenCalled();
-        });
-
-        test('triggerCatchUp waits for conductor submission to finish', async () => {
-            const client = makeMockClientForConductor();
-            stubCoordinator();
-            const started = Promise.withResolvers<void>();
-            const completion = Promise.withResolvers<void>();
-            const submit = spyOn(catchupSetupModule, 'submitConductorCatchUp').mockImplementation(() => {
-                started.resolve();
-                return completion.promise;
-            });
-            spies.push(submit);
-            let totalUnread = 0;
-            const inboxManager = {
-                loadUnread:        mock(async () => undefined),
-                getUnreadOverview: mock(() => ({ totalUnread, channels: totalUnread > 0 ? [{ channelId: 'c1' }] : [] })),
-                replayUnhandled:   mock(async () => []),
-                recordHandled:     mock(async () => undefined),
-                setBotUserId:      mock(() => undefined),
-            } as unknown as InboxManager;
-            const bot = createDiscordBot({
-                config:          mockConfig,
-                client,
-                channelRegistry: mockChannelRegistry,
-                inboxManager,
-                ...conductorDeps(),
-            });
-            await triggerReady(client);
-            totalUnread = 1;
-
-            const catchingUp = bot.triggerCatchUp();
-            await started.promise;
-            try {
-                await expectPromiseToRemainPending(catchingUp);
-            } finally {
-                completion.resolve();
+        describe('the catch-up after a new connection', () => {
+            /** A bot on a client that is ready, with what it gave to `setupReconnectCatchUp`. */
+            async function readyBot(overrides: Partial<TestBotOptions> = {}) {
+                const client = makeMockClientForConductor();
+                stubCoordinator();
+                const setup = spyOn(reconnectCatchupModule, 'setupReconnectCatchUp').mockReturnValue(undefined);
+                const recovery = Promise.withResolvers<void>();
+                const recover = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockReturnValue(recovery.promise);
+                spies.push(setup, recover);
+                const options: TestBotOptions = {
+                    config:          mockConfig,
+                    client,
+                    channelRegistry: mockChannelRegistry,
+                    inboxManager:    {} as unknown as InboxManager,
+                    ...conductorDeps(),
+                    ...overrides,
+                };
+                createDiscordBot(options);
+                const starting = triggerReady(client);
+                return { client, setup, recover, recovery, options, starting };
             }
-            await catchingUp;
-            expect(submit).toHaveBeenCalledTimes(1);
-        });
 
-        test('triggerCatchUp does NOT submit a catch-up envelope on a reconnect with no unread mail (mirrors the legacy branch\'s shouldStartCatchUp gate)', async () => {
-            const client = makeMockClientForConductor();
-            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
-            stubCoordinator();
+            test('waits until the boot recovery has ended', async () => {
+                const { setup, recover, recovery, starting } = await readyBot();
+                await flushMicrotasks(50);
+                expect(recover).toHaveBeenCalledTimes(1);
+                await expectPromiseToRemainPending(setup.mock.calls[0][0].recovered);
 
-            const submitConductorCatchUpSpy = spyOn(catchupSetupModule, 'submitConductorCatchUp').mockResolvedValue(undefined);
-            spies.push(submitConductorCatchUpSpy);
-
-            const inboxManager = {
-                loadUnread:        mock(async () => undefined),
-                getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })),
-                replayUnhandled:   mock(async () => []),
-                recordHandled:     mock(async () => undefined),
-                setBotUserId:      mock(() => undefined),
-            } as unknown as InboxManager;
-
-            const deps = conductorDeps();
-            const bot = createDiscordBot({
-                config:          mockConfig,
-                channelRegistry: mockChannelRegistry,
-                inboxManager,
-                ...deps,
+                recovery.resolve();
+                await starting;
+                await expect(setup.mock.calls[0][0].recovered).resolves.toBeUndefined();
             });
 
-            await triggerReady(client);
-            await bot.triggerCatchUp();
+            test('searches with the bot\'s own parts, and submits through the conversation session', async () => {
+                const timeHeader = (): string => 'now';
+                const discordCapability = {} as unknown as DiscordBotOptions['discordCapability'];
+                const { client, setup, recovery, options, starting } = await readyBot({ timeHeader, discordCapability });
+                recovery.resolve();
+                await starting;
+                const failure = new Error('the session is closed');
+                const submit = spyOn(catchupSetupModule, 'submitConductorCatchUp').mockRejectedValue(failure);
+                spies.push(submit);
 
-            expect(inboxManager.loadUnread).toHaveBeenCalled();
-            expect(submitConductorCatchUpSpy).not.toHaveBeenCalled();
-        });
-
-        test('triggerCatchUp in conductor mode swallows and logs a reconnect-trigger failure (e.g. loadUnread rejects), never rejecting the caller', async () => {
-            const client = makeMockClientForConductor();
-            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
-            stubCoordinator();
-
-            const submitConductorCatchUpSpy = spyOn(catchupSetupModule, 'submitConductorCatchUp').mockResolvedValue(undefined);
-            spies.push(submitConductorCatchUpSpy);
-            const warnSpy = spyOn(loggerModule.logger, 'warn');
-            spies.push(warnSpy);
-
-            const loadUnreadError = new Error('Discord search 500');
-            const inboxManager = {
-                loadUnread:        mock(async () => { throw loadUnreadError; }),
-                getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })),
-                replayUnhandled:   mock(async () => []),
-                recordHandled:     mock(async () => undefined),
-                setBotUserId:      mock(() => undefined),
-            } as unknown as InboxManager;
-
-            const deps = conductorDeps();
-            const bot = createDiscordBot({
-                config:          mockConfig,
-                channelRegistry: mockChannelRegistry,
-                inboxManager,
-                ...deps,
+                expect(setup).toHaveBeenCalledTimes(1);
+                const [params] = setup.mock.calls[0];
+                expect(params.client).toBe(client);
+                expect(params.inboxManager).toBe(options.inboxManager!);
+                expect(params.channelRegistry).toBe(mockChannelRegistry);
+                await expect(params.submitCatchUp()).rejects.toBe(failure);
+                expect(submit.mock.calls).toEqual([[{
+                    inboxManager:          options.inboxManager!,
+                    conversationConductor: options.conversationConductor!,
+                    responseRouter:        expect.any(ResponseRouter),
+                    client,
+                    rateLimiter:           expect.any(DiscordRateLimiter),
+                    discordCapability,
+                    timeHeader,
+                }]]);
             });
 
-            await triggerReady(client);
-            await expect(bot.triggerCatchUp()).resolves.toBeUndefined();
+            test.each(['inboxManager', 'conversationConductor'] as const)('is not set up without %s', async (missing) => {
+                const { setup, recovery, starting } = await readyBot({ [missing]: undefined });
+                recovery.resolve();
+                await starting;
 
-            expect(submitConductorCatchUpSpy).not.toHaveBeenCalled();
-            expect(warnSpy).toHaveBeenCalledWith({
-                error: 'Discord search 500',
-                msg:   'Reconnect catch-up trigger failed',
+                expect(setup).not.toHaveBeenCalled();
             });
         });
 

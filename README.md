@@ -420,6 +420,7 @@ src/
 │   │   │   ├── presence-setup.ts          # Presence manager, per-session status generators, ledger subscriptions + synopsis attachment
 │   │   │   ├── perch-setup.ts             # Perch conductor driver + scheduler configuration
 │   │   │   ├── catchup-setup.ts           # Boot-time inbox init and merged conductor catch-up envelope submission
+│   │   │   ├── reconnect-catchup.ts       # Search for the messages missed while the Discord connection was lost
 │   │   │   ├── coordinator-setup.ts       # MessageCoordinator wiring to the conversation conductor; attachment processing
 │   │   │   ├── conductor-processor.ts     # Bridges the conversation conductor onto MessageProcessor
 │   │   │   ├── discord-envelope-provider.ts # Builds the platform-agnostic DiscordEnvelopeInput a Discord turn hands to the conductor
@@ -461,6 +462,7 @@ src/
 │   │   │   ├── config.ts             # InboxConfig schema with defaults
 │   │   │   ├── checkpoint-manager.ts # CheckpointManager: last-seen timestamps per channel
 │   │   │   ├── inbox-manager.ts      # InboxManager: unread queue + startup catch-up loading
+│   │   │   ├── seen-messages.ts      # SeenMessages: ids of the messages that Izzy got another way
 │   │   │   └── index.ts              # Public exports
 │   │   └── attachments/             # Image fetching, conversion, and formatting
 │   │       ├── types.ts             # AttachmentMetadata, FetchedImage, StoredAttachment types
@@ -582,7 +584,7 @@ src/
 │   ├── runtime.ts                   # createSessionSupervisor + startSessions: opens both conductors, cross-session shutdown, boot recovery (#41)
 │   ├── quota-poller.ts              # createQuotaPoller: process-wide vendor quota polling lifecycle and ledger fan-out (wire parsing lives in src/integrations/utraque + src/integrations/anthropic, #46)
 │   ├── startup-chain.ts             # createStartupChain: single-flight guard so a repeated app.start() never reruns startSessions (#113)
-│   ├── lifecycle.ts                 # Process-lifecycle seams: signal handlers, Discord recovery handler
+│   ├── lifecycle.ts                 # Signal handlers
 │   ├── hot-reload-guard.ts          # Hot-reload guard for the composition root (survives Bun --hot)
 │   └── index.ts                     # Composition-root barrel: re-exports every factory above
 ├── errors/                          # Centralized error hierarchy

@@ -31,9 +31,7 @@ export {
 } from './runtime';
 export {
     registerSignalHandlers,
-    createDiscordRecoveryHandler,
-    type RegisterSignalHandlersParams,
-    type CreateDiscordRecoveryHandlerParams
+    type RegisterSignalHandlersParams
 } from './lifecycle';
 export {
     registerHotReloadInstance,

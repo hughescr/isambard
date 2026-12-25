@@ -1,12 +1,10 @@
 /**
  * Tests for src/app/lifecycle.ts (P10): `registerSignalHandlers` (SIGINT/SIGTERM registered
- * once, idempotent on a repeated signal, bounded by a deadline+grace hard-exit timer) and
- * `createDiscordRecoveryHandler` (the Discord-reconnect recovery subscriber — P13b: the conductor
- * is the only path, so the one-shot `mode`/`botStateManager`/`bot` branch is gone).
+ * once, idempotent on a repeated signal, bounded by a deadline+grace hard-exit timer).
  */
 import { describe, test, expect, mock, jest, beforeEach, afterEach } from 'bun:test';
 import { FakeClock } from '../../helpers/fake-clock';
-import { registerSignalHandlers, createDiscordRecoveryHandler } from '@/app/lifecycle';
+import { registerSignalHandlers } from '@/app/lifecycle';
 
 /** A fake `process` cast to exactly the shape `registerSignalHandlers` depends on. */
 interface FakeProcess extends Pick<NodeJS.Process, 'on' | 'off'> {
@@ -224,108 +222,5 @@ describe('registerSignalHandlers', () => {
 
         expect(exit).toHaveBeenCalledWith(0);
         expect(clock.pending()).toBe(0);
-    });
-});
-
-describe('createDiscordRecoveryHandler', () => {
-    afterEach(() => {
-        jest.restoreAllMocks();
-    });
-
-    test('ignores a change for a service other than discord', async () => {
-        const warmCache = mock(async () => undefined);
-        const submitCatchUp = mock(async () => undefined);
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger: makeFakeLogger() });
-
-        handler({ service: 'email', newState: 'online' } as never);
-        await Promise.resolve();
-
-        expect(warmCache).not.toHaveBeenCalled();
-    });
-
-    test('ignores a discord change that is not "online"', async () => {
-        const warmCache = mock(async () => undefined);
-        const submitCatchUp = mock(async () => undefined);
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger: makeFakeLogger() });
-
-        handler({ service: 'discord', newState: 'offline' } as never);
-        await Promise.resolve();
-
-        expect(warmCache).not.toHaveBeenCalled();
-    });
-
-    test('warms the cache then submits a catch-up envelope through the conductor', async () => {
-        const warmCache = mock(async () => undefined);
-        const submitCatchUp = mock(async () => undefined);
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger: makeFakeLogger() });
-
-        handler({ service: 'discord', newState: 'online' } as never);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(warmCache).toHaveBeenCalledTimes(1);
-        expect(submitCatchUp).toHaveBeenCalledTimes(1);
-        const warmOrder = warmCache.mock.invocationCallOrder[0];
-        const submitOrder = submitCatchUp.mock.invocationCallOrder[0];
-        expect(warmOrder).toBeLessThan(submitOrder);
-    });
-
-    test('a failure during recovery is caught and logged, never thrown', async () => {
-        const warmCache = mock(async () => {
-            throw new Error('cache warm failed');
-        });
-        const submitCatchUp = mock(async () => undefined);
-        const logger = makeFakeLogger();
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger });
-
-        expect(() => {
-            handler({ service: 'discord', newState: 'online' } as never);
-        }).not.toThrow();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(logger.warn).toHaveBeenCalledWith({
-            error: 'cache warm failed',
-            msg:   'Discord recovery phase failed',
-        });
-        expect(submitCatchUp).not.toHaveBeenCalled();
-    });
-
-    test('logs the string form of a non-Error failure', async () => {
-        const warmCache = mock(async () => {
-            throw 503;
-        });
-        const submitCatchUp = mock(async () => undefined);
-        const logger = makeFakeLogger();
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger });
-
-        handler({ service: 'discord', newState: 'online' } as never);
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(logger.warn).toHaveBeenCalledWith({
-            error: '503',
-            msg:   'Discord recovery phase failed',
-        });
-    });
-
-    test('catches and logs a catch-up submission failure', async () => {
-        const warmCache = mock(async () => undefined);
-        const submitCatchUp = mock(async () => {
-            throw new Error('catch-up failed');
-        });
-        const logger = makeFakeLogger();
-        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger });
-
-        handler({ service: 'discord', newState: 'online' } as never);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(logger.warn).toHaveBeenCalledWith({
-            error: 'catch-up failed',
-            msg:   'Discord recovery phase failed',
-        });
     });
 });

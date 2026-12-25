@@ -1517,6 +1517,7 @@ describe('Discord Event Handlers', () => {
             it('should call updateChannelMetadata when inboxManager provided and shouldRespond is true', async () => {
                 const mockUpdateChannelMetadata = mock(() => undefined);
                 const mockInboxManager = {
+                    noteSeen:              mock(() => undefined),
                     updateChannelMetadata: mockUpdateChannelMetadata,
                     recordActivity:        mock(async () => undefined),
                 } as unknown as InboxManager;
@@ -1550,6 +1551,7 @@ describe('Discord Event Handlers', () => {
             ])('falls back to the channel ID when the channel name is %s string', async (_label, blankName) => {
                 const mockUpdateChannelMetadata = mock(() => undefined);
                 const mockInboxManager = {
+                    noteSeen:              mock(() => undefined),
                     updateChannelMetadata: mockUpdateChannelMetadata,
                     recordActivity:        mock(async () => undefined),
                 } as unknown as InboxManager;
@@ -1574,6 +1576,7 @@ describe('Discord Event Handlers', () => {
             ])('passes a non-blank channel name through untouched, %s', async (_label, channelName) => {
                 const mockUpdateChannelMetadata = mock(() => undefined);
                 const mockInboxManager = {
+                    noteSeen:              mock(() => undefined),
                     updateChannelMetadata: mockUpdateChannelMetadata,
                     recordActivity:        mock(async () => undefined),
                 } as unknown as InboxManager;
@@ -1592,8 +1595,68 @@ describe('Discord Event Handlers', () => {
                 expect(mockUpdateChannelMetadata).toHaveBeenCalledWith(createChannelId('333333333333333333'), channelName, '222222222222222222');
             });
 
-            it('should propagate a recordActivity rejection out of the handler (the receipt-time checkpoint is awaited)', async () => {
+            it.each([
+                ['a message that the handler still filters', false],
+                ['a message from a bot, which it then ignores', true],
+            ])('tells the inbox before anything else that it saw %s', async (_label, isBot) => {
+                const noteSeen = mock(() => undefined);
+                const forgetSeen = mock(() => undefined);
+                const filtering = Promise.withResolvers<boolean>();
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess: mock(() => filtering.promise) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    inboxManager:    { noteSeen, forgetSeen } as unknown as InboxManager,
+                });
+
+                const handled = handler({ ...mockMessage, author: { ...mockMessage.author, bot: isBot } } as unknown as Message);
+
+                expect(noteSeen.mock.calls as unknown[][]).toEqual([[createChannelId('333333333333333333'), mockMessage.id]]);
+                filtering.resolve(false);
+                await handled;
+                expect(forgetSeen).not.toHaveBeenCalled();
+            });
+
+            it('keeps a dispatched message noted when the dispatch fails', async () => {
+                const forgetSeen = mock(() => undefined);
+                const coordinator = createMockCoordinator();
+                coordinator.handleMessage = mock(() => {
+                    throw new Error('dispatch failed');
+                });
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator,
+                    inboxManager:    {
+                        noteSeen:              mock(() => undefined),
+                        forgetSeen,
+                        updateChannelMetadata: mock(() => undefined),
+                        recordActivity:        mock(async () => undefined),
+                    } as unknown as InboxManager,
+                });
+
+                await expect(handler(mockMessage)).rejects.toThrow('dispatch failed');
+                expect(forgetSeen).not.toHaveBeenCalled();
+            });
+
+            it('passes on a failure before the dispatch when there is no inbox', async () => {
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess: mock(() => Promise.reject(new Error('registry unavailable'))) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                });
+
+                await expect(handler(mockMessage)).rejects.toThrow('registry unavailable');
+            });
+
+            it('should propagate a recordActivity rejection out of the handler (the receipt-time checkpoint is awaited), and take back that Izzy saw the message', async () => {
+                const forgetSeen = mock(() => undefined);
                 const mockInboxManager = {
+                    noteSeen:              mock(() => undefined),
+                    forgetSeen,
                     updateChannelMetadata: mock(() => undefined),
                     recordActivity:        mock(() => Promise.reject(new Error('inbox unavailable'))),
                 } as unknown as InboxManager;
@@ -1614,6 +1677,7 @@ describe('Discord Event Handlers', () => {
 
                 expect(mockInboxManager.recordActivity).toHaveBeenCalledTimes(1);
                 expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+                expect(forgetSeen.mock.calls as unknown[][]).toEqual([[createChannelId('333333333333333333'), mockMessage.id]]);
             });
         });
 
@@ -1671,6 +1735,7 @@ describe('Discord Event Handlers', () => {
         describe('ingress gate integration (conductor mode)', () => {
             function createMockInboxManager() {
                 return {
+                    noteSeen:              mock(() => undefined),
                     updateChannelMetadata: mock(() => undefined),
                     recordActivity:        mock(async () => undefined),
                 } as unknown as InboxManager & { recordActivity: ReturnType<typeof mock> };
@@ -1829,6 +1894,7 @@ describe('Discord Event Handlers', () => {
 
             function createMockInboxManager() {
                 return {
+                    noteSeen:              mock(() => undefined),
                     updateChannelMetadata: mock(() => undefined),
                     recordActivity:        mock(async () => undefined),
                     recordHandled:         mock(async () => undefined),

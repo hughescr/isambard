@@ -71,8 +71,8 @@ function logUnhandledInboxInitializationError(error: unknown): void {
 /**
  * The Discord-facing dependencies {@link submitAndDeliverConductorEnvelope} and
  * {@link submitConductorCatchUp} need to submit an envelope to the conductor and deliver its
- * response — shared by {@link runConductorInboxInit} (boot-time replay/catch-up) and `bot.ts`'s
- * `triggerCatchUp` (a live Discord-reconnect catch-up), so both paths submit and deliver through
+ * response — shared by {@link runConductorInboxInit} (boot-time replay/catch-up) and the catch-up
+ * after a new connection (`setup/reconnect-catchup.ts`), so both paths submit and deliver through
  * the exact same code rather than two independently-maintained copies.
  */
 export interface SubmitConductorEnvelopeDeps {
@@ -149,10 +149,8 @@ export interface SubmitConductorCatchUpParams extends SubmitConductorEnvelopeDep
 }
 
 /**
- * Builds and submits a catch-up envelope through the conductor — used both by
- * {@link runConductorInboxInit} at boot (when unread mail remains after replay) and by `bot.ts`'s
- * `triggerCatchUp` (a live Discord-reconnect catch-up), so a conductor-mode catch-up always goes
- * through this one path.
+ * Builds and submits the catch-up envelope after a new connection to Discord (see
+ * `setup/reconnect-catchup.ts`). At boot, {@link runConductorInboxInit} submits its own, merged one.
  * @param params See {@link SubmitConductorCatchUpParams}.
  */
 export async function submitConductorCatchUp(params: SubmitConductorCatchUpParams): Promise<void> {
@@ -167,7 +165,7 @@ export async function submitConductorCatchUp(params: SubmitConductorCatchUpParam
         timeHeader:   timeHeader(),
     });
     // With no lost tasks passed, only unread mail makes a catch-up wake; the one caller
-    // (`bot.ts`'s `triggerCatchUp`) checks `totalUnread > 0` first. Before the envelope
+    // (`setup/reconnect-catchup.ts`) checks `totalUnread > 0` first. Before the envelope
     // contracts (#60) the conductor's own submit() threw here instead.
     if(envelope.mode === 'append') {
         throw new InvariantViolationError('submitConductorCatchUp', 'called with no unread mail — a catch-up with nothing unread opens no turn, so there is nothing to submit');

@@ -13,7 +13,7 @@ import { systemClock, type Conductor } from '@/agent';
 import { createBootRecoveryRuntime } from '@/app/runtime';
 import type { ChannelRegistryManager, ResponseRouter } from '@/integrations/discord/channel-registry';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
-import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
+import { InboxManager, type ConnectionLoss } from '@/integrations/discord/inbox/inbox-manager';
 import { createIngressGate } from '@/integrations/discord/ingress-gate';
 import { createMessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
@@ -351,6 +351,173 @@ describe('messages found again after a restart', () => {
             await inbox.markChannelRead(general);
 
             expect(await new CheckpointManager({ store }).load(general)).toMatchObject({ guildId });
+        });
+    });
+
+    describe('messages missed while the connection to Discord was lost', () => {
+        /** A message `secondsAgo` seconds before now; a gap below 10 seconds is short (`minGapDurationMs`). */
+        const ago = (secondsAgo: number, channelId = general): PostedMessage => post(HOUR_MS - (secondsAgo * 1000), { channelId });
+
+        const unreadIds = (inbox: InboxManager): string[] => inbox.getChannelMessages(general).map(message => message.id);
+
+        /** `message` arrives live, through the message handler. */
+        async function receiveLive(inbox: InboxManager, message: PostedMessage): Promise<void> {
+            inbox.noteSeen(message.channelId, message.id);
+            await receive(inbox, message);
+        }
+
+        /** The connection is lost `secondsAgo` seconds before now. */
+        async function lose(inbox: InboxManager, secondsAgo: number): Promise<ConnectionLoss> {
+            return { at: ago(secondsAgo).createdAt, positions: await inbox.readPositions() };
+        }
+
+        test('are found in a short gap, although a live message has moved the position past them; that message is not listed', async () => {
+            const inbox = start();
+            const [answered, missed, live] = [ago(6), ago(5), ago(3)];
+            await receiveLive(inbox, answered);
+            // The loss was noticed only after the message was sent.
+            const loss = await lose(inbox, 4);
+            discord.push(missed);
+            await receiveLive(inbox, live);
+
+            expect(await inbox.loadUnread(loss)).toBe(1);
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('the positions are the last-seen times of all channels', async () => {
+            const inbox = start();
+            const [first, second] = [ago(5), ago(4, other)];
+            await receive(inbox, first, second);
+
+            expect(await inbox.readPositions()).toEqual(new Map([[general, first.createdAt.toISOString()], [other, second.createdAt.toISOString()]]));
+        });
+
+        test('are found from the loss on in a channel that had no position then, also when a live message created one since', async () => {
+            const inbox = start();
+            const loss = await lose(inbox, 5);
+            const missed = ago(4);
+            discord.push(ago(6), missed);
+            await receiveLive(inbox, ago(3));
+
+            expect(await inbox.loadUnread(loss)).toBe(1);
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('are found from the saved position on when it is older than the loss and could not be read then', async () => {
+            const inbox = start();
+            const [answered, missed] = [ago(6), ago(5)];
+            await receiveLive(inbox, answered);
+            discord.push(missed);
+
+            expect(await inbox.loadUnread({ at: ago(4).createdAt, positions: new Map() })).toBe(1);
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('are not searched at a start in a channel without a position: its reading starts now', async () => {
+            const inbox = start();
+            discord.push(ago(4));
+
+            expect(await inbox.loadUnread()).toBe(0);
+            expect(channelRequests).toEqual([]);
+        });
+
+        test('a message that arrives live after the search found it leaves the unread mail', async () => {
+            const inbox = start();
+            await receiveLive(inbox, ago(60));
+            const [missed, late] = [ago(50), ago(1)];
+            discord.push(missed, late);
+            await inbox.loadUnread();
+            inbox.noteSeen(general, late.id);
+
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('are added to the mail that is still unread, and what is listed or read already is not added again', async () => {
+            const inbox = start();
+            await receiveLive(inbox, ago(60));
+            const [read, unread, missed] = [ago(50), ago(40), ago(30)];
+            discord.push(read, unread);
+            const loss = await lose(inbox, 55);
+            await inbox.loadUnread(loss);
+            await inbox.markAsRead(general, [read.id]);
+            discord.push(missed);
+
+            expect(await inbox.loadUnread(loss)).toBe(1);
+            expect(unreadIds(inbox)).toEqual([unread.id, missed.id]);
+        });
+
+        test('are not listed when the replay already gave them to Izzy', async () => {
+            const inbox = start();
+            await receiveLive(inbox, ago(60));
+            const [replayed, missed] = [ago(50), ago(40)];
+            discord.push(replayed, missed);
+            inbox.markReplayed(general, new Set([replayed.id]));
+            await inbox.loadUnread();
+
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('a search that failed starts at the same place the next time, and only then', async () => {
+            const inbox = start();
+            await receiveLive(inbox, ago(60));
+            const missed = ago(50);
+            discord.push(missed);
+            messageErrors.set(general, new Error('no network'));
+            expect(await inbox.loadUnread()).toBe(0);
+            await receiveLive(inbox, ago(2));
+            messageErrors.clear();
+            channelRequests = [];
+
+            // The later position at the second loss does not hide the message.
+            expect(await inbox.loadUnread(await lose(inbox, 1))).toBe(1);
+            expect(unreadIds(inbox)).toEqual([missed.id]);
+            expect(channelRequests).toEqual([general]);
+
+            await inbox.loadUnread();
+            expect(channelRequests).toEqual([general]);
+        });
+
+        test('a live message is not listed after any number of messages in another channel', async () => {
+            const inbox = start();
+            await receiveLive(inbox, ago(60));
+            const loss = await lose(inbox, 55);
+            await receiveLive(inbox, ago(50));
+            for(let id = 0; id < 1001; id += 1) {
+                inbox.noteSeen(other, String(id));
+            }
+
+            expect(await inbox.loadUnread(loss)).toBe(0);
+        });
+
+        test('a live message is not listed for as long as a search can find it', async () => {
+            const inbox = start();
+            const loss = await lose(inbox, 60);
+            await receiveLive(inbox, ago(0));
+            // A search goes back seven days (`maxCatchUpAgeDays`).
+            jest.setSystemTime(ago(0).createdAt.getTime() + (7 * DAY_MS) - 2);
+            inbox.noteSeen(other, '1');
+
+            expect(await inbox.loadUnread(loss)).toBe(0);
+            expect(channelRequests).toEqual([general]);
+        });
+
+        test.each(['before', 'after'])('a live message whose receipt fails %s the search found it is unread mail', async (when) => {
+            const inbox = start();
+            const loss = await lose(inbox, 5);
+            const [live, failing] = [ago(4), ago(3)];
+            await receiveLive(inbox, live);
+            discord.push(failing);
+            inbox.noteSeen(general, failing.id);
+            if(when === 'before') {
+                inbox.forgetSeen(general, failing.id);
+            }
+            expect(await inbox.loadUnread(loss)).toBe(when === 'before' ? 1 : 0);
+            if(when === 'after') {
+                expect(unreadIds(inbox)).toEqual([]);
+                inbox.forgetSeen(general, failing.id);
+            }
+
+            expect(unreadIds(inbox)).toEqual([failing.id]);
         });
     });
 

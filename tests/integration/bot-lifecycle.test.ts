@@ -135,9 +135,9 @@ describe('Bot Lifecycle Integration', () => {
 
         // Mock Discord Bot
         mockDiscordBot = {
-            start:          mock(async () => undefined),
-            stop:           mock(async () => undefined),
-            triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+            start: mock(async () => undefined),
+            stop:  mock(async () => undefined),
+            ...pendingSessionHost(),
         };
 
         // Mock ChannelRegistryBackend and ChannelRegistryManager
@@ -673,8 +673,8 @@ describe('Bot Lifecycle Integration', () => {
                 start: mock(async () => {
                     throw new Error('Login failed');
                 }),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                stop: mock(async () => undefined),
+                ...pendingSessionHost(),
             };
 
             spies.push(
@@ -848,9 +848,9 @@ describe('Bot Lifecycle Integration', () => {
                     throw constructionFailure;
                 }
                 const bot: DiscordBot = {
-                    start:          mock(async () => undefined),
-                    stop:           mock(async () => undefined),
-                    triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                    start: mock(async () => undefined),
+                    stop:  mock(async () => undefined),
+                    ...pendingSessionHost(),
                 };
                 bots.push(bot);
                 return bot;
@@ -1132,9 +1132,9 @@ describe('Bot Lifecycle Integration', () => {
             let configLoads = 0;
             const createBot = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
                 const bot: DiscordBot = {
-                    start:          mock(async () => undefined),
-                    stop:           mock(async () => undefined),
-                    triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                    start: mock(async () => undefined),
+                    stop:  mock(async () => undefined),
+                    ...pendingSessionHost(),
                 };
                 bots.push(bot);
                 return bot;

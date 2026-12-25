@@ -634,7 +634,8 @@ export async function dispatchAdmittedMessage(
 export function createMessageHandler(options: MessageHandlerOptions): (message: Message) => Promise<void> {
     const { botUserId, channelRegistry, addRecentMessage, coordinator, questionRegistry, answerClassifier, inboxManager, dmTracker, ingressGate, perch } = options;
 
-    return async (message: Message) => {
+    /** Everything before the dispatch. Returns whether to dispatch the message now. */
+    async function receive(message: Message): Promise<boolean> {
         logger.debug({
             authorId:  message.author.id,
             channelId: message.channel.id,
@@ -644,7 +645,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
 
         // Check if message should be ignored
         if(shouldIgnoreMessage(message, botUserId)) {
-            return;
+            return false;
         }
 
         // Determine response context
@@ -659,7 +660,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         if(questionRegistry && answerClassifier) {
             const handled = await handlePendingQuestion(message, questionRegistry, answerClassifier, isMention);
             if(handled) {
-                return;
+                return false;
             }
         }
 
@@ -673,7 +674,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         });
 
         if(!shouldRespond) {
-            return;
+            return false;
         }
 
         // Track DM channel if this is a DM message
@@ -706,12 +707,27 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         refreshInboxChannelMetadata(message, inboxManager);
         addRecentMessage?.(message.cleanContent, 'user');
 
-        if(ingressGate.admit(message) !== 'pass') {
-            return;
+        return ingressGate.admit(message) === 'pass';
+    }
+
+    return async (message: Message) => {
+        const channelId = createChannelId(message.channel.id);
+        // Before the first await, and also for a message that is then ignored: a catch-up search
+        // that finds this message must not list it as missed.
+        inboxManager?.noteSeen(channelId, message.id);
+        let dispatchNow: boolean;
+        try {
+            dispatchNow = await receive(message);
+        } catch (err) {
+            // Izzy does not get it from here, so a search must be able to list it.
+            inboxManager?.forgetSeen(channelId, message.id);
+            throw err;
         }
 
-        await dispatchAdmittedMessage(message, botUserId, coordinator, {
-            channelRegistry, inboxManager, perch,
-        });
+        if(dispatchNow) {
+            await dispatchAdmittedMessage(message, botUserId, coordinator, {
+                channelRegistry, inboxManager, perch,
+            });
+        }
     };
 }

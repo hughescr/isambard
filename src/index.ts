@@ -5,7 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
@@ -1134,11 +1134,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     }));
     registerCleanup({ name: 'health notification subscription', run: unsubscribeHealthNotifications });
 
-    // Subscribe to health changes: run recovery phase when Discord reconnects.
-    // Registered inside app.start() AFTER bot.start() so it only fires on reconnects.
-    // Catch-up on first connection is handled by startSessions -> the bot's recovery adapter.
-    let unsubscribeDiscordRecovery: (() => void) | undefined;
-
     // Wire discordReconnectFn now that bot is available.
     discordReconnectFn = async () => {
         await bot.start();
@@ -1190,18 +1185,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 });
                 discordReconnectionLoop.start();
             }
-
-            // Register recovery subscriber now — after initial bot.start() — so it only fires on reconnects.
-            // Catch-up on first connection is handled by startSessions -> the bot's recovery
-            // adapter (runConductorInboxInit). P10: extracted to src/app/lifecycle.ts's createDiscordRecoveryHandler,
-            // tested in isolation there — this is thin wiring only. P13b: the one-shot branch
-            // (botStateManager/bot) is gone from CreateDiscordRecoveryHandlerParams — the
-            // conductor's submitCatchUp is the only recovery path now.
-            unsubscribeDiscordRecovery = healthRegistry.subscribe(createDiscordRecoveryHandler({
-                warmCache:     () => discordInfra.channelRegistry.warmCache(),
-                submitCatchUp: () => bot.triggerCatchUp(),
-                logger,
-            }));
 
             // Start email listener (independent of Discord — email works even if Discord is offline)
             if(emailSetup) {
@@ -1273,7 +1256,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'health notification subscription', run: unsubscribeHealthNotifications, onFailure: 'propagate' },
                 { name: 'health outage coalescer', run: () => healthOutageCoalescer.stop(), onFailure: 'propagate' },
                 { name: 'notification bridge', run: () => notificationBridge.detach(), onFailure: 'propagate' },
-                { name: 'Discord recovery subscription', run: () => unsubscribeDiscordRecovery?.(), onFailure: 'propagate' },
                 { name: 'Discord reconnect subscription', run: unsubscribeDiscordReconnect, onFailure: 'propagate' },
                 { name: 'email reconnect subscription', run: () => unsubscribeEmailReconnect?.(), onFailure: 'propagate' },
                 { name: 'Bluesky reconnect subscription', run: () => unsubscribeBskyReconnect?.(), onFailure: 'propagate' },

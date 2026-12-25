@@ -14,12 +14,14 @@ import { callSdkTool } from '../helpers/sdk-mcp-client';
 import { mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger, mockQuery, textContent } from '../setup';
 import * as pluginLoader from '@/agent/plugin-loader';
-import { createChannelId } from '@/agent/types';
+import { createChannelId, type ChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
 import { sessionConfigSchema, type Config } from '@/config/schemas';
 import { createApp, type App } from '@/index';
 import { ChannelRegistryBackend } from '@/integrations/discord';
 import * as discordClientModule from '@/integrations/discord/client';
+import { InboxManager } from '@/integrations/discord/inbox';
+import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import * as registerCommandsModule from '@/integrations/discord/register-commands';
 import { createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
 import { OutboxBackend } from '@/services';
@@ -84,6 +86,8 @@ function fakeDiscord() {
     const posts: { channel: string, content: string }[] = [];
     // Runs before each post is accepted; a test replaces it to hold a post back, or to refuse it.
     const gate = { accept: async (): Promise<void> => undefined };
+    // Every message that Craig wrote, oldest first, whether or not Izzy received it.
+    const history: { id: string, channelId: string }[] = [];
     const channelOf = (id: string) => ({
         id,
         type:        1,
@@ -100,7 +104,12 @@ function fakeDiscord() {
             return { id: `post-${posts.length}`, channelId: id, createdAt: new Date() };
         },
         sendTyping: async () => undefined,
-        messages:   { fetch: async () => new Map() },
+        messages:   {
+            fetch: async ({ before }: { before: string }) => new Map(history
+                .filter(message => message.channelId === id && BigInt(message.id) < BigInt(before))
+                .toReversed()
+                .map(message => [message.id, message])),
+        },
     });
     const channels = new Map<string, ReturnType<typeof channelOf>>([DM, ADMIN].map(id => [String(id), channelOf(id)]));
     const server = { id: HOME, name: 'Home' };
@@ -122,15 +131,10 @@ function fakeDiscord() {
         users:    { fetch: async () => ({ createDM: async () => channels.get(DM) }) },
     });
     const places = { dm: { channel: channels.get(DM)!, guild: null }, garden: { channel: garden, guild: server }, thread: { channel: thread, guild: server } };
-    return {
-        client: client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
-        events: client as EventEmitter,
-        posts,
-        gate,
-        hanging,
-        /** Craig writes `content` to Izzy, in their direct-message channel unless `place` says otherwise. */
-        say:    (content: string, place: keyof typeof places = 'dm') => client.emit('messageCreate', {
-            id:               '700000000000000009',
+    /** Craig writes `content`, in their direct-message channel unless `place` says otherwise, and Izzy does not receive it. */
+    const write = (content: string, place: keyof typeof places = 'dm') => {
+        const message = {
+            id:               (BigInt(timestampToSnowflake(new Date())) + BigInt(history.length)).toString(),
             content,
             cleanContent:     content,
             author:           { id: CRAIG, bot: false, username: 'craig', displayName: 'Craig' },
@@ -148,7 +152,19 @@ function fakeDiscord() {
             stickers:         new Map(),
             react:            async () => undefined,
             reactions:        { cache: new Map() },
-        }),
+        };
+        history.push(message);
+        return message;
+    };
+    return {
+        client: client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
+        events: client as EventEmitter,
+        posts,
+        gate,
+        hanging,
+        write,
+        /** Craig writes `content`, and Izzy receives it at once. */
+        say:    (content: string, place?: keyof typeof places) => client.emit('messageCreate', write(content, place)),
     };
 }
 
@@ -483,6 +499,85 @@ describe('an application whose bot becomes ready', () => {
             expect(prompts(session)).toEqual([expect.stringContaining('water them')]);
             expect(prompts(session)[0]).not.toMatch(/roses are|tulips/);
             expect(discord.posts).toEqual([{ channel: GARDEN, content: 'Done' }]);
+        });
+    });
+
+    describe('after the connection to Discord was lost', () => {
+        /** Stores a server channel in which nothing was received yet. */
+        async function storeChannel(channelId: ChannelId, isMuted: boolean): Promise<void> {
+            await new ChannelRegistryBackend(db).upsertChannel({ channelId, guildId: HOME, isMuted, createdAt: AT, updatedAt: AT });
+        }
+
+        /** An application that has answered one direct message, and that then loses the connection for one second before Craig writes. `prepare` runs just before the loss. */
+        async function loseConnection(prepare?: () => Promise<void>): Promise<FakeQuery> {
+            await build();
+            const session = await becomeReady();
+            await ask(session, 'Hello Izzy');
+            session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+            await until('the answer is posted', () => discord.posts.length === 1);
+            await prepare?.();
+            discord.events.emit('shardReconnecting', 0);
+            jest.advanceTimersByTime(1000);
+            return session;
+        }
+
+        const ONE_UNREAD = 'You have 1 unread message across 1 channel.';
+
+        /** Discord gets a new connection. Returns what the session is then told. */
+        async function reconnect(session: FakeQuery): Promise<string> {
+            discord.events.emit('shardReady', 0);
+            await until('the catch-up reaches the session', () => session.consumedPrompts.length === 3, 1000);
+            return JSON.stringify(session.consumedPrompts[2].message.content);
+        }
+
+        test('a missed message is found while the lookup of another channel hangs', async () => {
+            const session = await loseConnection(async () => {
+                discord.hanging.add(SLOW);
+                await storeChannel(SLOW, true);
+            });
+            discord.write('Are you there?');
+            expect(await reconnect(session)).toContain(ONE_UNREAD);
+        });
+
+        test('a missed message is found in a channel in which nothing was received before the loss', async () => {
+            const session = await loseConnection(() => storeChannel(GARDEN, false));
+            discord.write('The roses are out', 'garden');
+            expect(await reconnect(session)).toContain(ONE_UNREAD);
+        });
+
+        test('a live message whose receipt cannot be saved is found by the search', async () => {
+            const session = await loseConnection();
+            const receipt = jest.spyOn(InboxManager.prototype, 'recordActivity').mockRejectedValueOnce(new Error('disk I/O error'));
+            discord.say('Are you there?');
+            await until('the receipt fails', () => receipt.mock.calls.length === 1);
+            expect(await reconnect(session)).toContain(ONE_UNREAD);
+        });
+
+        test('the messages of a short gap are listed as unread mail, and one that arrives before the search is answered once', async () => {
+            const session = await loseConnection();
+            const missed = [discord.write('Are you there?'), discord.write('It is urgent')];
+            jest.advanceTimersByTime(1000);
+            // A new connection can deliver a message before discord.js calls it ready.
+            discord.say('Back again');
+            await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
+            discord.events.emit('shardReady', 0);
+            session.emit(frames.resultSuccess({ result: 'Welcome back' }));
+            await until('the catch-up reaches the session', () => session.consumedPrompts.length === 4);
+
+            expect(JSON.stringify(session.consumedPrompts[2].message.content)).toContain('Back again');
+            expect(JSON.stringify(session.consumedPrompts[3].message.content)).toContain('You have 2 unread messages across 1 channel.');
+            const tools = session.receivedParams!.options.mcpServers!.inbox as McpSdkServerConfigWithInstance;
+            const { content: [unread] } = await callSdkTool(tools, 'fetchMessages', { channelId: DM, messageIds: missed.map(message => message.id) });
+            expect(JSON.parse(textContent(unread))).toMatchObject({ messages: [{ content: 'Are you there?' }, { content: 'It is urgent' }] });
+        });
+
+        test('a connection that resumes needs no search, because Discord then sends the missed events itself', async () => {
+            const session = await loseConnection();
+            discord.write('Are you there?');
+            discord.events.emit('shardResume', 0, 1);
+            await settle();
+
+            expect(session.consumedPrompts).toHaveLength(2);
         });
     });
 

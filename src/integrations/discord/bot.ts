@@ -36,6 +36,7 @@ import type { EmailSetupResult } from './setup/email-setup';
 import { setupMessageProcessing, initializeChannelRegistry, setupChannelCleanupHandlers } from './setup/event-handler-setup';
 import { setupPerchDriverAndScheduler } from './setup/perch-setup';
 import { setupConductorPresence } from './setup/presence-setup';
+import { setupReconnectCatchUp } from './setup/reconnect-catchup';
 import { createWakeTurnDelivery } from './setup/wake-delivery';
 import { setupTaskBoard } from './task-board/setup';
 import { createUserId, type ChannelId, type ExchangeSpeaker, type RecentMessage } from './types';
@@ -380,15 +381,6 @@ export interface DiscordBot {
     stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void>
 
     /**
-     * Trigger catch-up after a Discord reconnect.
-     * Reloads the inbox to pick up messages received during the outage,
-     * then submits a catch-up envelope through the conductor if there are unread messages.
-     * No-op unless the conversation session has been attached as open (see
-     * {@link attachSessions}).
-     */
-    triggerCatchUp(): Promise<void>
-
-    /**
      * Resolves once, on the first `clientReady`, after the wake-turn delivery binding and
      * `initializeChannelRegistry` have run — the point from which the session supervisor may open
      * the conductors (the guild cache and channel registry exist). Never rejects; stays pending
@@ -566,12 +558,11 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     let conductorOpened = false;
     // The ingress gate (buffers live messages during boot) — created by attachSessions alongside
     // `conductorOpened = true`, `undefined` otherwise. The supervisor's cross-session shutdown,
-    // handed over by attachSessions, `undefined` until then (and when no session opened). A
-    // captured reference to clientReady's own `responseRouter`, needed by `triggerCatchUp`, which
-    // runs outside clientReady's own scope.
+    // handed over by attachSessions, `undefined` until then (and when no session opened).
     let ingressGate: IngressGate<Message> | undefined;
     let sessionShutdown: Pick<Shutdown, 'run'> | undefined;
-    let responseRouterRef: ResponseRouter | undefined;
+    // Resolves when the boot recovery has ended; pending for ever when the conversation session never opens.
+    const recovered = Promise.withResolvers<void>();
     // What the first clientReady built for attachSessions and the recovery adapter; `ready`
     // resolves right after it is set.
     let readyContext: ReadyContext | undefined;
@@ -884,9 +875,16 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             const responseRouter = new ResponseRouter({
                 manager: channelRegistry,
             });
-            // Captured for triggerCatchUp's own use, which runs outside clientReady's own scope
-            // (see the outer `let responseRouterRef` declaration).
-            responseRouterRef = responseRouter;
+            if(inboxManager && conversationConductor) {
+                setupReconnectCatchUp({
+                    client, inboxManager, channelRegistry,
+                    recovered:     recovered.promise,
+                    submitCatchUp: () => submitConductorCatchUp({
+                        inboxManager, conversationConductor, responseRouter, client, rateLimiter, discordCapability,
+                        timeHeader: options.timeHeader,
+                    }),
+                });
+            }
 
             // R2: build the Discord-backed wake-turn delivery function(s) now that
             // responseRouter/readyClient/rateLimiter exist, and late-bind them into whichever
@@ -1215,6 +1213,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     bootLostTasks,
                     timeHeader:            options.timeHeader,
                 });
+                recovered.resolve();
             }
         },
     };
@@ -1307,34 +1306,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await destroyOwnedDiscordClient(client, providedClient, recordFailure);
             if(primaryError) {
                 throw primaryError;
-            }
-        },
-
-        async triggerCatchUp(): Promise<void> {
-            // Submits a catch-up envelope through the conductor — the same path the boot sequence
-            // uses (`submitConductorCatchUp`).
-            if(!conductorOpened || !conversationConductor || !inboxManager || !responseRouterRef) {
-                return;
-            }
-            try {
-                await inboxManager.loadUnread();
-                // Mirrors the boot sequence's own unreadCount() > 0 gate — without it, a flaky
-                // reconnect loop would submit a full turn on every reconnect even with nothing new
-                // to report.
-                // Stryker disable next-line llm: totalUnread is a sum of filtered array lengths, so it is never negative and `> 0` and `!== 0` agree.
-                if(inboxManager.getUnreadOverview().totalUnread > 0) {
-                    await submitConductorCatchUp({
-                        inboxManager,
-                        conversationConductor,
-                        responseRouter: responseRouterRef,
-                        client,
-                        rateLimiter,
-                        discordCapability,
-                        timeHeader:     options.timeHeader,
-                    });
-                }
-            } catch (err) {
-                logger.warn({ error: err instanceof Error ? err.message : String(err), msg: 'Reconnect catch-up trigger failed' });
             }
         },
 

@@ -66,7 +66,6 @@ describe('Vector feature wiring', () => {
         spyOn(discordBot, 'createDiscordBot').mockReturnValue({
             start:           mock(async () => undefined),
             stop:            mock(async () => undefined),
-            triggerCatchUp:  mock(async () => undefined),
             ready:           new Promise(() => { /* Never opens real SDK sessions. */ }),
             attachSessions:  mock(async () => undefined),
             stopIngress:     mock(() => undefined),

@@ -36,7 +36,6 @@ import * as staticQuestionRegistryModule from '@/agent/question-registry';
 import { createChannelId } from '@/agent/types';
 import * as staticAppModule from '@/app';
 import * as staticApprovedActionHandlersModule from '@/app/approved-action-handlers';
-import * as staticAppLifecycleModule from '@/app/lifecycle';
 import * as staticMcpServersModule from '@/app/mcp-servers';
 import * as staticRuntimeModule from '@/app/runtime';
 import { createSessionAmbience as importedCreateSessionAmbience } from '@/app/sessions';
@@ -157,7 +156,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     const recordMemoryAccess = mock(async () => {});
     const getSessionIdForRole = mock(async (_role: 'conversation' | 'perch') => undefined as string | undefined);
     const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-        start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+        start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
     });
     // Spied, not mocked: the real factory is a pure synchronous constructor with no side effects,
     // so letting it run for real while capturing its call args is cheaper and closer to production
@@ -424,7 +423,7 @@ describe('createApp', () => {
             throw botStopError;
         });
         createBotSpy.mockReturnValueOnce({
-            start: mock(async () => undefined), stop: botStop, triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+            start: mock(async () => undefined), stop: botStop, ...pendingSessionHost(),
         });
         emailListenerStop.mockRejectedValueOnce(new Error('listener stop failed'));
 
@@ -777,9 +776,9 @@ describe('createApp', () => {
             spies.push(createConversationConductorSpy);
 
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mock(async () => undefined),
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 
@@ -1041,7 +1040,7 @@ describe('createApp', () => {
                 return { conductor: fakeConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1079,7 +1078,7 @@ describe('createApp', () => {
                 conductor: fakePerch, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createPerchConductorSpy, createBotSpy);
 
@@ -1176,7 +1175,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1195,7 +1194,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1223,7 +1222,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createPerchConductorSpy, createBotSpy);
 
@@ -1244,7 +1243,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1271,7 +1270,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1323,7 +1322,7 @@ describe('createApp', () => {
                     conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 });
                 const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                    start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                    start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
                 });
                 spies.push(createConversationConductorSpy, createBotSpy);
 
@@ -1348,7 +1347,7 @@ describe('createApp', () => {
                     conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
                 });
                 const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                    start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                    start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
                 });
                 spies.push(createConversationConductorSpy, createPerchConductorSpy, createBotSpy);
 
@@ -1781,7 +1780,7 @@ describe('createApp', () => {
                 return { conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             const supervisor = spyOn(staticRuntimeModule, 'createSessionSupervisor');
             const discardReporter = spyOn(staticDiscordIndexModule, 'createOutboxDiscardReporter');
@@ -1897,7 +1896,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: perchSetWakeTurnDelivery, slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
             });
             spies.push(createBridgeSpy, createConversationConductorSpy, createPerchConductorSpy, createBotSpy);
 
@@ -2072,29 +2071,6 @@ describe('createApp', () => {
             const botOptions = createBotSpy.mock.calls[0]?.[0];
             expect(botOptions).not.toHaveProperty('botStateManager');
         });
-
-        test('app.start() wires createDiscordRecoveryHandler as the health registry\'s discord subscriber, with no mode field (P13b removed it from CreateDiscordRecoveryHandlerParams)', async () => {
-            wireHappyPath(spies);
-            const fakeHandler = mock(() => undefined);
-            const createDiscordRecoveryHandlerSpy = spyOn(staticAppLifecycleModule, 'createDiscordRecoveryHandler').mockReturnValue(fakeHandler);
-            spies.push(createDiscordRecoveryHandlerSpy);
-
-            const { createApp } = staticIndexModule;
-            const app = await createApp();
-            await app.start();
-
-            expect(createDiscordRecoveryHandlerSpy).toHaveBeenCalledTimes(1);
-            const handlerParams = createDiscordRecoveryHandlerSpy.mock.calls[0]?.[0];
-            expect(handlerParams).not.toHaveProperty('mode');
-            expect(handlerParams).not.toHaveProperty('botStateManager');
-            expect(handlerParams).not.toHaveProperty('bot');
-            expect(typeof handlerParams.warmCache).toBe('function');
-            expect(typeof handlerParams.submitCatchUp).toBe('function');
-
-            // start() now arms the shared quota poller's real `pollIntervalMs` timer; stop()
-            // cancels it, so the suite leaves no five-minute wall-clock timer behind.
-            await app.stop();
-        });
     });
 
     describe('Identity context loading branches', () => {
@@ -2112,9 +2088,9 @@ describe('createApp', () => {
             spies.push(createConversationConductorSpy);
 
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mock(async () => undefined),
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 
@@ -2268,9 +2244,9 @@ describe('createApp', () => {
             spies.push(createConversationConductorSpy);
 
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mock(async () => undefined),
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 
@@ -2402,9 +2378,9 @@ describe('createApp', () => {
             spies.push(createConversationConductorSpy);
 
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mock(async () => undefined),
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 
@@ -2540,9 +2516,9 @@ describe('createApp', () => {
             spies.push(createConversationConductorSpy);
 
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mock(async () => undefined),
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 
@@ -2846,9 +2822,9 @@ describe('createApp', () => {
             // Mock bot with trackable stop method
             const mockBotStop = mock(async () => undefined);
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mockBotStop,
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+                start: mock(async () => undefined),
+                stop:  mockBotStop,
+                ...pendingSessionHost(),
             });
             spies.push(createBotSpy);
 

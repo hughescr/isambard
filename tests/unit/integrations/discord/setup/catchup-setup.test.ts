@@ -3,7 +3,7 @@
  * promise (including the deferred discord-online path), the conductor-mode
  * `runConductorInboxInit` (boot recovery + replay + catch-up composed around `runBootSequence`),
  * and the reusable `submitAndDeliverConductorEnvelope`/`submitConductorCatchUp` helpers shared
- * with `bot.ts`'s `triggerCatchUp`.
+ * with the catch-up after a new connection.
  */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
