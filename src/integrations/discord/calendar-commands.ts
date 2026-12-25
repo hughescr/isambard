@@ -340,8 +340,9 @@ export class CalendarCommandHandler {
 
     private async handleList(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
         try {
-            const servers = await this.configuredServers(interaction, scope);
+            const servers = await this.configuredServers(scope);
             if(servers === null) {
+                await interaction.editReply({ content: `No ${scope.label}calendars configured.` });
                 return;
             }
 
@@ -366,23 +367,21 @@ export class CalendarCommandHandler {
             return;
         }
 
+        let content: string;
         try {
-            const server = await this.findServer(interaction, scope, serverInput);
-            if(server === null) {
-                return;
+            const server = await this.findServer(scope, serverInput);
+            if(typeof server === 'string') {
+                content = server;
+            } else {
+                const removed = await scope.removeServer(server.serverId);
+                content = removed
+                    ? `Removed ${scope.label}server "${server.description}" (${server.serverId}).`
+                    : startSentence(`${scope.label}server was already removed.`);
             }
-            const removed = await scope.removeServer(server.serverId);
-            // Stryker disable next-line llm: removeServer returns boolean, so !removed and removed === false coincide
-            if(!removed) {
-                await interaction.editReply({ content: startSentence(`${scope.label}server was already removed.`) });
-                return;
-            }
-            await interaction.editReply({
-                content: `Removed ${scope.label}server "${server.description}" (${server.serverId}).`,
-            });
         } catch (error: unknown) {
-            await this.replyRemovalFailed(interaction, error, { serverInput }, `Failed to remove ${scope.label}server`);
+            content = this.removalFailure(error, { serverInput }, `Failed to remove ${scope.label}server`);
         }
+        await interaction.editReply({ content });
     }
 
     private async handleRemoveCalendar(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
@@ -394,59 +393,52 @@ export class CalendarCommandHandler {
             return;
         }
 
+        let content: string;
         try {
-            const server = await this.findServer(interaction, scope, serverInput);
-            if(server === null) {
-                return;
+            const server = await this.findServer(scope, serverInput);
+            if(typeof server === 'string') {
+                content = server;
+            } else {
+                const calendar = resolveCalendar(server, calendarInput);
+                if(calendar) {
+                    const removed = await scope.removeCalendar(server.serverId, calendar.calendarPath);
+                    content = removed
+                        ? `Removed ${scope.label}calendar "${calendar.label}" (${calendar.calendarPath}) from server "${server.description}".`
+                        : startSentence(`${scope.label}calendar was already removed.`);
+                } else {
+                    content = startSentence(`${scope.label}calendar not found.`);
+                }
             }
-            const calendar = resolveCalendar(server, calendarInput);
-            if(!calendar) {
-                await interaction.editReply({ content: startSentence(`${scope.label}calendar not found.`) });
-                return;
-            }
-            const removed = await scope.removeCalendar(server.serverId, calendar.calendarPath);
-            if(!removed) {
-                await interaction.editReply({ content: startSentence(`${scope.label}calendar was already removed.`) });
-                return;
-            }
-            await interaction.editReply({
-                content: `Removed ${scope.label}calendar "${calendar.label}" (${calendar.calendarPath}) from server "${server.description}".`,
-            });
         } catch (error: unknown) {
-            await this.replyRemovalFailed(interaction, error, { serverInput, calendarInput }, `Failed to remove ${scope.label}calendar`);
+            content = this.removalFailure(error, { serverInput, calendarInput }, `Failed to remove ${scope.label}calendar`);
         }
+        await interaction.editReply({ content });
     }
 
-    /** The servers of `scope`, or `null` after it told the user that there are none. */
-    private async configuredServers(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<CalendarServerEntry[] | null> {
+    /** The servers of `scope`, or `null` if there are none. */
+    private async configuredServers(scope: CalendarScope): Promise<CalendarServerEntry[] | null> {
         const record = await scope.getRecord();
         // Stryker disable next-line llm: an array length is a non-negative integer, so <= 0, === -0 and !length are identical to === 0, and getRecord returns an object or null
         if(!record || record.servers.length === 0) {
-            await interaction.editReply({ content: `No ${scope.label}calendars configured.` });
             return null;
         }
         return record.servers;
     }
 
-    /** The server that the user named by id or description, or `null` after it told the user that there is none. */
-    private async findServer(interaction: ChatInputCommandInteraction, scope: CalendarScope, serverInput: string): Promise<CalendarServerEntry | null> {
-        const servers = await this.configuredServers(interaction, scope);
+    /** The server named by id or description, or the reply to send if it is missing. */
+    private async findServer(scope: CalendarScope, serverInput: string): Promise<CalendarServerEntry | string> {
+        const servers = await this.configuredServers(scope);
         if(servers === null) {
-            return null;
+            return `No ${scope.label}calendars configured.`;
         }
-        const server = resolveServer(servers, serverInput);
-        if(server === null) {
-            await interaction.editReply({ content: startSentence(`${scope.label}server "${serverInput}" not found.`) });
-        }
-        return server;
+        return resolveServer(servers, serverInput) ?? startSentence(`${scope.label}server "${serverInput}" not found.`);
     }
 
-    private async replyRemovalFailed(interaction: ChatInputCommandInteraction, error: unknown, input: Record<string, string>, failure: string): Promise<void> {
+    private removalFailure(error: unknown, input: Record<string, string>, failure: string): string {
         if(error instanceof AmbiguousCalendarMatchError) {
-            await interaction.editReply({ content: error.message });
-            return;
+            return error.message;
         }
         logger.error({ error, ...input }, failure);
-        await interaction.editReply({ content: `${failure}.` });
+        return `${failure}.`;
     }
 }

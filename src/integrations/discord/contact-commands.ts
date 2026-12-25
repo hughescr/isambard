@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { escapeForCard, fieldLines, fieldText } from './approvals/fit-text';
 import { CARD_NOT_UPDATED, CLICK_FAILED, replyPrivately } from './approvals/private-reply';
 import { GREEN, RED, AMBER } from './colors';
+import { splitMessageLines } from './messages';
 import { CONTACT_PREFIXES } from '@/config';
 import { ContactNotFoundError } from '@/errors';
 import { contactFingerprint, contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, generatePersonId, type PersonId } from '@/storage';
@@ -432,23 +433,24 @@ export class ContactCommandHandler {
     }
 
     private async handleList(interaction: ChatInputCommandInteraction): Promise<void> {
+        let contacts: Contact[];
         try {
-            const contacts = await this.backend.listContacts();
-
-            // Stryker disable next-line llm: listContacts() is typed Promise<Contact[]>, so a `!contacts ||` guard is always false and the two expressions are identical on every array
-            if(contacts.length === 0) {
-                await interaction.editReply({ content: 'No contacts in the address book.' });
-                return;
-            }
-
-            const lines = contacts.map((c) => {
-                const platforms = c.identifiers.map(id => id.platform).join(', ');
-                return `**${c.displayName}** (\`${c.personId}\`) — ${platforms}`;
-            });
-            await interaction.editReply({ content: lines.join('\n') });
+            contacts = await this.backend.listContacts();
         } catch (err: unknown) {
             logger.error({ err, msg: 'Failed to list contacts' });
             await interaction.editReply({ content: 'Failed to list contacts.' });
+            return;
+        }
+
+        const lines = contacts.map((c) => {
+            const platforms = c.identifiers.map(id => id.platform).join(', ');
+            return `**${c.displayName}** (\`${c.personId}\`) — ${platforms}`;
+        });
+        const [first, ...rest] = splitMessageLines(lines);
+        await interaction.editReply({ content: first ?? 'No contacts in the address book.' });
+        for(const content of rest) {
+            // eslint-disable-next-line no-await-in-loop -- messages must appear in contact order
+            await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
         }
     }
 

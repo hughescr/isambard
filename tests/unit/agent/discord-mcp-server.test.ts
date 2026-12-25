@@ -2701,7 +2701,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             // Verify error object structure (kills ObjectLiteral mutant on line 174)
             expect(result.content).toHaveLength(1);
             expect(result.content[0].type).toBe('text');
-            expect(mockLogger.warn).toHaveBeenCalledWith({ normalizedChannelId: '123456789012345678' }, 'Discord tool returned error: Parent channel is not text-based');
+            expect(mockLogger.warn).toHaveBeenCalledWith({ channelId: '123456789012345678' }, 'Discord tool returned error: Channel is not text-based');
         });
 
         test('should return error when channel not found', async () => {
@@ -3096,64 +3096,30 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(registerCall.channelId).toBe('123456789012345678');
         });
 
-        test('should return error when parent channel fetch fails', async () => {
-            const mockThread = {
-                id:          'thread-id',
-                parentId:    'parent-channel-id',
+        test('sends a question to an existing forum post without requiring a text-based parent', async () => {
+            const forum = { id: 'forum-id', isTextBased: () => false, isThread: () => false };
+            const post = {
+                id:          'post-id',
+                parentId:    forum.id,
                 isThread:    () => true,
                 isTextBased: () => true,
+                send:        mock(async () => ({ id: 'question-message-id' })),
             };
-            mockClient.channels.fetch = mock(async (channelId: string) => {
-                if(channelId === 'thread-id') {
-                    return mockThread;
-                }
-                // Parent channel fetch returns null
-                return null;
+            const fetch = mock(async (channelId: string) => (channelId === post.id ? post : forum));
+            mockClient.channels.fetch = fetch;
+
+            const result = await getToolHandler(createServer(), 'askUserQuestion')({
+                channelId:    post.id,
+                question:     'Question in this forum post?',
+                createThread: true,
             });
 
-            const server = createServer();
-            const handler = getToolHandler(server, 'askUserQuestion');
-
-            const result = await handler({
-                channelId: 'thread-id',
-                question:  'Test question?',
-            });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('Parent channel not found');
-            expect(mockLogger.warn).toHaveBeenCalledWith({ normalizedChannelId: 'parent-channel-id' }, 'Discord tool returned error: Parent channel not found');
-        });
-
-        test('should return error when parent channel is not text-based', async () => {
-            const mockNonTextChannel = {
-                id:          'parent-channel-id',
-                isTextBased: () => false,
-                isThread:    () => false,
-            };
-            const mockThread = {
-                id:          'thread-id',
-                parentId:    'parent-channel-id',
-                isThread:    () => true,
-                isTextBased: () => true,
-            };
-            mockClient.channels.fetch = mock(async (channelId: string) => {
-                if(channelId === 'thread-id') {
-                    return mockThread;
-                }
-                return mockNonTextChannel;
-            });
-
-            const server = createServer();
-            const handler = getToolHandler(server, 'askUserQuestion');
-
-            const result = await handler({
-                channelId: 'thread-id',
-                question:  'Test question?',
-            });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('Channel is not a text-based channel');
-            expect(mockLogger.warn).toHaveBeenCalledWith({ normalizedChannelId: 'parent-channel-id' }, 'Discord tool returned error: Parent channel is not text-based');
+            expect(result.isError).toBeUndefined();
+            expect(post.send).toHaveBeenCalledTimes(1);
+            expect(fetch.mock.calls).toEqual([[post.id]]);
+            expect(mockQuestionRegistry.register).toHaveBeenCalledWith(expect.objectContaining({
+                channelId: forum.id, threadId: post.id, originMessageId: 'question-message-id',
+            }));
         });
     });
 
@@ -4285,20 +4251,9 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 parentId:    null,
                 isThread:    () => true,
                 isTextBased: () => true,
-            };
-            const mockParentChannel = {
-                id:          'resolved-channel-id',
-                isTextBased: () => true,
-                isThread:    () => false,
-                isDMBased:   () => false,
                 send:        mock(async () => ({ id: 'question-message-id' })),
             };
-            mockClient.channels.fetch = mock(async (channelId: string) => {
-                if(channelId === 'resolved-channel-id') {
-                    return mockThread;
-                }
-                return mockParentChannel;
-            });
+            mockClient.channels.fetch = mock(async () => mockThread);
 
             await getToolHandler(createServer(), 'askUserQuestion')({
                 channelId: 'resolved-channel-id',

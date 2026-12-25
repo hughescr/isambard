@@ -310,7 +310,7 @@ export class CalDAVClient {
      */
     async discoverCalendars(serverUrl: string, username: string, password: string): Promise<CalendarInfo[]> {
         const client = await this.#createClient(serverUrl, username, password);
-        const calendars = await this.#withTimeout(client.fetchCalendars(), this.#timeoutMs, 'fetchCalendars');
+        const calendars = await this.#withTimeout(signal => client.fetchCalendars({ fetchOptions: { signal } }), 'fetchCalendars');
         return calendars.map((cal) => {
             // boundary cast: tsdav DAVCalendar omits calendarColor/calendarDescription from its .d.ts; these properties exist at runtime per CalDAV RFC 4791
             const calRecord = cal as unknown as Record<string, unknown>;
@@ -431,7 +431,7 @@ export class CalDAVClient {
 
     async #fetchServerEvents(server: CalendarServerEntry, start: Date, end: Date): Promise<CalendarEventsResult> {
         const client = await this.#createClient(server.serverUrl, server.username, server.password);
-        const calendars = await this.#withTimeout(client.fetchCalendars(), this.#timeoutMs, 'fetchCalendars');
+        const calendars = await this.#withTimeout(signal => client.fetchCalendars({ fetchOptions: { signal } }), 'fetchCalendars');
         const events: CalendarEvent[]       = [];
         const failed: FailedCalendarEvent[] = [];
 
@@ -459,10 +459,11 @@ export class CalDAVClient {
                 const davCalendar = matchingCalendars[index]!.davCalendar;
                 try {
                     // eslint-disable-next-line no-await-in-loop -- each worker admits one calendar at a time, with at most two in flight
-                    fetched[index] = await this.#withTimeout(client.fetchCalendarObjects({
-                        calendar:  davCalendar,
-                        timeRange: { start: start.toISOString(), end: end.toISOString() },
-                    }), this.#timeoutMs, 'fetchCalendarObjects');
+                    fetched[index] = await this.#withTimeout(signal => client.fetchCalendarObjects({
+                        calendar:     davCalendar,
+                        timeRange:    { start: start.toISOString(), end: end.toISOString() },
+                        fetchOptions: { signal },
+                    }), 'fetchCalendarObjects');
                 } catch (error) {
                     // eslint-disable-next-line eslint-core/require-atomic-updates -- this flag only transitions from false to true
                     stopped = true;
@@ -487,18 +488,23 @@ export class CalDAVClient {
         return { events, failed, unavailable };
     }
 
-    async #withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    async #withTimeout<T>(operation: (signal: AbortSignal) => Promise<T>, label: string): Promise<T> {
+        const ms = this.#timeoutMs;
+        const controller = new AbortController();
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<never>((_resolve, reject) => {
             timeoutId = setTimeout(() => {
-                reject(new CaldavTimeoutError(
+                const error = new CaldavTimeoutError(
                     `CalDAV operation timed out after ${ms}ms: ${label}`,
                     { timeoutMs: ms, operation: label }
-                ));
+                );
+                // Preserve the timeout classification even if the transport rejects when aborted.
+                reject(error);
+                controller.abort(error);
             }, ms);
         });
         try {
-            return await Promise.race([promise, timeout]);
+            return await Promise.race([operation(controller.signal), timeout]);
         } finally {
             clearTimeout(timeoutId);
         }
@@ -506,12 +512,13 @@ export class CalDAVClient {
 
     async #createClient(serverUrl: string, username: string, password: string) {
         try {
-            return await this.#withTimeout(this.#dependencies.createDAVClient({
+            return await this.#withTimeout(signal => this.#dependencies.createDAVClient({
                 serverUrl,
                 credentials:        { username, password },
                 authMethod:         'Basic',
                 defaultAccountType: 'caldav',
-            }), this.#timeoutMs, 'connect');
+                fetchOptions:       { signal },
+            }), 'connect');
         } catch (error) {
             if(error instanceof CaldavTimeoutError) {
                 throw error;

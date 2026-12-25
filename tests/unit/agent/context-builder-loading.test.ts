@@ -248,6 +248,20 @@ describe('createContextBuilder loading methods', () => {
                 counts:   [1, 2, 2],
             },
             {
+                name:     'overflow at the state read cap is not an exact count',
+                content:  Array.from({ length: 50 }, () => 'state'),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 0 },
+                sections: ['/state/1.md:\nstate', "...and more state memories (use 'list /state' with recursive true to see all)"],
+                counts:   [1, 0, 49],
+            },
+            {
+                name:     'overflow one row below the read cap can be counted',
+                content:  Array.from({ length: 49 }, () => 'state'),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 0 },
+                sections: ['/state/1.md:\nstate', "...and 48 more state memories (use 'list /state' with recursive true to see all)"],
+                counts:   [1, 0, 48],
+            },
+            {
                 name:     'no full items',
                 content:  contents.slice(0, 3),
                 options:  { maxStateFullItems: 0, maxStatePreviewItems: 1 },
@@ -269,7 +283,7 @@ describe('createContextBuilder loading methods', () => {
                 counts:   [1, 0, 0],
             },
         ])('renders $name', async ({ content, options, sections, counts }) => {
-            const getStateItemsScored = mock(async (_options: { now: Date }) => content.map((text, index) => ({
+            const getStateItemsScored = mock(async (_options: { now: Date, maxItems: number }) => content.map((text, index) => ({
                 item: {
                     path:           createMemoryPath(`/state/${index + 1}.md`),
                     content:        text,
@@ -290,7 +304,7 @@ describe('createContextBuilder loading methods', () => {
             const expected = sections.join('\n');
             const [fullTierCount, previewTierCount, overflowCount] = counts;
             expect(result).toBe(expected);
-            expect(getStateItemsScored.mock.calls).toEqual([[{ now }]]);
+            expect(getStateItemsScored.mock.calls).toEqual([[{ now, maxItems: 50 }]]);
             expect(mockLogger.debug).toHaveBeenCalledWith({ msg: 'Loading hot state...' });
             expect(mockLogger.debug).toHaveBeenCalledWith({ fullTierCount, previewTierCount, overflowCount, stateLength: expected.length }, 'Hot state loaded');
         });

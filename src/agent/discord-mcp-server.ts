@@ -315,10 +315,7 @@ function validateQuestionOptions(options?: { label: string, value: string }[]): 
     return null;
 }
 
-/**
- * Helper: Normalizes a channel ID, converting thread IDs to their parent channel.
- * Returns normalized channel ID, existing thread ID (if any), and the parent channel.
- */
+/** Resolve the question destination, keeping a thread's parent ID for registration. */
 async function normalizeChannelId(
     client: Client,
     channelId: string,
@@ -326,7 +323,7 @@ async function normalizeChannelId(
 ): Promise<{
     normalizedChannelId: string
     existingThreadId?:   string
-    channel:             TextChannel
+    channel:             GuildTextBasedChannel
 } | { error: CallToolResult }> {
     const fetchedChannel = await retryHelper.withRetry(
         () => client.channels.fetch(channelId)
@@ -342,33 +339,8 @@ async function normalizeChannelId(
         };
     }
 
-    let normalizedChannelId = channelId;
-    let existingThreadId: string | undefined;
-
-    if(fetchedChannel.isThread()) {
-        // Stryker disable next-line llm: Discord thread parentId is null or a non-empty snowflake, so nullish and falsy fallback coincide.
-        normalizedChannelId = fetchedChannel.parentId ?? channelId;
-        existingThreadId = fetchedChannel.id;
-    }
-
-    const channel = fetchedChannel.isThread()
-        ? await retryHelper.withRetry(
-            () => client.channels.fetch(normalizedChannelId)
-        )
-        : fetchedChannel;
-
-    if(!channel) {
-        logger.warn({ normalizedChannelId }, 'Discord tool returned error: Parent channel not found');
-        return {
-            error: {
-                content: [{ type: 'text' as const, text: 'Error: Parent channel not found' }],
-                isError: true,
-            }
-        };
-    }
-
-    if(!channel.isTextBased()) {
-        logger.warn({ normalizedChannelId }, 'Discord tool returned error: Parent channel is not text-based');
+    if(!fetchedChannel.isTextBased()) {
+        logger.warn({ channelId }, 'Discord tool returned error: Channel is not text-based');
         return {
             error: {
                 content: [{ type: 'text' as const, text: 'Error: Channel is not a text-based channel' }],
@@ -377,11 +349,16 @@ async function normalizeChannelId(
         };
     }
 
-    return {
-        normalizedChannelId,
-        existingThreadId,
-        channel: channel as TextChannel,
-    };
+    if(fetchedChannel.isThread()) {
+        return {
+            // Stryker disable next-line llm: Discord thread parentId is null or a non-empty snowflake, so nullish and falsy fallback coincide.
+            normalizedChannelId: fetchedChannel.parentId ?? channelId,
+            existingThreadId:    fetchedChannel.id,
+            channel:             fetchedChannel,
+        };
+    }
+
+    return { normalizedChannelId: channelId, channel: fetchedChannel as TextChannel };
 }
 
 /**
@@ -389,8 +366,7 @@ async function normalizeChannelId(
  * Returns the target channel and thread ID (if any).
  */
 async function prepareQuestionChannel(
-    fetchedChannel: ReturnType<Client['channels']['fetch']> extends Promise<infer T> ? T : never,
-    channel: TextChannel,
+    channel: GuildTextBasedChannel,
     retryHelper: MCPRetryHelper,
     existingThreadId?: string,
     createThread?: boolean,
@@ -399,9 +375,7 @@ async function prepareQuestionChannel(
     if(existingThreadId) {
         // Already in a thread - use it
         return {
-            // fetchedChannel is Channel|null resolved from client.channels.fetch(existingThreadId);
-            // callers only pass existingThreadId when the channel is a guild text-based thread channel.
-            targetChannel: fetchedChannel as GuildTextBasedChannel,
+            targetChannel: channel,
             threadId:      existingThreadId,
         };
     }
@@ -976,7 +950,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
                         // 5. Prepare target channel (existing thread or create new)
                         const { targetChannel, threadId } = await prepareQuestionChannel(
-                            existingThreadId ? await client.channels.fetch(existingThreadId) : channel,
                             channel,
                             retryHelper,
                             existingThreadId,

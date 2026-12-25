@@ -168,6 +168,7 @@ export interface ContextBuilder {
 const DEFAULT_MAX_IDENTITY_TOKENS = 5000;
 const DEFAULT_MAX_STATE_FULL_ITEMS = 8;
 const DEFAULT_MAX_STATE_PREVIEW_ITEMS = 30;
+const HOT_STATE_READ_LIMIT = 50;
 const DEFAULT_MAX_STATE_ITEM_MAX_CHARS = 2000;
 const DEFAULT_MAX_USER_TOKENS = 2500;
 const DEFAULT_MAX_EVENT_ITEM_MAX_CHARS = 2000;
@@ -516,7 +517,7 @@ class ContextBuilderImpl implements ContextBuilder {
     async loadHotState(now: Date = new Date()): Promise<string> {
         logger.debug({ msg: 'Loading hot state...' });
 
-        const scoredItems = await this.#backend.getStateItemsScored({ now });
+        const scoredItems = await this.#backend.getStateItemsScored({ now, maxItems: HOT_STATE_READ_LIMIT });
 
         const sections: string[] = [];
         let fullTierCount = 0;
@@ -545,7 +546,8 @@ class ContextBuilderImpl implements ContextBuilder {
 
         const overflowCount = scoredItems.length - fullTierCount - previewTierCount;
         if(overflowCount > 0) {
-            sections.push(`...and ${overflowCount} more state memories (use 'list /state' with recursive true to see all)`);
+            const more = scoredItems.length === HOT_STATE_READ_LIMIT ? 'more' : `${overflowCount} more`;
+            sections.push(`...and ${more} state memories (use 'list /state' with recursive true to see all)`);
         }
 
         const result = sections.join('\n');
