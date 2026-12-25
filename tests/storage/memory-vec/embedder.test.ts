@@ -7,6 +7,7 @@
  * node:fs/promises is globally mocked via tests/setup.ts; we use mockFsPromises.access.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
+import { printedError } from '../../helpers/printed-log';
 import {
     mockFsPromises,
     mockGetLlama,
@@ -16,7 +17,7 @@ import {
     resetMockFs,
     resetNodeLlamaCppMocks
 } from '../../setup';
-import { EmbedderClosedError, IncompatibleLlamaCppError, ModelFileNotFoundError } from '@/errors';
+import { EmbedderClosedError, IncompatibleLlamaCppError, MemoryVecError, ModelFileNotFoundError } from '@/errors';
 import { Embedder, loadEmbedder } from '@/storage/memory-vec/embedder';
 import * as versionCheck from '@/storage/memory-vec/version-check';
 
@@ -376,18 +377,18 @@ describe('Embedder.close', () => {
     });
 
     it.each([
-        ['a string', 'boom', 'boom'],
-        ['a number', 42, '42'],
-        ['undefined', undefined, 'undefined'],
-    ])('wraps a disposal failure that is %s in a plain Error carrying its string form', async (_label, rejection, message) => {
+        ['a string', 'PRIVATE'],
+        ['a number', 42],
+        ['undefined', undefined],
+    ])('wraps a disposal failure that is %s in an own error with the value as its cause', async (_label, rejection) => {
         const embedder = await loadEmbedder();
         mockLlamaContext.dispose.mockRejectedValueOnce(rejection);
 
         const thrown: unknown = await embedder.close().catch((error: unknown) => error);
 
-        expect(thrown).toBeInstanceOf(Error);
-        expect(Object.getPrototypeOf(thrown)).toBe(Error.prototype);
-        expect((thrown as Error).message).toBe(message);
+        expect(thrown).toBeInstanceOf(MemoryVecError);
+        expect(thrown).toHaveProperty('cause', rejection);
+        expect(printedError(thrown)).toEqual({ name: 'MemoryVecError', message: 'Failed to close an embedder resource' });
         expect(mockLlamaModel.dispose).toHaveBeenCalledTimes(1);
         expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
     });
@@ -402,10 +403,10 @@ describe('Embedder.close', () => {
         mockLlamaInstance.dispose.mockRejectedValueOnce(llamaError);
 
         const closing = embedder.close();
-        await expect(closing).rejects.toBeInstanceOf(AggregateError);
+        await expect(closing).rejects.toBeInstanceOf(MemoryVecError);
         await expect(closing).rejects.toMatchObject({ message: 'Failed to close embedder resources' });
         // toMatchObject does not compare Error values or arrays of them, so the collected errors are checked with toHaveProperty.
-        await expect(closing).rejects.toHaveProperty('errors', [contextError, modelError, llamaError]);
+        await expect(closing).rejects.toHaveProperty('context.failures', [contextError, modelError, llamaError]);
         expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
         expect(embedder.close()).toBe(closing);
     });
@@ -480,7 +481,8 @@ describe('Embedder mutation witnesses', () => {
 
         const failure = await embedder.close().catch((error: unknown) => error);
 
-        expect(failure).toBeInstanceOf(AggregateError);
-        expect((failure as AggregateError).errors).toEqual([contextError, llamaError]);
+        expect(failure).toBeInstanceOf(MemoryVecError);
+        expect((failure as MemoryVecError).context).toEqual({ failures: [contextError, llamaError] });
+        expect(printedError(failure)).toEqual({ name: 'MemoryVecError', message: 'Failed to close embedder resources', context: { failures: [{ name: 'Error' }, { name: 'Error' }] } });
     });
 });

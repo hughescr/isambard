@@ -17,7 +17,7 @@ import { ggufPath } from './paths.js';
 import type { EmbedderOptions, EmbedResult, ModelQuant, ModelSlug } from './types.js';
 import { packSignBits } from './ubinary.js';
 import { assertLlamaCppCompatible } from './version-check.js';
-import { EmbedderClosedError, ModelFileNotFoundError } from '@/errors';
+import { EmbedderClosedError, MemoryVecError, ModelFileNotFoundError } from '@/errors';
 
 /** Dimensionality of pplx-embed-v1 vectors (1024 floats) */
 const EMBED_DIM = 1024;
@@ -34,7 +34,7 @@ const DEFAULT_QUANT: Record<ModelSlug, ModelQuant> = {
 async function disposeOwnedResources(llama: Llama, model: LlamaModel | undefined, ctx: LlamaEmbeddingContext | undefined): Promise<Error[]> {
     const failures: Error[] = [];
     const record = (error: unknown): void => {
-        failures.push(error instanceof Error ? error : new Error(String(error)));
+        failures.push(error instanceof Error ? error : new MemoryVecError('Failed to close an embedder resource', undefined, { cause: error }));
     };
     // Reverse acquisition order; a failed disposal must not skip later owners.
     try {
@@ -183,7 +183,7 @@ export class Embedder {
         const failures = await disposeOwnedResources(this.#llama, this.#model, this.#ctx);
         // Stryker disable next-line llm: array length is integral, so > 1 and >= 2 select the same failures
         if(failures.length > 1) {
-            throw new AggregateError(failures, 'Failed to close embedder resources');
+            throw new MemoryVecError('Failed to close embedder resources', { failures });
         }
         // Stryker disable next-line llm: the > 1 branch above has thrown, so length is 0 or 1 and >= 1 equals === 1
         if(failures.length === 1) {

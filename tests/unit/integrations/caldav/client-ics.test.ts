@@ -392,7 +392,8 @@ describe('CalDAVClient reading real calendar text', () => {
             test('fails, as any other event, for a window that ends before it opens', async () => {
                 const { events, failed } = await read({ from: '2026-03-11T16:35:00Z', to: '2026-03-11T15:55:00Z' }, vevent('UID:daily', 'DTSTART:20260304T090000', 'RRULE:FREQ=DAILY'));
                 expect(events).toEqual([]);
-                expect(failed).toEqual([{ uid: 'daily', reason: 'RangeError: options.from must be before or equal to options.to' }]);
+                expect(failed).toEqual([{ uid: 'daily', reason: 'CaldavError: options.from must be before or equal to options.to' }]);
+                expect(printedCalls('warn')).toEqual([expect.stringContaining('"message":"options.from must be before or equal to options.to"')]);
             });
 
             test('is not needed for an edited occurrence, which is given once', async () => {

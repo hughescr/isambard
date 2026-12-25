@@ -53,7 +53,7 @@ import {
     APPROVED_ACTION_ESCALATION_PREFIXES,
     type DiscordConfig
 } from '@/config';
-import { InvariantViolationError } from '@/errors';
+import { InvariantViolationError, ShutdownError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 import { parseCustomId, resolveTimezone } from '@/utils';
 
@@ -1132,7 +1132,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             acceptingInteractions = false;
             let primaryError: Error | undefined;
             const recordFailure = (error: unknown, phase: string): void => {
-                const failure = error instanceof Error ? error : new Error(String(error));
+                const failure = error instanceof Error ? error : new ShutdownError(`${phase} failed during bot shutdown`, undefined, { cause: error });
                 if(primaryError === undefined) {
                     primaryError = failure;
                     try {

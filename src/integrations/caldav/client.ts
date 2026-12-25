@@ -106,7 +106,7 @@ function expandInstances(vevent: ical.VEvent, from: Date, to: Date): ical.EventI
     }
     if(from > to) {
         // node-ical refuses such a window, but the wider one can hide it.
-        throw new RangeError('options.from must be before or equal to options.to');
+        throw new CaldavError('options.from must be before or equal to options.to');
     }
     // boundary cast: node-ical sets `.dateOnly` at runtime; its .d.ts lacks it
     const cancelled = Object.values(vevent.exdate ?? {}) as (Date & { dateOnly?: boolean })[];

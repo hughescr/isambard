@@ -7,6 +7,7 @@ import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { FakeJournal } from '../../../helpers/fake-journal';
 import { fakeQueryFn } from '../../../helpers/fake-query';
 import { FakeResumeStore } from '../../../helpers/fake-resume-store';
+import { printedError } from '../../../helpers/printed-log';
 import * as frames from '../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
 import { createNotificationBridge, systemClock, type Conductor, type LedgerStore, type SessionJournal } from '@/agent';
@@ -16,7 +17,7 @@ import { createProducerJoin, createSessionSupervisor, startSessions, stopSession
 import { createStartupChain } from '@/app/startup-chain';
 import { retryConfigSchema } from '@/config/retry-config';
 import { DEFAULT_TASK_BOARD_CONFIG, sessionConfigSchema, type DiscordConfig } from '@/config/schemas';
-import { InvariantViolationError } from '@/errors';
+import { InvariantViolationError, ShutdownError } from '@/errors';
 import type { AllowlistCommandHandler } from '@/integrations/discord/allowlist-commands';
 import { createDiscordBot as createRealDiscordBot, type DiscordBot, type DiscordBotOptions } from '@/integrations/discord/bot';
 import { DiscordCapabilityImpl } from '@/integrations/discord/capability';
@@ -1687,7 +1688,7 @@ describe('createDiscordBot', () => {
             expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
         });
 
-        test('stop() throws the text of a shutdown failure that is not an Error, and logs what failed', async () => {
+        test('stop() throws a ShutdownError for a failure that is not an Error, and logs what failed', async () => {
             const client = makeMockClientForConductor();
 
             const warn = spyOn(loggerModule.logger, 'warn');
@@ -1700,7 +1701,10 @@ describe('createDiscordBot', () => {
 
             const rejection = bot.stop();
 
-            await expect(rejection).rejects.toThrow('plain string failure');
+            const failure: unknown = await rejection.catch((error: unknown) => error);
+            expect(failure).toBeInstanceOf(ShutdownError);
+            expect(failure).toHaveProperty('cause', 'plain string failure');
+            expect(printedError(failure)).toEqual({ name: 'ShutdownError', message: 'Coordinator stop failed during bot shutdown' });
             expect(warn).toHaveBeenCalledWith({ error: 'plain string failure', msg: 'Coordinator stop failed during bot shutdown' });
         });
 

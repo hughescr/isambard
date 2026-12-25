@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import { DateTime } from 'luxon';
+import { printedLine } from '../../helpers/printed-log';
 import { LiveSignals, type LiveSignalsDepsInternal } from '@/agent/live-signals';
 import type { BskyFeedItem, BskyNotification, BlueskyClient } from '@/integrations/bsky';
 import type { MemoryToolItemData } from '@/storage';
@@ -113,34 +114,18 @@ describe('LiveSignals LLM-mutant gaps', () => {
     });
 
     describe('error payloads', () => {
-        test('a synchronous signal source throwing a plain string is logged with that string', async () => {
+        test('a synchronous source throwing a value that is no Error gives the log that value, which prints only its type', async () => {
             const debugSpy = spyOn(loggerModule.logger, 'debug');
             const signals = await new LiveSignals(deps({
                 getRecentTools: () => {
-                    throw 'ring buffer unplugged';
+                    throw 'PRIVATE';
                 },
             })).snapshot();
 
             expect(signals.some(signal => signal.kind === 'tool')).toBe(false);
-            expect(debugSpy).toHaveBeenCalledWith({ error: new Error('ring buffer unplugged'), msg: 'LiveSignals: signal source threw, omitting' });
-        });
-
-        test('a synchronous source throwing a non-Error object is stringified at the throw, before later sources run', async () => {
-            const debugSpy = spyOn(loggerModule.logger, 'debug');
-            let text = 'text at the throw';
-            // An object whose string form changes after the tool source threw, to show when the text is captured.
-            const thrown = { toString: () => text };
-            await new LiveSignals(deps({
-                getRecentTools: () => {
-                    throw thrown;
-                },
-                getRecentChannels: () => {
-                    text = 'text after the throw';
-                    return [];
-                },
-            })).snapshot();
-
-            expect(debugSpy).toHaveBeenCalledWith({ error: new Error('text at the throw'), msg: 'LiveSignals: signal source threw, omitting' });
+            const failure = { error: 'PRIVATE', msg: 'LiveSignals: signal source threw, omitting' };
+            expect(debugSpy).toHaveBeenCalledWith(failure);
+            expect(printedLine('warn', failure)).toContain('"error":"[non-Error string]"');
         });
 
         test('a failed discover fetch logs the error message under the discover failure message', async () => {

@@ -380,16 +380,8 @@ export class LiveSignals {
      * not prevent the others from being returned.
      */
     async snapshot(): Promise<Signal[]> {
-        // Wrap each synchronous builder in a try-catch before passing to
-        // allSettled so that synchronous throws are captured as rejections.
-        const wrap = (fn: () => Signal | undefined): Promise<Signal | undefined> => {
-            try {
-                return Promise.resolve(fn());
-            } catch (err) {
-                // err is unknown here; wrap in Error if needed for the reject chain
-                return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-            }
-        };
+        // An async function turns the throw of a synchronous builder into a rejection for allSettled.
+        const wrap = async (fn: () => Signal | undefined): Promise<Signal | undefined> => fn();
 
         const results = await Promise.allSettled([
             wrap(() => this.perchSignal()),
