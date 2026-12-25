@@ -50,11 +50,14 @@ export interface CreateCompactionGuardParams {
 export interface CompactionGuard {
     /**
      * Call after every turn ends (a `result` frame processed). Always polls and logs context
-     * usage; may submit a `/compact` turn. `isIdle` says whether no turn is running and none is
-     * queued. It is read only after the poll resolves, because a turn can begin while the poll is
-     * in flight; the compaction then waits for that turn's own end.
+     * usage; may submit a `/compact` turn. Never rejects. The poll can take any time, so both
+     * conditions are read only after it resolves:
+     * - `isCurrent` says whether the session that was asked is still the live one. An answer about
+     *   a replaced session, or one that a newer poll has overtaken, is dropped: it changes nothing.
+     * - `isIdle` says whether no turn is running and none is queued. If one is, the compaction
+     *   waits for that turn's own end.
      */
-    onTurnEnd:            (args: { isIdle: () => boolean }) => Promise<void>
+    onTurnEnd:            (args: { isCurrent: () => boolean, isIdle: () => boolean }) => Promise<void>
     /**
      * Call for every raw SDK frame observed, in order. Only has an effect while a compaction is
      * in flight: releases on `compact_boundary` (success), on the `error-compacting-conversation`
@@ -86,6 +89,8 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     // Stryker disable next-line NumberLiteralValue: skipRemaining is only read via `> 0`, where initial 0 and -1 are indistinguishable.
     let skipRemaining = 0;
     let thresholdPercentCell = params.thresholdPercent;
+    /** Identifies the newest usage poll; an older one's answer is out of date. */
+    let latestPoll: symbol | undefined;
 
     function release(reason: 'success' | CompactionFailureReason): void {
         if(!inFlight) {
@@ -123,12 +128,18 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     }
 
     return {
-        async onTurnEnd({ isIdle }: { isIdle: () => boolean }): Promise<void> {
+        async onTurnEnd({ isCurrent, isIdle }: { isCurrent: () => boolean, isIdle: () => boolean }): Promise<void> {
+            const poll = Symbol('usage poll');
+            latestPoll = poll;
             let usage: ContextUsageSummary;
             try {
                 usage = await getContextUsage({ detail: 'summary' });
             } catch (error) {
                 logger.warn({ error }, 'Compaction guard: getContextUsage rejected');
+                return;
+            }
+            // Another turn may have ended, or the session been replaced, during the await.
+            if(poll !== latestPoll || !isCurrent()) {
                 return;
             }
             logger.info({ percentage: usage.percentage }, 'Compaction guard: context usage polled');
@@ -141,7 +152,8 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
                 skipRemaining -= 1;
                 return;
             }
-            if(usage.percentage < thresholdPercentCell || !isIdle()) {
+            // Asked again: whoever heard of the poll just above can have replaced the session.
+            if(usage.percentage < thresholdPercentCell || !isIdle() || !isCurrent()) {
                 return;
             }
             await submit();

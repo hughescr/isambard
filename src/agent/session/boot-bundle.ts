@@ -29,7 +29,7 @@
  *   session, or closed and resumed it on request, e.g. after an identity change, while the host
  *   process kept running): ALWAYS `''`, returned before the time header or any fetch. Nothing
  *   was offline: the conductor held its queue across the reopen and re-delivers whatever the dead
- *   session never read (see `reopenReplacementSession` in `conductor.ts`). The one thing a reopen
+ *   session never read (see `replaceSession` in `conductor.ts`). The one thing a reopen
  *   can lose — background tasks the old session process was running — is named in the
  *   conductor's own reopen `[BOOT]` handshake instead, which is the first thing the replacement
  *   reads whether its resume succeeds or falls back to a fresh session. Since #98 no caller asks

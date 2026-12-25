@@ -3,11 +3,11 @@
  * envelope (see ./recovery.ts) is deduplicated within a process, and across most restarts: the
  * conductor checks {@link DeliveryGuard.alreadyDelivered} before sending and calls
  * {@link DeliveryGuard.markDelivered} only after the `response_delivered` journal entry has been
- * appended AND the journal flushed (see ./conductor.ts's `deliver` helper). This is not an
- * exactly-once guarantee: a crash in the narrow window between the send and that flush leaves no
+ * appended (see ./conductor.ts's `deliver` helper). This is not an
+ * exactly-once guarantee: a crash in the narrow window between the send and that append leaves no
  * `response_delivered` row for recovery to find, so the next boot's guard is seeded without it
  * and legitimately redelivers — the in-memory guard only prevents a second send within the same
- * process once a delivery is journaled, not a resend after a crash that beat the flush.
+ * process once a delivery is journaled, not a resend after a crash that beat the append.
  *
  * @module agent/session/delivery-guard
  */

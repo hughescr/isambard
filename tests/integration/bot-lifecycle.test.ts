@@ -443,7 +443,7 @@ describe('Bot Lifecycle Integration', () => {
             expect(conversationOrder).toBeLessThan(perchOrder);
         });
 
-        it('two distinct role-keyed journals and two distinct resume-store roles are passed to the two conductor factories', async () => {
+        it('two distinct role-keyed journals and a resume store that keeps the roles apart are passed to the two conductor factories', async () => {
             const db = createTestDatabase();
             openAppDatabase.mockImplementationOnce((path) => {
                 expect(path).toBe(TEST_APP_DB_PATH);
@@ -487,13 +487,12 @@ describe('Bot Lifecycle Integration', () => {
             expect(perchJournal).not.toBe(conversationJournal);
             expect(conversationResumeStore).toBeDefined();
             expect(perchResumeStore).toBeDefined();
-            expect(perchResumeStore).not.toBe(conversationResumeStore);
 
-            // Each role-bound resume store persists a separate row.
+            // Each role's id is a separate row.
             const conversationSessionId = '11111111-1111-4111-8111-111111111111';
             const perchSessionId = '22222222-2222-4222-8222-222222222222';
-            await conversationResumeStore.save('conversation', conversationSessionId);
-            await perchResumeStore.save('perch', perchSessionId);
+            conversationResumeStore.save('conversation', conversationSessionId);
+            perchResumeStore.save('perch', perchSessionId);
 
             expect(db.query('SELECT role, session_id FROM session_resume ORDER BY role').values()).toEqual([
                 ['conversation', conversationSessionId],
@@ -707,13 +706,11 @@ describe('Bot Lifecycle Integration', () => {
             { failedStart: false, workerEnabled: false, closeRejects: false },
             { failedStart: true, workerEnabled: true, closeRejects: true },
             { failedStart: true, workerEnabled: false, closeRejects: false },
-        ])('orders producers, journal flush, storage and embedder cleanup (%j)', async ({ failedStart, workerEnabled, closeRejects }) => {
+        ])('orders producers, storage and embedder cleanup (%j)', async ({ failedStart, workerEnabled, closeRejects }) => {
             const order: string[] = [];
             const startupError = new Error('bot construction failed');
             const closeError = new Error('embedder close failed');
             const db = createTestDatabase();
-            const flushStarted = Promise.withResolvers<void>();
-            const flushFinished = Promise.withResolvers<void>();
             // Leave one expired row to prove expiry starts with a pass, not just a timer.
             db.run(`INSERT INTO memories(path,content,content_hash,content_type,created_at,updated_at,expires_at)
                     VALUES('/state/old','old','old-hash','text/plain','old','old',0)`);
@@ -779,12 +776,6 @@ describe('Bot Lifecycle Integration', () => {
                                 layer.expiryJob.start();
                             },
                         },
-                        flushJournals: async () => {
-                            order.push('flush journals');
-                            flushStarted.resolve();
-                            await flushFinished.promise;
-                            await layer.flushJournals();
-                        },
                         close: () => {
                             order.push('close storage');
                             return layer.close();
@@ -809,12 +800,6 @@ describe('Bot Lifecycle Integration', () => {
             }
             const outcome = stopping.then(value => ({ value })).catch((error: unknown) => ({ error }));
             const producers = failedStart ? ['approval executor'] : ['approval executor', 'Discord bot'];
-            try {
-                await Promise.race([flushStarted.promise, outcome]);
-                expect(order).toEqual([...producers, 'flush journals']);
-            } finally {
-                flushFinished.resolve();
-            }
             if(failedStart) {
                 await expect(outcome).resolves.toEqual({ error: startupError });
             } else if(closeRejects) {
@@ -823,7 +808,7 @@ describe('Bot Lifecycle Integration', () => {
                 await expect(outcome).resolves.toEqual({ value: undefined });
             }
             const closeOrder = workerEnabled ? ['embedder', 'database'] : ['database', 'embedder'];
-            expect(order).toEqual([...producers, 'flush journals', 'close storage', ...closeOrder]);
+            expect(order).toEqual([...producers, 'close storage', ...closeOrder]);
             expect(embedder.close).toHaveBeenCalledTimes(1);
             expect(() => db.query('SELECT 1').get()).toThrow('closed');
         });
@@ -1017,10 +1002,6 @@ describe('Bot Lifecycle Integration', () => {
                     const layer = await realCreateStorageLayer(options);
                     return {
                         ...layer,
-                        flushJournals: async () => {
-                            order.push('flush journals');
-                            await layer.flushJournals();
-                        },
                         close: () => {
                             order.push('close storage');
                             return layer.close();
@@ -1058,7 +1039,6 @@ describe('Bot Lifecycle Integration', () => {
                 'approval executor stopped',
                 'outcome reporter stopping',
                 'outcome reporter stopped',
-                'flush journals',
                 'close storage',
             ]);
         });

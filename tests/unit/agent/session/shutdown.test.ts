@@ -5,7 +5,6 @@
  */
 import { describe, it, expect, mock } from 'bun:test';
 import { FakeClock } from '../../../helpers/fake-clock';
-import { FakeJournal } from '../../../helpers/fake-journal';
 import { createShutdown, type ShutdownSession } from '@/agent/session/shutdown';
 
 /** Flushes enough microtask ticks for `run()`'s internal promise chain (past `await stopIngress()`) to reach its `clock.setTimer` calls. */
@@ -34,7 +33,6 @@ describe('createShutdown', () => {
 
     it('stops ingress before any session shutdown is called', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const callLog: string[] = [];
         const stopIngress = mock(() => {
             callLog.push('stopIngress');
@@ -47,7 +45,7 @@ describe('createShutdown', () => {
         };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         await shutdown.run();
@@ -57,11 +55,10 @@ describe('createShutdown', () => {
 
     it('logs exact ingress-stop success payload after stopIngress resolves', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const logger = makeLogger();
 
         await createShutdown({
-            sessions: [], journal, stopIngress: async () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
+            sessions: [], stopIngress: async () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
         }).run();
 
         expect(logger.info).toHaveBeenNthCalledWith(1, { msg: 'Shutdown: ingress stopped' });
@@ -69,7 +66,6 @@ describe('createShutdown', () => {
 
     it('calls every session\'s own shutdown concurrently with the configured turnWaitMs/deadlineMs', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const conversationDeferred = deferred<void>();
         const perchDeferred = deferred<void>();
         const conversationShutdown = mock(() => conversationDeferred.promise);
@@ -81,7 +77,7 @@ describe('createShutdown', () => {
         ];
 
         const shutdown = createShutdown({
-            sessions, journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
+            sessions, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
         });
 
         const runPromise = shutdown.run();
@@ -101,9 +97,9 @@ describe('createShutdown', () => {
         expect(logger.info).toHaveBeenCalledWith({ forced: false, sessionCount: 2, msg: 'Shutdown sequence complete' });
     });
 
-    it('flushes the journal after every session has settled', async () => {
+    it('waits for the producers after every session has settled', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
+        const producers = deferred<void>();
         const callLog: string[] = [];
         const session: ShutdownSession = {
             name:     'conversation',
@@ -111,23 +107,26 @@ describe('createShutdown', () => {
                 callLog.push('session:shutdown');
             },
         };
-        const flushSpy = mock(async () => {
-            callLog.push('journal:flush');
+        const joinProducers = mock(() => {
+            callLog.push('producers:join');
+            return producers.promise;
         });
-        journal.flush = flushSpy;
-
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], joinProducers, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
-        await shutdown.run();
+        const run = shutdown.run().then(() => callLog.push('done'));
+        await flush();
+        expect(callLog).toEqual(['session:shutdown', 'producers:join']);
 
-        expect(callLog).toEqual(['session:shutdown', 'journal:flush']);
+        producers.resolve();
+        await run;
+        expect(callLog).toEqual(['session:shutdown', 'producers:join', 'done']);
     });
 
-    it('waits for the remaining sessions and flushes the journal when one session shutdown rejects', async () => {
+    it('waits for the remaining sessions and then for the producers when one session shutdown rejects', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
+        const joinProducers = mock(async () => undefined);
         const rejected = deferred<void>();
         const pending = deferred<void>();
         const sessions: ShutdownSession[] = [
@@ -135,7 +134,7 @@ describe('createShutdown', () => {
             { name: 'perch', shutdown: () => pending.promise },
         ];
         const shutdown = createShutdown({
-            sessions, journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions, joinProducers, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         const runPromise = shutdown.run();
@@ -143,17 +142,15 @@ describe('createShutdown', () => {
         rejected.reject(new Error('conversation shutdown failed'));
         await flush();
 
-        expect(journal.flushCount).toBe(0);
+        expect(joinProducers).not.toHaveBeenCalled();
         pending.resolve();
         await expect(runPromise).resolves.toEqual({ forced: false });
-        expect(journal.flushCount).toBe(1);
+        expect(joinProducers).toHaveBeenCalledTimes(1);
     });
 
-    it('a rejecting journal.flush() is caught and logged, and run() still resolves with forced:false', async () => {
+    it('a rejecting joinProducers() is caught and logged, and run() still resolves with forced:false', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
-        const flushError = new Error('journal backend unavailable');
-        journal.scriptFlushRejection(flushError);
+        const joinError = new Error('a producer failed');
         const session: ShutdownSession = {
             name:     'conversation',
             shutdown: mock(async () => undefined),
@@ -161,17 +158,16 @@ describe('createShutdown', () => {
         const logger = makeLogger();
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
+            sessions: [session], joinProducers: () => Promise.reject(joinError), stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger,
         });
 
         await expect(shutdown.run()).resolves.toEqual({ forced: false });
 
-        expect(logger.error).toHaveBeenCalledWith({ error: flushError }, 'Shutdown: journal flush failed');
+        expect(logger.error).toHaveBeenCalledWith({ error: joinError }, 'Shutdown: waiting for the host\'s work failed');
     });
 
     it('forces completion when deadlineMs elapses before every session has settled', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const stuck = deferred<void>();
         const session: ShutdownSession = {
             name:     'conversation',
@@ -179,7 +175,7 @@ describe('createShutdown', () => {
         };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         const runPromise = shutdown.run();
@@ -190,9 +186,9 @@ describe('createShutdown', () => {
         expect(result).toEqual({ forced: true });
     });
 
-    it('does not flush the journal when the deadline forces completion first', async () => {
+    it('does not join the producers when the deadline forces completion first', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
+        const joinProducers = mock(async () => undefined);
         const stuck = deferred<void>();
         const session: ShutdownSession = {
             name:     'conversation',
@@ -200,7 +196,7 @@ describe('createShutdown', () => {
         };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], joinProducers, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         const runPromise = shutdown.run();
@@ -208,12 +204,11 @@ describe('createShutdown', () => {
         clock.advance(5000);
         await runPromise;
 
-        expect(journal.flushCount).toBe(0);
+        expect(joinProducers).not.toHaveBeenCalled();
     });
 
     it('propagates a rejecting stopIngress() as a rejection of run()', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const stopIngressError = new Error('stopIngress failed');
         const stopIngress = mock(async () => {
             throw stopIngressError;
@@ -222,7 +217,7 @@ describe('createShutdown', () => {
         const session: ShutdownSession = { name: 'conversation', shutdown: sessionShutdown };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         await expect(shutdown.run()).rejects.toThrow(stopIngressError);
@@ -234,13 +229,12 @@ describe('createShutdown', () => {
 
     it('second run() returns the same promise and never calls stopIngress or any session shutdown twice', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const stopIngress = mock(() => undefined);
         const sessionShutdown = mock(async () => undefined);
         const session: ShutdownSession = { name: 'conversation', shutdown: sessionShutdown };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], stopIngress, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         const first = shutdown.run();
@@ -256,12 +250,11 @@ describe('createShutdown', () => {
 
     it('calling run() again after completion still returns the original settled promise, not a fresh run', async () => {
         const clock = new FakeClock();
-        const journal = new FakeJournal();
         const sessionShutdown = mock(async () => undefined);
         const session: ShutdownSession = { name: 'conversation', shutdown: sessionShutdown };
 
         const shutdown = createShutdown({
-            sessions: [session], journal, stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
+            sessions: [session], stopIngress: () => undefined, clock, turnWaitMs: 1000, deadlineMs: 5000, logger: makeLogger(),
         });
 
         await shutdown.run();

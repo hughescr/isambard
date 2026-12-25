@@ -136,8 +136,6 @@ export type { DiscordEnvelopeInput } from './discord-envelope-input';
 
 export { createSessionJournal, type CreateSessionJournalParams } from './journal';
 
-export { createResumeStore, type RoleResumeStore } from './resume-store';
-
 export {
     createCostCeiling,
     type CostCeiling,
@@ -234,7 +232,6 @@ export {
 export {
     runBootSequence,
     type BootIngressGate,
-    type BootJournal,
     type BootRecovery,
     type BootRecoveryAdapter,
     type BootRecoveryLoad,
@@ -247,7 +244,6 @@ export {
     createShutdown,
     type CreateShutdownParams,
     type Shutdown,
-    type ShutdownJournal,
     type ShutdownResult,
     type ShutdownSession
 } from './shutdown';

@@ -285,7 +285,7 @@ export type JournalEntry
       | { type: 'session_reopen_requested', at: Date, role: SessionRole, reason: string }
       /** The counterpart to session_opened, journaled by the P7 shutdown sequence. */
       | { type: 'session_ended', at: Date, sessionId: string }
-      /** Journaled last, after session_ended, once the P7 shutdown sequence has flushed the journal. */
+      /** Journaled last, after session_ended, by the P7 shutdown sequence. */
       | { type: 'shutdown', at: Date }
       /**
        * The Q3/B4 daily cost ceiling's day bucket, saved by {@link

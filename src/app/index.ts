@@ -22,7 +22,6 @@ export {
     createProducerJoin,
     startSessions,
     stopSessions,
-    CONDUCTOR_OPEN_TIMEOUT_MS,
     type CreateSessionSupervisorParams,
     type SessionSupervisor,
     type SupervisedSession,

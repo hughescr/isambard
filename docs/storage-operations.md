@@ -472,9 +472,8 @@ Stopping Izzy (Ctrl-C or `SIGTERM`) runs the shutdown steps in order, each finis
 
 1. The producers stop: session start-up, the reconnection loops, the Bluesky DM poller, the outbox drainer, the approved-action executor and outcome reporter, the notification subscriptions, the browser, the email listener. The drainer, executor, reporter and email listener each finish the item in hand and record its outcome first.
 2. The Discord bot and the sessions shut down.
-3. Pending session-journal writes finish.
-4. `storage` closes: the expiry job stops, the embedding worker finishes its batch and closes the embedder, and the database closes last.
-5. The health registry stops.
+3. `storage` closes: the expiry job stops, the embedding worker finishes its batch and closes the embedder, and the database closes last.
+4. The health registry stops.
 
 **Graceful stop:** the steps finish and the process exits with code 0, with no `forcing exit` line. **Forced stop:** if the steps have not finished `session.shutdownDeadlineMs` (default 120 seconds) plus 10 seconds after the signal, the log says `Shutdown exceeded its deadline; forcing exit` and the process exits with code 1; a step that throws logs `Shutdown failed` and also exits 1. After a forced stop, work in flight may not have recorded its outcome (it may repeat after the next start), and the database may not have been closed: its `-wal` holds the committed data, so keep the side files with the file. The default send timeout of an approved outbound action is also 120 seconds, but that does not guarantee a graceful stop: the earlier steps use part of the budget, and cancellation is cooperative.
 

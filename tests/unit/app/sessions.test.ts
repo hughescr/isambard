@@ -667,7 +667,7 @@ describe('createConversationConductor', () => {
     it('R1: degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
+        h.journal.scriptReadSinceFailure(new Error('database unavailable'));
 
         const { conductor, bootLostTasks } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
@@ -2063,7 +2063,7 @@ describe('createPerchConductor', () => {
     it('degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
+        h.journal.scriptReadSinceFailure(new Error('database unavailable'));
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();

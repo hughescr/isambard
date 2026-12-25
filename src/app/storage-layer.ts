@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import {
-    createSessionJournal, createResumeStore, type RoleResumeStore, type SessionJournal,
+    createSessionJournal, type ResumeStore, type SessionJournal,
     type Clock, type SessionRole
 } from '@/agent';
 import type { StorageConfig, VectorIndexConfig } from '@/config';
@@ -42,14 +42,12 @@ export interface StorageLayer {
     outboxBackend:         OutboxBackend
     /** The session journal store. Prefer {@link createJournal} over constructing a {@link SessionJournal} against this directly. */
     sessionJournalBackend: SessionJournalBackend
-    /** Builds a {@link SessionJournal} bound to `role`, backed by {@link sessionJournalBackend}. {@link flushJournals} waits on every journal built here. */
+    /** Builds a {@link SessionJournal} bound to `role`, backed by {@link sessionJournalBackend}. */
     createJournal:         (role: SessionRole, clock: Clock) => SessionJournal
-    /** Waits for every journal write started so far, on every journal {@link createJournal} built. Never rejects. */
-    flushJournals:         () => Promise<void>
     /** Operational-state store for integration replay checkpoints. */
     operationalStateStore: OperationalStateStore
-    /** Builds a role-bound resume store over the shared session-resume store. */
-    createResumeStore:     (role: SessionRole) => RoleResumeStore
+    /** The session id that each role resumes at the next start. */
+    resumeStore:           ResumeStore
     /** Undefined when the vector feature is off, no embedder loaded, or sqlite-vec failed to load. */
     vectors?:              StorageVectors
     /**
@@ -59,7 +57,7 @@ export interface StorageLayer {
     expiryJob:             ExpiryJob
     /**
      * Stops the expiry job, stops the embedding worker (which closes the embedder) and then closes
-     * the database. Call it only after every producer has stopped and {@link flushJournals} settled.
+     * the database. Call it only after every producer has stopped.
      */
     close:                 () => Promise<void>
 }
@@ -183,18 +181,9 @@ export async function createStorageLayer(options: CreateStorageLayerOptions): Pr
 
         logger.info(`Memory system initialized with SQLite: ${storageConfig.dbPath}`);
 
-        const sessionResumeBackend = new SessionResumeBackend(db);
+        const resumeStore = new SessionResumeBackend(db);
         const sessionJournalBackend = new SessionJournalBackend(db);
-        const journals = new Set<SessionJournal>();
-        const createJournal = (role: SessionRole, clock: Clock): SessionJournal => {
-            const journal = createSessionJournal({ backend: sessionJournalBackend, role, clock, logger });
-            journals.add(journal);
-            return journal;
-        };
-        const flushJournals = async (): Promise<void> => {
-            await Promise.allSettled(Array.from(journals, journal => journal.flush()));
-        };
-        const createResumeStoreForRole = (role: SessionRole): RoleResumeStore => createResumeStore(sessionResumeBackend, role);
+        const createJournal = (role: SessionRole, clock: Clock): SessionJournal => createSessionJournal({ backend: sessionJournalBackend, role, clock, logger });
         // #57: integration checkpoints live in the operational-state store, not in memory.
         const operationalStateStore = new OperationalStateBackend(db);
 
@@ -229,10 +218,9 @@ export async function createStorageLayer(options: CreateStorageLayerOptions): Pr
             outboxBackend,
             sessionJournalBackend,
             createJournal,
-            flushJournals,
             operationalStateStore,
-            createResumeStore: createResumeStoreForRole,
-            vectors:           ready,
+            resumeStore,
+            vectors: ready,
             expiryJob,
             close,
         };
