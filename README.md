@@ -280,7 +280,6 @@ src/
 │   │   ├── clock.ts                 # Real-time Clock implementation over Date.now/setTimeout
 │   │   ├── query-options.ts         # Per-session Agent SDK query() options builder
 │   │   ├── input-queue.ts           # Host-owned input queue fed to the SDK query() prompt iterable
-│   │   ├── interrupt-flag.ts        # Mutable in-flight-interrupt flag read by query options
 │   │   ├── result-echo.ts           # Which host-pushed user messages a result frame answers
 │   │   ├── result-frame-error.ts    # Adapts a result frame's failure shape to an Error
 │   │   ├── activity-phase.ts        # Within-turn activity phase mapping from raw SDK frames
@@ -297,7 +296,7 @@ src/
 │   │   ├── health-notification.ts   # Pure health-outage predicate and coalescer
 │   │   ├── notification-bridge.ts   # Source-agnostic notification submission seam
 │   │   ├── quota-notes.ts           # Quota threshold notifications and the perch quota-pause guard
-│   │   ├── provider-snapshot.ts     # Neutral vendor-quota snapshot types and fresh Anthropic quota projection (poller lifecycle moved to src/app/quota-poller.ts, wire parsing to src/integrations/utraque + src/integrations/anthropic, #46)
+│   │   ├── provider-snapshot.ts     # Neutral vendor-quota snapshot types (poller lifecycle in src/app/quota-poller.ts, wire parsing in src/integrations/utraque, #46)
 │   │   ├── resume-store.ts          # Role-bound convenience store over session-resume rows
 │   │   ├── task-launch-registry.ts  # In-memory registry of background-work launches
 │   │   ├── turn-synopsis.ts         # attachTurnSynopsis + SynopsisBudget: THE ONE turn synopsis producer (wired per session in app/sessions.ts)
@@ -509,11 +508,8 @@ src/
 │   │       ├── types.ts                 # CalendarRegistryScope and registry record types
 │   │       └── index.ts                 # Public exports
 │   ├── zotero/                        # Zotero Web API v3 client pinned to the shared group, Crossref/arXiv/page metadata (#157)
-│   ├── utraque/                       # Utraque schema-2 provider-capacity wire adapter (Codex/DeepSeek quota); a declared boundary element
-│   │   ├── provider-capacity.ts         # Parses schema-2 provider reports; invalid schema, non-OK status, and thrown transport failures stay distinct
-│   │   └── index.ts                     # Public exports
-│   └── anthropic/                     # Direct Anthropic OAuth usage fallback; a declared boundary element
-│       ├── usage-fallback.ts            # Parses the direct OAuth usage endpoint, separate from SDK rate-limit frames; never receives utraque headers
+│   └── utraque/                       # Utraque schema-2 provider-capacity wire adapter (Codex/DeepSeek quota); a declared boundary element
+│       ├── provider-capacity.ts         # Parses schema-2 provider reports; invalid schema, non-OK status, and thrown transport failures stay distinct
 │       └── index.ts                     # Public exports
 ├── storage/                         # Izzy's storage: one local SQLite file (docs/storage-operations.md)
 │   ├── expiry.ts                    # EpochSeconds branded type and the expiry arithmetic for the expires_at columns
@@ -580,7 +576,7 @@ src/
 │   ├── identity-loader.ts           # loadIdentityContext: bot identity from memory for presence
 │   ├── sessions.ts                  # Assembles the conversation and perch conductors and their shared session ambience
 │   ├── runtime.ts                   # createSessionSupervisor + startSessions: opens both conductors, cross-session shutdown, boot recovery (#41)
-│   ├── quota-poller.ts              # createQuotaPoller: process-wide vendor quota polling lifecycle and ledger fan-out (wire parsing lives in src/integrations/utraque + src/integrations/anthropic, #46)
+│   ├── quota-poller.ts              # createQuotaPoller: process-wide vendor quota polling lifecycle (wire parsing lives in src/integrations/utraque, #46)
 │   ├── startup-chain.ts             # createStartupChain: single-flight guard so a repeated app.start() never reruns startSessions (#113)
 │   ├── lifecycle.ts                 # Process-lifecycle seams: signal handlers, Discord recovery handler
 │   ├── hot-reload-guard.ts          # Hot-reload guard for the composition root (survives Bun --hot)

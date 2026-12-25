@@ -16,7 +16,6 @@ import { extractSessionId } from '../session-cleanup';
 import { createRoleLogger, createStreamEventLogger, type FieldLogger } from '../stream-event-logger';
 import type { AgentStreamEvent, AssistantEvent } from '../types';
 import type { InputQueue } from './input-queue';
-import type { InterruptFlag } from './interrupt-flag';
 import { echoedUserMessageUuids } from './result-echo';
 import type { ContextUsageSummary, SessionQueryFn, SessionRole } from './types';
 
@@ -91,13 +90,6 @@ export interface OpenSessionParams {
     options:            Options
     /** Host-owned input queue, passed to `queryFn` as the prompt iterable. */
     queue:              InputQueue
-    /**
-     * Interrupt-in-flight flag, owned by this session for its whole lifetime: {@link interrupt}
-     * sets it, the reader loop clears it. The same flag object is read by the query options'
-     * stderr classifier (built before this session exists), which is how a flag owned by the
-     * session reaches options built ahead of it.
-     */
-    interrupting:       InterruptFlag
     /** Base logger every line this session emits is stamped with `role` and written through; defaults to the shared `@hughescr/logger` logger. */
     logger?:            FieldLogger
     /**
@@ -109,8 +101,7 @@ export interface OpenSessionParams {
     /**
      * Called with the bare `result` frame that acknowledges a `shouldQuery:false` message this
      * session's queue pushed. Such a frame is not a turn's result, so it never reaches
-     * {@link onFrame} and never clears the interrupt latch; it still carries the session's
-     * running `total_cost_usd`, which is why it is handed over rather than dropped. Omitted: the
+     * {@link onFrame}; it still carries the session's running `total_cost_usd`, which is why it is handed over rather than dropped. Omitted: the
      * acknowledgement is dropped.
      */
     onAcknowledgement?: (frame: SDKResultMessage) => void
@@ -126,14 +117,12 @@ export interface SessionHandle {
     sessionId:       () => string | undefined
     /** Current lifecycle state. */
     state:           () => SessionState
-    /** Sets the interrupt flag and asks the underlying query to interrupt; resolves once the SDK acknowledges. */
+    /** Asks the underlying query to interrupt; resolves once the SDK acknowledges. */
     interrupt:       () => Promise<void>
     /** Proxies the underlying query's context-usage query. */
     getContextUsage: (opts?: { detail?: 'summary' | 'full' }) => Promise<ContextUsageSummary>
     /** Closes the input queue, then the underlying query. */
     close:           () => void
-    /** True while an {@link interrupt} is in flight (set immediately, cleared on the next result frame — not a `shouldQuery:false` acknowledgement — observed after it resolves, or on session end/failure). */
-    isInterrupting:  () => boolean
 }
 
 /**
@@ -142,7 +131,7 @@ export interface SessionHandle {
  * @returns A {@link SessionHandle}
  */
 export function openSession(params: OpenSessionParams): SessionHandle {
-    const { role, queryFn, options, queue, interrupting, onFrame, onAcknowledgement, onClosed } = params;
+    const { role, queryFn, options, queue, onFrame, onAcknowledgement, onClosed } = params;
     const log = createRoleLogger(role, params.logger ?? logger);
     const streamEventLogger = createStreamEventLogger(log);
 
@@ -150,10 +139,6 @@ export function openSession(params: OpenSessionParams): SessionHandle {
 
     let state: SessionState = 'opening';
     let sessionId: string | undefined;
-    // True once interrupt()'s await on query.interrupt() has resolved, until the next result
-    // frame clears both it and the interrupt flag. SDK result frames carry no interrupt marker,
-    // so "the first result frame observed after interrupt() resolved" is the clearing signal.
-    let awaitingResultToClearInterrupt = false;
 
     function handleFrame(frame: SDKMessage): void {
         const capturedId = extractSessionId(frame);
@@ -170,10 +155,9 @@ export function openSession(params: OpenSessionParams): SessionHandle {
         // being torn down (state 'failed', onClosed(error)) by someone else's mistake.
         try {
             streamEventLogger.logStreamEvent(sdkFrameToAgentStreamEvent(frame));
-            // Claimed before onFrame and before the interrupt latch below: the bare result that
-            // answers a shouldQuery:false message can arrive after the CLI has already read the
-            // next, querying message, and must not settle that turn or pass for an interrupt's
-            // result (see InputQueue.claimAcknowledgement).
+            // Claimed before onFrame: the bare result that answers a shouldQuery:false message can
+            // arrive after the CLI has already read the next, querying message, and must not
+            // settle that turn (see InputQueue.claimAcknowledgement).
             if(frame.type === 'result' && queue.claimAcknowledgement(frame)) {
                 log.debug({ uuids: echoedUserMessageUuids(frame), msg: 'shouldQuery:false message acknowledged; not a turn result' });
                 onAcknowledgement?.(frame);
@@ -183,11 +167,6 @@ export function openSession(params: OpenSessionParams): SessionHandle {
         } catch (error) {
             log.error({ error, msg: 'Frame observer threw' });
         }
-
-        if(awaitingResultToClearInterrupt && frame.type === 'result') {
-            interrupting.value = false;
-            awaitingResultToClearInterrupt = false;
-        }
     }
 
     async function runReaderLoop(): Promise<void> {
@@ -196,16 +175,10 @@ export function openSession(params: OpenSessionParams): SessionHandle {
                 handleFrame(frame);
             }
             state = 'closed';
-            interrupting.value = false;
-            // Stryker disable next-line BooleanLiteral: the reader has ended normally, so this private frame-clearing latch is never read again
-            awaitingResultToClearInterrupt = false;
             log.info({ msg: 'Session closed' });
             onClosed();
         } catch (error) {
             state = 'failed';
-            interrupting.value = false;
-            // Stryker disable next-line BooleanLiteral: the reader has terminated on this throw, so this private frame-clearing latch is never read again
-            awaitingResultToClearInterrupt = false;
             log.error({ error, msg: 'Session failed' });
             onClosed(error);
         }
@@ -220,17 +193,10 @@ export function openSession(params: OpenSessionParams): SessionHandle {
         sessionId: () => sessionId,
         state:     () => state,
         interrupt: async () => {
-            interrupting.value = true;
             log.debug({ msg: 'Session interrupt requested' });
             try {
                 await query.interrupt();
-                awaitingResultToClearInterrupt = true;
             } catch (error) {
-                // The SDK never acknowledged the interrupt, so nothing will ever clear the flag
-                // via a result frame: clear it here instead of leaving isInterrupting() stuck
-                // true (and the stderr classifier demoting real errors) for the rest of the
-                // session's life.
-                interrupting.value = false;
                 log.error({ error, msg: 'Session interrupt failed' });
                 throw error;
             }
@@ -240,6 +206,5 @@ export function openSession(params: OpenSessionParams): SessionHandle {
             queue.close();
             query.close();
         },
-        isInterrupting: () => interrupting.value,
     };
 }

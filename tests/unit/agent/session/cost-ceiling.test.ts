@@ -11,12 +11,12 @@ import { initialLedger, type Ledger, type LedgerEvent } from '@/agent/session/le
 
 /** A minimal ledger fixture carrying only the `cost.cumulativeUsd` field the ceiling reads. */
 function ledgerWithCost(cumulativeUsd: number, role: Ledger['role'] = 'conversation'): Ledger {
-    return { ...initialLedger(role), cost: { cumulativeUsd, lastTurnUsd: 0 } };
+    return { ...initialLedger(role), cost: { cumulativeUsd } };
 }
 
 /** A harmless, cost-unrelated ledger event — the ceiling is deliberately event-type-agnostic. */
-function tickEvent(at: Date): LedgerEvent {
-    return { type: 'tick', rssBytes: 0, at };
+function unrelatedEvent(at: Date): LedgerEvent {
+    return { type: 'compaction_failed', at };
 }
 
 /**
@@ -25,7 +25,7 @@ function tickEvent(at: Date): LedgerEvent {
  * call baselines to 0 and every later delta counts in full.
  */
 function primeStore(ceiling: { record: (identity: unknown, ledger: Ledger, event: LedgerEvent) => void }, store: unknown, at: Date): void {
-    ceiling.record(store, ledgerWithCost(0), tickEvent(at));
+    ceiling.record(store, ledgerWithCost(0), unrelatedEvent(at));
 }
 
 const T0 = Date.parse('2026-09-05T12:00:00.000Z');
@@ -90,8 +90,8 @@ describe('createCostCeiling — accumulation', () => {
         primeStore(ceiling, storeA, new Date(T0));
         primeStore(ceiling, storeB, new Date(T0));
 
-        ceiling.record(storeA, ledgerWithCost(0.4), tickEvent(new Date(T0)));
-        ceiling.record(storeB, ledgerWithCost(0.5), tickEvent(new Date(T0)));
+        ceiling.record(storeA, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
+        ceiling.record(storeB, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(0.9);
         expect(ceiling.isPaused()).toBe(false);
@@ -103,7 +103,7 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.9), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.9), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.isPaused()).toBe(true);
     });
@@ -114,8 +114,8 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.5), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(0.5), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(0.5);
     });
@@ -127,7 +127,7 @@ describe('createCostCeiling — accumulation', () => {
 
         // A store that already had $3 of cumulative spend before the ceiling ever saw it (e.g. a
         // long-running store subscribed after boot) must not book that $3 as today's delta.
-        ceiling.record(store, ledgerWithCost(3), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(3), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(0);
     });
@@ -138,9 +138,9 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.5), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(0), tickEvent(new Date(T0))); // reset: cumulativeUsd drops to 0
-        ceiling.record(store, ledgerWithCost(0.2), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0), unrelatedEvent(new Date(T0))); // reset: cumulativeUsd drops to 0
+        ceiling.record(store, ledgerWithCost(0.2), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(0.7);
     });
@@ -151,10 +151,10 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.5), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(0), tickEvent(new Date(T0))); // session_opened reset
+        ceiling.record(store, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0), unrelatedEvent(new Date(T0))); // session_opened reset
         ceiling.record(store, ledgerWithCost(0.5), { type: 'cost_baseline', cumulativeUsd: 0.5, at: new Date(T0) });
-        ceiling.record(store, ledgerWithCost(0.6), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.6), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(0.6);
     });
@@ -165,9 +165,9 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.4), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
         ceiling.record(store, ledgerWithCost(1.2), { type: 'cost_update', cumulativeUsd: 1.2, at: new Date(T0) });
-        ceiling.record(store, ledgerWithCost(1.3), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(1.3), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.snapshot().totalUsd).toBeCloseTo(1.3);
         expect(ceiling.isPaused()).toBe(true);
@@ -179,7 +179,7 @@ describe('createCostCeiling — accumulation', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(1000), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(1000), unrelatedEvent(new Date(T0)));
 
         expect(ceiling.isPaused()).toBe(false);
     });
@@ -192,7 +192,7 @@ describe('createCostCeiling — local-midnight rollover', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.2), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.2), unrelatedEvent(new Date(T0)));
         expect(ceiling.isPaused()).toBe(true);
 
         clock.advance(13 * HOUR_MS); // now 2026-09-06T01:00:00Z — past local midnight in UTC
@@ -208,7 +208,7 @@ describe('createCostCeiling — local-midnight rollover', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(SPRING_LOCAL_MIDNIGHT));
 
-        ceiling.record(store, ledgerWithCost(1), tickEvent(new Date(SPRING_LOCAL_MIDNIGHT)));
+        ceiling.record(store, ledgerWithCost(1), unrelatedEvent(new Date(SPRING_LOCAL_MIDNIGHT)));
         expect(ceiling.snapshot().dateKey).toBe('2026-03-08');
 
         clock.advance(23 * HOUR_MS - 1); // one ms before the next local midnight
@@ -227,7 +227,7 @@ describe('createCostCeiling — local-midnight rollover', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(FALL_LOCAL_MIDNIGHT));
 
-        ceiling.record(store, ledgerWithCost(1), tickEvent(new Date(FALL_LOCAL_MIDNIGHT)));
+        ceiling.record(store, ledgerWithCost(1), unrelatedEvent(new Date(FALL_LOCAL_MIDNIGHT)));
         expect(ceiling.snapshot().dateKey).toBe('2026-11-01');
 
         clock.advance(25 * HOUR_MS - 1);
@@ -248,9 +248,9 @@ describe('createCostCeiling — logging visibility', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(1), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(1.5), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(2), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(1), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(1.5), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(2), unrelatedEvent(new Date(T0)));
 
         expect(logger.warn).toHaveBeenCalledTimes(1);
         expect(logger.warn).toHaveBeenCalledWith(
@@ -266,7 +266,7 @@ describe('createCostCeiling — logging visibility', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.2), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.2), unrelatedEvent(new Date(T0)));
         expect(ceiling.isPaused()).toBe(true);
 
         clock.advance(13 * HOUR_MS);
@@ -286,7 +286,7 @@ describe('createCostCeiling — logging visibility', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.1), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.1), unrelatedEvent(new Date(T0)));
         clock.advance(13 * HOUR_MS);
         ceiling.isPaused();
 
@@ -301,7 +301,7 @@ describe('createCostCeiling — snapshot/restore (B4)', () => {
         const store = { name: 'conversation' };
         primeStore(before, store, new Date(T0));
 
-        before.record(store, ledgerWithCost(1.2), tickEvent(new Date(T0)));
+        before.record(store, ledgerWithCost(1.2), unrelatedEvent(new Date(T0)));
         expect(before.isPaused()).toBe(true);
         const snap: CostCeilingSnapshot = before.snapshot();
 
@@ -315,7 +315,7 @@ describe('createCostCeiling — snapshot/restore (B4)', () => {
 
         // A store re-subscribing post-restart baselines against its now-current cumulative rather
         // than double-booking the pre-restart spend already folded into the restored bucket.
-        after.record(store, ledgerWithCost(1.2), tickEvent(new Date(T0 + 5000)));
+        after.record(store, ledgerWithCost(1.2), unrelatedEvent(new Date(T0 + 5000)));
         expect(after.snapshot().totalUsd).toBeCloseTo(1.2);
     });
 
@@ -363,13 +363,13 @@ describe('createCostCeiling — persistence adapter wiring', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(0.4), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
 
         expect(save).toHaveBeenLastCalledWith({ dateKey: expect.any(String), totalUsd: 0.4, paused: false });
     });
 
     // Amplification finding: createLedgerStore notifies subscribers on every ledger-changing
-    // event (each SDK frame, tick, envelope_queued, ...), not only when cumulativeUsd moves — a
+    // event (each SDK frame, turn_synopsis, ...), not only when cumulativeUsd moves — a
     // repeat record() with an unchanged cumulativeUsd must not re-write an identical snapshot.
     test('does not persist again when a repeat record() leaves the snapshot unchanged (no ledger-notification write amplification)', () => {
         const clock = new FakeClock(T0);
@@ -382,13 +382,13 @@ describe('createCostCeiling — persistence adapter wiring', () => {
         primeStore(ceiling, store, new Date(T0));
         save.mockClear();
 
-        ceiling.record(store, ledgerWithCost(0.4), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
         expect(save).toHaveBeenCalledTimes(1);
 
-        // Same cumulativeUsd again — e.g. a phase-transition or tick notification carrying no
+        // Same cumulativeUsd again — e.g. a phase transition carrying no
         // new spend — must add nothing and must not write a byte-identical snapshot again.
-        ceiling.record(store, ledgerWithCost(0.4), tickEvent(new Date(T0)));
-        ceiling.record(store, ledgerWithCost(0.4), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.4), unrelatedEvent(new Date(T0)));
 
         expect(save).toHaveBeenCalledTimes(1);
     });
@@ -403,7 +403,7 @@ describe('createCostCeiling — persistence adapter wiring', () => {
         const store = { name: 'conversation' };
         primeStore(ceiling, store, new Date(T0));
 
-        ceiling.record(store, ledgerWithCost(1.2), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(1.2), unrelatedEvent(new Date(T0)));
         expect(ceiling.isPaused()).toBe(true);
         save.mockClear();
 
@@ -422,10 +422,10 @@ describe('createCostCeiling — record() rolls over its own bucket (not only isP
         primeStore(ceiling, store, new Date(T0));
         const initialDateKey = ceiling.snapshot().dateKey;
 
-        ceiling.record(store, ledgerWithCost(0.5), tickEvent(new Date(T0)));
+        ceiling.record(store, ledgerWithCost(0.5), unrelatedEvent(new Date(T0)));
 
         clock.advance(13 * HOUR_MS); // past local midnight (UTC) — no isPaused()/snapshot() call yet
-        ceiling.record(store, ledgerWithCost(0.8), tickEvent(new Date(T0 + 13 * HOUR_MS))); // +0.3 delta
+        ceiling.record(store, ledgerWithCost(0.8), unrelatedEvent(new Date(T0 + 13 * HOUR_MS))); // +0.3 delta
 
         const finalSnapshot = ceiling.snapshot();
         expect(finalSnapshot.dateKey).not.toBe(initialDateKey);

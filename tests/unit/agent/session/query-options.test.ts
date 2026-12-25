@@ -1,7 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import type { HookEvent, HookCallbackMatcher, Options } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from '../../../../src/agent/session/input-queue';
-import { createInterruptFlag } from '../../../../src/agent/session/interrupt-flag';
 import {
     buildSessionQueryOptions,
     buildSubagentAgents,
@@ -32,7 +31,6 @@ function baseParams(overrides: Partial<Parameters<typeof buildSessionQueryOption
         hooks:                {} as Partial<Record<HookEvent, HookCallbackMatcher[]>>,
         mainModel:            'sonnet',
         envSource:            {},
-        isInterrupting:       () => false,
         ...overrides,
     };
 }
@@ -333,11 +331,10 @@ describe('buildSessionQueryOptions', () => {
         const { queryFn, instances } = fakeQueryFn();
         const closed = Promise.withResolvers<void>();
         const session = openSession({
-            role:         'perch',
-            queue:        new InputQueue(),
-            interrupting: createInterruptFlag(),
-            onFrame:      () => undefined,
-            onClosed:     () => closed.resolve(),
+            role:     'perch',
+            queue:    new InputQueue(),
+            onFrame:  () => undefined,
+            onClosed: () => closed.resolve(),
             queryFn,
             options,
         });
@@ -412,30 +409,16 @@ describe('buildSessionQueryOptions', () => {
     });
 
     describe('stderr classifier', () => {
-        function stderrOf(isInterrupting: () => boolean): (data: string) => void {
-            return buildSessionQueryOptions(baseParams({ isInterrupting })).stderr;
+        function stderrOf(): (data: string) => void {
+            return buildSessionQueryOptions(baseParams()).stderr;
         }
 
         test.each([
-            ['"Operation aborted" logs at debug only while isInterrupting() is true', () => true, 'Operation aborted\nstack trace...', 'debug'],
-            ['"Operation aborted" logs at error when isInterrupting() is false', () => false, 'Operation aborted\nstack trace...', 'error'],
-            ['"Operation aborted" is matched anywhere in the payload, not only at the start', () => true, 'preamble noise Operation aborted trailing detail', 'debug'],
-            ['hook-close markers are matched anywhere in the payload, not only at the start/end', () => false, 'noise before Error in hook callback: middle Stream closed noise after', 'debug'],
-        ] as [string, () => boolean, string, string][])('%s', (_label, isInterrupting, data, expected) => {
-            const stderr = stderrOf(isInterrupting);
+            ['Error in hook callback: Stream closed'],
+            ['noise before Error in hook callback: middle Stream closed noise after'],
+        ])('both hook-close markers, anywhere in the payload, log at debug: %s', (data) => {
+            const stderr = stderrOf();
             stderr(data);
-            if(expected === 'debug') {
-                expect(mockLogger.debug).toHaveBeenCalledTimes(1);
-                expect(mockLogger.error).not.toHaveBeenCalled();
-            } else {
-                expect(mockLogger.error).toHaveBeenCalledTimes(1);
-                expect(mockLogger.debug).not.toHaveBeenCalled();
-            }
-        });
-
-        test('"Error in hook callback" + "Stream closed" logs at debug', () => {
-            const stderr = stderrOf(() => false);
-            stderr('Error in hook callback: Stream closed');
             expect(mockLogger.debug).toHaveBeenCalledTimes(1);
             expect(mockLogger.error).not.toHaveBeenCalled();
         });
@@ -444,69 +427,33 @@ describe('buildSessionQueryOptions', () => {
             ['Error in hook callback'],
             ['Stream closed'],
         ])('a lone hook-close marker remains an error: %s', (data) => {
-            const stderr = stderrOf(() => false);
+            const stderr = stderrOf();
             stderr(data);
             expect(mockLogger.error).toHaveBeenCalledTimes(1);
             expect(mockLogger.debug).not.toHaveBeenCalled();
         });
 
         test('anything else logs at error', () => {
-            const stderr = stderrOf(() => false);
+            const stderr = stderrOf();
             stderr('some other stderr noise');
             expect(mockLogger.error).toHaveBeenCalledTimes(1);
             expect(mockLogger.debug).not.toHaveBeenCalled();
         });
 
         test('every stderr log line carries the session role', () => {
-            const stderr = buildSessionQueryOptions(baseParams({ role: 'perch', isInterrupting: () => false })).stderr;
+            const stderr = buildSessionQueryOptions(baseParams({ role: 'perch' })).stderr;
             stderr('some other stderr noise');
             expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ role: 'perch' }), expect.any(String));
         });
 
         test('logs the exact stderr payload and classification for each branch', () => {
-            const stderr = stderrOf(() => true);
-            stderr('Operation aborted\nstack trace');
+            const stderr = stderrOf();
             stderr('Error in hook callback: Stream closed');
             stderr('unknown stderr');
-            expect(mockLogger.debug).toHaveBeenNthCalledWith(1,
-                { role: 'conversation', stderr: 'Operation aborted\nstack trace' }, 'Agent SDK stderr (abort)');
-            expect(mockLogger.debug).toHaveBeenNthCalledWith(2,
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 { role: 'conversation', stderr: 'Error in hook callback: Stream closed' }, 'Agent SDK stderr (hook-close race)');
             expect(mockLogger.error).toHaveBeenCalledWith(
                 { role: 'conversation', stderr: 'unknown stderr' }, 'Agent SDK stderr');
         });
-
-        test('isInterrupting is re-checked per call, not captured once', () => {
-            let interrupting = false;
-            const stderr = stderrOf(() => interrupting);
-            stderr('Operation aborted');
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            mockLogger.error.mockClear();
-            mockLogger.debug.mockClear();
-            interrupting = true;
-            stderr('Operation aborted');
-            expect(mockLogger.debug).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).not.toHaveBeenCalled();
-        });
-    });
-});
-
-describe('stderr abort specificity', () => {
-    beforeEach(() => {
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-    });
-
-    afterEach(() => {
-        mockLogger.debug.mockClear();
-        mockLogger.error.mockClear();
-    });
-
-    test('does not treat a different operation failure as the expected abort', () => {
-        const stderr = buildSessionQueryOptions(baseParams({ isInterrupting: () => true })).stderr;
-        stderr('Operation retry failed');
-
-        expect(mockLogger.error).toHaveBeenCalledTimes(1);
-        expect(mockLogger.debug).not.toHaveBeenCalled();
     });
 });

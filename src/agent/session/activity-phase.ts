@@ -1,12 +1,11 @@
 /**
  * The within-turn activity phase, and the pure `phaseFromFrame` mapping from raw SDK frames to
- * that phase. This module is the sole owner of {@link ActivityPhase}, {@link activityPhaseSchema},
- * {@link isActivityPhase} and {@link phaseFromFrame}; there is no re-export shim anywhere else.
+ * that phase. This module is the sole owner of {@link ActivityPhase} and {@link phaseFromFrame};
+ * there is no re-export shim anywhere else.
  *
  * @module agent/session/activity-phase
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { z } from 'zod';
 import type { AssistantFrame, TextBlock, ToolUseBlock } from '../stream-extractors';
 
 /**
@@ -42,44 +41,6 @@ export type ActivityPhase
     = | { type: 'thinking', startedAt: Date }
       | { type: 'using_tool', toolName: string, startedAt: Date }
       | { type: 'responding', startedAt: Date };
-
-/**
- * Zod schema for validating activity phases.
- * Uses discriminated union for type-safe validation.
- */
-export const activityPhaseSchema = z.discriminatedUnion('type', [
-    z.object({
-        type:      z.literal('thinking'),
-        startedAt: z.date(),
-    }),
-    z.object({
-        type:      z.literal('using_tool'),
-        toolName:  z.string(),
-        startedAt: z.date(),
-    }),
-    z.object({
-        type:      z.literal('responding'),
-        startedAt: z.date(),
-    }),
-]);
-
-/**
- * Type guard to check if a value is a valid ActivityPhase.
- *
- * @param value - Value to check
- * @returns True if value is an ActivityPhase
- *
- * @example
- * ```typescript
- * if (isActivityPhase(phase)) {
- *   console.log('Phase type:', phase.type);
- * }
- * ```
- */
-export function isActivityPhase(value: unknown): value is ActivityPhase {
-    const result = activityPhaseSchema.safeParse(value);
-    return result.success;
-}
 
 type StreamEventFrame = Extract<SDKMessage, { type: 'stream_event' }>;
 type TaskProgressFrame = Extract<SDKMessage, { type: 'system', subtype: 'task_progress' }>;

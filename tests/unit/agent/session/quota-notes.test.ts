@@ -13,16 +13,15 @@ const AT = new Date('2026-09-09T20:00:00Z');
 const RESET_A = new Date('2026-09-09T22:30:00Z');
 const RESET_B = new Date('2026-09-10T03:30:00Z');
 
-/** Per-window overrides {@link reading} accepts: bare windows, stamped with `source`/`observedAt` as given. */
+/** Per-window overrides {@link reading} accepts: bare windows, stamped at {@link AT}. */
 interface QuotaOverrides {
     fiveHour?: QuotaWindow
     sevenDay?: QuotaWindow
-    perModel?: Record<string, QuotaWindow>
 }
 
-/** Stamps a bare window with `source: 'headers'` at {@link AT}, mirroring the module's default reading. */
+/** Stamps a bare window at {@link AT}. */
 function stamped(window: QuotaWindow): QuotaWindowObservation {
-    return { ...window, source: 'headers', observedAt: AT };
+    return { ...window, observedAt: AT };
 }
 
 /** One ledger-shaped reading: only `quota` is ever read by the notes. Each given window is independently stamped. */
@@ -31,10 +30,6 @@ function reading(overrides: QuotaOverrides): Pick<Ledger, 'quota'> {
         quota: {
             fiveHour: overrides.fiveHour === undefined ? undefined : stamped(overrides.fiveHour),
             sevenDay: overrides.sevenDay === undefined ? undefined : stamped(overrides.sevenDay),
-            perModel: overrides.perModel === undefined
-                ? undefined
-                : Object.fromEntries(Object.entries(overrides.perModel).map(([key, window]) => [key, stamped(window)])),
-            revisedAt: AT,
         },
     };
 }
@@ -287,14 +282,6 @@ describe('createQuotaNotes', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
-    test('a quota carrying only per-model weekly windows reports nothing — neither session paces itself against those', () => {
-        const notes = createQuotaNotes({ notify });
-
-        notes.record(reading({ perModel: { seven_day_opus: { utilization: 97, resetsAt: RESET_B } } }));
-
-        expect(notify).not.toHaveBeenCalled();
-    });
-
     test('notifyAtPercents replaces the defaults outright', () => {
         const notes = createQuotaNotes({ notify, notifyAtPercents: [50] });
 
@@ -322,9 +309,8 @@ describe('createQuotaNotes', () => {
 
         notes.record({
             quota: {
-                fiveHour:  { utilization: 80, resetsAt: RESET_A, source: 'headers', observedAt: FIVE_HOUR_OBSERVED },
-                sevenDay:  { utilization: 76, resetsAt: RESET_B, source: 'headers', observedAt: SEVEN_DAY_OBSERVED },
-                revisedAt: SEVEN_DAY_OBSERVED,
+                fiveHour: { utilization: 80, resetsAt: RESET_A, observedAt: FIVE_HOUR_OBSERVED },
+                sevenDay: { utilization: 76, resetsAt: RESET_B, observedAt: SEVEN_DAY_OBSERVED },
             },
         });
 

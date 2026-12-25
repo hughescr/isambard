@@ -148,8 +148,8 @@ describe('setupConductorPresence', () => {
             mockPresenceManager.applyView.mockClear();
 
             unsubscribeLedgers();
-            conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(1) }, at: new Date(1) });
-            perch.dispatch({ type: 'turn_submitted', envelope: { id: 'perch-1', kind: 'perch', queuedAt: new Date(1) }, at: new Date(1) });
+            conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord' }, at: new Date(1) });
+            perch.dispatch({ type: 'turn_submitted', envelope: { id: 'perch-1', kind: 'perch' }, at: new Date(1) });
 
             expect(mockPresenceManager.applyView).not.toHaveBeenCalled();
         });
@@ -185,7 +185,7 @@ describe('setupConductorPresence', () => {
         mockPresenceManager.applyView.mockClear();
 
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
 
         expect(mockPresenceManager.applyView).toHaveBeenCalledTimes(1);
@@ -225,7 +225,7 @@ describe('setupConductorPresence', () => {
         mockPresenceManager.applyView.mockClear();
 
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
 
         expect(mockPresenceManager.applyView).not.toHaveBeenCalled();
@@ -281,7 +281,7 @@ describe('setupConductorPresence', () => {
 
         paused = true;
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
 
         const [view] = mockPresenceManager.applyView.mock.calls[0] as [PresenceView];
@@ -369,7 +369,7 @@ describe('setupConductorPresence', () => {
         // First frame: opens the turn into a digest-less 'responding' phase. Blocked by the
         // (always-false) throttle — matching production, where the placeholder already consumed it.
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: new Date(0) });
         expect(mockPresenceManager.applyView).not.toHaveBeenCalled();
@@ -431,7 +431,7 @@ describe('setupConductorPresence', () => {
         // A turn opens well past the setup tick's own (idle) window, so its placeholder applies.
         now = 20_000;
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(now), channelId: createChannelId('chan-1') }, at: new Date(now),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(now),
         });
         conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: new Date(now) });
         const turnId = conversation.get().turn?.id;
@@ -462,7 +462,7 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: new Date(0) });
         conversation.dispatch({ type: 'turn_synopsis', turnId: 'env-1', text: 'writing a reply', at: new Date(1) });
@@ -495,13 +495,13 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         conversation.dispatch({ type: 'turn_synopsis', turnId: 'env-1', text: 'writing a reply', at: new Date(1) });
         mockPresenceManager.applyView.mockClear();
 
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', queuedAt: new Date(2), channelId: createChannelId('chan-1') }, at: new Date(2),
+            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(2),
         });
 
         expect(conversation.get().turn?.id).toBe('env-2');
@@ -522,9 +522,9 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
-        perch.dispatch({ type: 'turn_submitted', envelope: { id: 'perch-1', kind: 'perch', queuedAt: new Date(0) }, at: new Date(0) });
+        perch.dispatch({ type: 'turn_submitted', envelope: { id: 'perch-1', kind: 'perch' }, at: new Date(0) });
         mockPresenceManager.applyView.mockClear();
         throttle.record.mockClear();
 
@@ -546,7 +546,7 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         mockPresenceManager.applyView.mockClear();
 
@@ -559,7 +559,7 @@ describe('setupConductorPresence', () => {
         // the active placeholder goes out as usual.
         jest.advanceTimersByTime(IDLE_SETTLE_MS / 2);
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', queuedAt: new Date(2), channelId: createChannelId('chan-1') }, at: new Date(2),
+            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(2),
         });
         expect(jest.getTimerCount()).toBe(0);
         expect(mockPresenceManager.applyView).toHaveBeenCalledTimes(1);
@@ -584,7 +584,7 @@ describe('setupConductorPresence', () => {
         });
         throttle.record.mockClear();
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         mockPresenceManager.applyView.mockClear();
 
@@ -592,8 +592,8 @@ describe('setupConductorPresence', () => {
         // Explicit boundary values, rather than IDLE_SETTLE_MS, make this test a change detector
         // for the production settling duration itself.
         jest.advanceTimersByTime(1499);
-        // Another idle-composed tick (a ledger event while idle) must not push the deadline out.
-        conversation.dispatch({ type: 'tick', rssBytes: 1, at: new Date(2) });
+        // Another idle-composed view (a ledger event while idle) must not push the deadline out.
+        conversation.dispatch({ type: 'cost_update', cumulativeUsd: 1, at: new Date(2) });
         expect(mockPresenceManager.applyView).not.toHaveBeenCalled();
 
         jest.advanceTimersByTime(1);
@@ -620,7 +620,7 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         mockPresenceManager.applyView.mockClear();
         conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess(), at: new Date(1) });
@@ -648,12 +648,12 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess(), at: new Date(1) });
         expect(queuedIdleCallback).toBeDefined();
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', queuedAt: new Date(2), channelId: createChannelId('chan-1') }, at: new Date(2),
+            type: 'turn_submitted', envelope: { id: 'env-2', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(2),
         });
         const applyCount = mockPresenceManager.applyView.mock.calls.length;
 
@@ -673,7 +673,7 @@ describe('setupConductorPresence', () => {
             getRecentContext: () => Promise.resolve(undefined),
         });
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
         conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess(), at: new Date(1) });
         mockPresenceManager.applyView.mockClear();
@@ -698,7 +698,7 @@ describe('setupConductorPresence', () => {
         unsubscribeLedgers();
 
         conversation.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), channelId: createChannelId('chan-1') }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', channelId: createChannelId('chan-1') }, at: new Date(0),
         });
 
         expect(mockPresenceManager.applyView).not.toHaveBeenCalled();

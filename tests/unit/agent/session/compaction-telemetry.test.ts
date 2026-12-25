@@ -121,7 +121,7 @@ describe('createCompactionTelemetry', () => {
     });
 
     it('ignores unrelated ledger events entirely -- no record created, no crash', () => {
-        telemetry.record({ type: 'tick', rssBytes: 100, at: T1 });
+        telemetry.record({ type: 'cost_update', cumulativeUsd: 1, at: T1 });
 
         expect(telemetry.getRecords()).toEqual([]);
     });

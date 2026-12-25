@@ -312,13 +312,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         clock:    systemClock,
         logger,
         quota:    {
-            fetch:                globalThis.fetch,
-            url:                  `${gateway.baseUrl.replace(/\/$/, '')}/utraque/providers/v2`,
-            headers:              providerHeaders,
-            preferVendorReport:   gateway.enabled,
-            anthropicQuotaSource: 'sdk',
-            pollIntervalMs:       config.agent.quota.pollIntervalMs,
-            requestTimeoutMs:     gateway.reportRequestTimeoutMs,
+            fetch:              globalThis.fetch,
+            url:                `${gateway.baseUrl.replace(/\/$/, '')}/utraque/providers/v2`,
+            headers:            providerHeaders,
+            preferVendorReport: gateway.enabled,
+            pollIntervalMs:     config.agent.quota.pollIntervalMs,
+            requestTimeoutMs:   gateway.reportRequestTimeoutMs,
         },
     });
     registerCleanup({ name: 'quota poller', run: () => ambience.quotaPoller.stop() });

@@ -28,7 +28,7 @@ export type {
 
 export { systemClock } from './clock';
 
-export { type ActivityPhase, activityPhaseSchema, isActivityPhase, phaseFromFrame } from './activity-phase';
+export { type ActivityPhase, phaseFromFrame } from './activity-phase';
 
 export {
     type Ledger,
@@ -42,44 +42,35 @@ export {
     type LedgerTurn,
     type LedgerWorkflowAgent,
     type LedgerWorkflowPhase,
-    type QuotaSource,
     type QuotaWindow,
     type QuotaWindowObservation,
-    type QuotaWindows,
     initialLedger,
     reduceLedger,
-    createLedgerStore,
-    fileQuotaWindow,
-    hasQuotaWindow,
-    toQuotaWindow
+    createLedgerStore
 } from './ledger';
 
 export {
-    QUOTA_LINE_PREFIX,
     type ComposeAmbientLinesParams,
     type TimeHeaderProvider,
     composeAmbientLines,
     withAmbientLines
 } from './ambient-lines';
 
-export {
-    projectQuotaPolled,
-    unifiedAnthropicQuotaId,
-    type AnthropicQuotaSource,
-    type VendorScopeLabel,
-    type VendorQuotaKind,
-    type VendorSnapshot,
-    type VendorStatus,
-    type VendorObservation,
-    type VendorQuota,
-    type VendorBalance,
-    type VendorSpendLimit,
-    type VendorHistory,
-    type VendorHistoryBlock,
-    type VendorHistoryModel,
-    type VendorTokenMix,
-    type VendorReferencePrice,
-    type VendorReferencePrices
+export type {
+    VendorScopeLabel,
+    VendorQuotaKind,
+    VendorSnapshot,
+    VendorStatus,
+    VendorObservation,
+    VendorQuota,
+    VendorBalance,
+    VendorSpendLimit,
+    VendorHistory,
+    VendorHistoryBlock,
+    VendorHistoryModel,
+    VendorTokenMix,
+    VendorReferencePrice,
+    VendorReferencePrices
 } from './provider-snapshot';
 
 export {
@@ -109,8 +100,6 @@ export {
 } from './turn-synopsis';
 
 export { createSynopsisGenerator, type SynopsisContext, type SynopsisGenerator } from './synopsis-generator';
-
-export { createInterruptFlag, type InterruptFlag } from './interrupt-flag';
 
 export {
     openSession,

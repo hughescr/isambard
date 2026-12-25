@@ -1157,7 +1157,7 @@ describe('createDiscordBot', () => {
                 expiresAt:       Date.now() + 60_000,
             });
             const reactionObservedSubscription = pendingQuestion.then(() => {
-                ledgerStore.dispatch({ type: 'tick', rssBytes: 0, at: new Date() });
+                ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: 1, at: new Date() });
                 return presenceObservedLedgerUpdate;
             });
             let reactionSawSubscribedPresence: boolean | undefined;
@@ -2417,11 +2417,11 @@ describe('createDiscordBot', () => {
 
                 await triggerReady(client);
 
-                const phaseChangedEvent = { type: 'phase_changed', phase: null, at: new Date(0) };
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, phaseChangedEvent);
+                const frameEvent = { type: 'sdk_frame', at: new Date(0) };
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
                 // A second event naming the SAME tool must not duplicate the ring-buffer entry.
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, phaseChangedEvent);
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, phaseChangedEvent);
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
 
                 const tools = getCaptured().getRecentTools?.() as { toolName: string, timestamp: number }[];
                 expect(tools).toHaveLength(1);
@@ -2448,7 +2448,7 @@ describe('createDiscordBot', () => {
 
                 await triggerReady(client);
 
-                ledgerStore.emit({ turn: { id: 'turn-1', kind: 'discord', channelId: 'chan-1', phase: null } }, { type: 'phase_changed', phase: null, at: new Date(0) });
+                ledgerStore.emit({ turn: { id: 'turn-1', kind: 'discord', channelId: 'chan-1', phase: null } }, { type: 'sdk_frame', at: new Date(0) });
 
                 const channels = getCaptured().getRecentChannels?.() as { channelId: string, timestamp: number }[];
                 expect(channels).toHaveLength(1);
@@ -3397,7 +3397,6 @@ describe('createDiscordBot', () => {
                     retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
                     resumeStore:  new FakeResumeStore(),
                     buildOptions: () => ({}),
-                    readRss:      () => 4096,
                 });
                 const sent = deferredPromise<{ id: string }>();
                 const send = mock(() => sent.promise).mockResolvedValueOnce({ id: 'mid-turn' });
@@ -3890,7 +3889,6 @@ describe('createDiscordBot', () => {
                 retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
                 resumeStore:  new FakeResumeStore(),
                 buildOptions: () => ({}),
-                readRss:      () => 4096,
             });
             const perchOpening = deferredPromise<void>();
             const perchOpened = deferredPromise<{ sessionId: string, resumed: boolean }>();

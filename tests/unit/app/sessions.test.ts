@@ -14,7 +14,7 @@ import { fakeQueryFn, type FakeQuery } from '../../helpers/fake-query';
 import { FakeResumeStore } from '../../helpers/fake-resume-store';
 import * as frames from '../../helpers/sdk-frames';
 import { mockGenerateTextWithSystemPrompt, mockLogger, originalGenerateTextWithSystemPrompt } from '../../setup';
-import { DEFAULT_STEP_PERCENT, createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
+import { DEFAULT_STEP_PERCENT, createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type LedgerEvent, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import type { JournalEntry } from '@/agent/session/types';
 import { createChannelId, createUserId, type UserId } from '@/agent/types';
@@ -267,24 +267,6 @@ describe('createConversationConductor', () => {
         expect(inNotificationTurn()).toBe(false);
         h.instances[0].emit(frames.resultSuccess());
         await discordResult;
-    });
-
-    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 123_456_789, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
-        await flush();
-        h.instances[0].emit(frames.resultSuccess());
-        await turn;
-
-        expect(ledgerStore.get().process.rssBytes).toBe(123_456_789);
     });
 
     it('builds the system prompt once at construction, and not again per open', async () => {
@@ -1187,7 +1169,7 @@ describe('createConversationConductor', () => {
         });
     });
 
-    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug — the session has no per-open interrupt flag threaded into isInterrupting', async () => {
+    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         mockLogger.error.mockClear();
@@ -1424,24 +1406,6 @@ describe('createPerchConductor', () => {
         const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
         expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__email__*');
-    });
-
-    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 987_654_321, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
-        await flush();
-        h.instances[0].emit(frames.resultSuccess());
-        await turn;
-
-        expect(ledgerStore.get().process.rssBytes).toBe(987_654_321);
     });
 
     it('wires no browser MCP server for perch (the single WebView belongs to conversation), but does wire email, health and zotero', async () => {
@@ -2200,7 +2164,7 @@ describe('createPerchConductor', () => {
         expect(h.journal.byKind('compaction_completed')).toHaveLength(1);
     });
 
-    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug — like conversation, perch has no per-open interrupt flag threaded into isInterrupting', async () => {
+    it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         mockLogger.error.mockClear();
@@ -2381,30 +2345,33 @@ describe('createPerchConductor', () => {
  */
 describe('createSessionAmbience', () => {
     const TIMEZONE = 'America/Los_Angeles';
-    /** The shape the poller's parser is built against (block 3's own `unifiedWindows`). */
-    const USAGE_BODY = { five_hour: { utilization: 42 }, seven_day: { utilization: 61 } };
+    /** The quota line without the one-time note, when no SDK frame has carried a quota yet. */
+    const UNKNOWN_QUOTA_LINE = `Quota: \n\`\`\`json\n${JSON.stringify({
+        anthropic: { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } },
+    }, null, 2)}\n\`\`\``;
 
     function okResponse(body: unknown): QuotaFetchResponse {
         return { ok: true, status: 200, json: async () => body };
     }
 
-    function ambienceHarness(overrides: {
-        fetch?:                QuotaFetch
-        anthropicQuotaSource?: 'provider' | 'sdk'
-        preferVendorReport?:   boolean
-        clockAt?:              number
-    } = {}) {
+    /** The SDK's quota reading for the five-hour window; `resetsAt` is in unix seconds. */
+    function fiveHourFrame(utilization: number, resetsAt: number): LedgerEvent {
+        return {
+            type:  'sdk_frame', at:    new Date(0),
+            frame: {
+                type:            'rate_limit_event',
+                rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization, resetsAt },
+                uuid:            '222a99c1-0000-4000-8000-000000000000',
+                session_id:      '9301c9ba-0000-4000-8000-000000000000',
+            },
+        };
+    }
+
+    function ambienceHarness(overrides: { fetch?: QuotaFetch, clockAt?: number } = {}) {
         const clock = new FakeClock(overrides.clockAt ?? 0);
         const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
-        const fetch = jest.fn<QuotaFetch>(overrides.fetch ?? (async () => okResponse(USAGE_BODY)));
-        const ambience = createSessionAmbience({
-            timezone: TIMEZONE, clock, logger,
-            quota:    {
-                fetch,
-                preferVendorReport:   overrides.preferVendorReport ?? false,
-                anthropicQuotaSource: overrides.anthropicQuotaSource,
-            },
-        });
+        const fetch = jest.fn<QuotaFetch>(overrides.fetch ?? (async () => ({ ok: false, status: 503, json: async () => ({}) })));
+        const ambience = createSessionAmbience({ timezone: TIMEZONE, clock, logger, quota: { fetch } });
         const conversation = createLedgerStore('conversation', { logger });
         const perch = createLedgerStore('perch', { logger });
         return { clock, logger, fetch, ambience, conversation, perch };
@@ -2422,20 +2389,6 @@ describe('createSessionAmbience', () => {
         jest.restoreAllMocks();
     });
 
-    it('dispatches one poll\'s quota into every registered ledger, including one registered after construction', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-        h.ambience.register(h.perch);
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.conversation.get().quota).toMatchObject({
-            fiveHour: { utilization: 42, source: 'poll' }, sevenDay: { utilization: 61, source: 'poll' },
-        });
-        expect(h.perch.get().quota).toMatchObject({ fiveHour: { utilization: 42, source: 'poll' } });
-    });
-
     it('requests a debounced follow-up poll only when a registered ledger sees a result frame', async () => {
         const h = ambienceHarness();
         h.ambience.quotaPoller.start();
@@ -2443,7 +2396,7 @@ describe('createSessionAmbience', () => {
         await h.ambience.quotaPoller.poll();
         h.clock.advance(30_000);
 
-        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord', queuedAt: new Date(0) }, at: new Date(0) });
+        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.01 }), at: new Date(0) });
         await flush();
 
@@ -2457,7 +2410,7 @@ describe('createSessionAmbience', () => {
         await h.ambience.quotaPoller.poll();
         h.clock.advance(30_000);
 
-        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord', queuedAt: new Date(0) }, at: new Date(0) });
+        h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hello'), at: new Date(0) });
         await flush();
 
@@ -2481,25 +2434,28 @@ describe('createSessionAmbience', () => {
         h.ambience.register(h.conversation);
         h.ambience.register(h.perch);
 
-        expect(h.ambience.timeHeaderFor('conversation')()).toBe(`${formatTimeHeader()}\n- Perch: idle`);
-        expect(h.ambience.timeHeaderFor('perch')()).toBe(`${formatTimeHeader()}\n- Conversation: idle`);
+        // The first header of each role also carries the one-time note, so compare the second one.
+        h.ambience.timeHeaderFor('conversation')();
+        h.ambience.timeHeaderFor('perch')();
+
+        expect(h.ambience.timeHeaderFor('conversation')()).toBe(`${formatTimeHeader()}\n- Perch: idle\n- ${UNKNOWN_QUOTA_LINE}`);
+        expect(h.ambience.timeHeaderFor('perch')()).toBe(`${formatTimeHeader()}\n- Conversation: idle\n- ${UNKNOWN_QUOTA_LINE}`);
     });
 
-    it('appends the quota line, with the shared-subscription note only on the first header that carries one', async () => {
+    it('appends the quota line, with the shared-subscription note only on the first header that carries one', () => {
         const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
+        const provider = h.ambience.timeHeaderFor('conversation');
+        // No ledger yet, so no quota line: this header must not spend the note.
+        expect(provider()).toBe(formatTimeHeader());
         h.ambience.register(h.conversation);
-        await h.ambience.quotaPoller.poll();
 
-        const first = h.ambience.timeHeaderFor('conversation')();
-        const second = h.ambience.timeHeaderFor('conversation')();
+        const first = provider();
+        const second = provider();
 
         expect(first).toContain('- Quota: \n```json');
-        expect(first).toContain('"source": "direct_anthropic"');
-        expect(first).toContain('Subscription quotas are shared; provider balances are separate.');
-        expect(second).toContain('- Quota: \n```json');
-        expect(second).toContain('"source": "direct_anthropic"');
-        expect(second).not.toContain('Subscription quotas are shared; provider balances are separate.');
+        expect(first).toContain('"reason": "no_sdk_quota_reading"');
+        expect(first).toContain('"note": "Anthropic quota is shared with Craig\'s own sessions."');
+        expect(second).toBe(`${formatTimeHeader()}\n- ${UNKNOWN_QUOTA_LINE}`);
     });
 
     it('renders an SDK-only Anthropic estimate from provider history without exposing its skipped lookup', async () => {
@@ -2538,24 +2494,11 @@ describe('createSessionAmbience', () => {
                 },
             }],
         };
-        const h = ambienceHarness({
-            anthropicQuotaSource: 'sdk', preferVendorReport:   true,
-            clockAt:              Date.parse(generated), fetch:                async () => okResponse(report),
-        });
+        const h = ambienceHarness({ clockAt: Date.parse(generated), fetch: async () => okResponse(report) });
         h.ambience.register(h.conversation);
         h.ambience.quotaPoller.start();
         await h.ambience.quotaPoller.poll();
-        h.conversation.dispatch({
-            type:  'sdk_frame', at:    new Date(generated),
-            frame: {
-                type:            'rate_limit_event',
-                rate_limit_info: {
-                    status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.2, resetsAt: Date.parse(reset) / 1000,
-                },
-                uuid:       '222a99c1-0000-4000-8000-000000000000',
-                session_id: '9301c9ba-0000-4000-8000-000000000000',
-            },
-        });
+        h.conversation.dispatch(fiveHourFrame(0.2, Date.parse(reset) / 1000));
 
         const header = h.ambience.timeHeaderFor('conversation')();
         expect(header).toContain('"quota_values": {');
@@ -2568,52 +2511,17 @@ describe('createSessionAmbience', () => {
         expect(header).not.toContain('credential_unavailable');
     });
 
-    it('does not spend the one-time note on a header rendered before any quota is known', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-
-        expect(h.ambience.timeHeaderFor('conversation')()).not.toContain('Subscription quotas are shared; provider balances are separate.');
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.ambience.timeHeaderFor('conversation')()).toContain('Subscription quotas are shared; provider balances are separate.');
-    });
-
-    it('does not spend the one-time note on an ambient line that merely CONTAINS the quota prefix', async () => {
-        const h = ambienceHarness();
-        h.ambience.quotaPoller.start();
-        h.ambience.register(h.conversation);
-        h.ambience.register(h.perch);
-        // The perch slot label is the only free text that can reach an ambient line, so it is what
-        // distinguishes the quota line's PREFIX from a mere substring: a label that happens to read
-        // 'Quota: ...' mid-line is not a quota reading and must not burn the one-time note.
-        h.perch.dispatch({
-            type:     'turn_submitted',
-            at:       new Date(0),
-            envelope: { id: 'env-perch', kind: 'perch', queuedAt: new Date(0), perch: { slot: 'Quota: reset imminent', endsAt: new Date(0) } },
-        });
-
-        const beforeQuota = h.ambience.timeHeaderFor('conversation')();
-        expect(beforeQuota).toContain('Perch: slot "Quota: reset imminent"');
-        expect(beforeQuota).not.toContain('Subscription quotas are shared; provider balances are separate.');
-
-        await h.ambience.quotaPoller.poll();
-
-        expect(h.ambience.timeHeaderFor('conversation')()).toContain('Subscription quotas are shared; provider balances are separate.');
-    });
-
     it('renders a window whose reset is still 1ms in the future as open, on the session clock exactly', () => {
-        const h = ambienceHarness({ clockAt: 1000 });
+        const h = ambienceHarness({ clockAt: 1999 });
         h.ambience.register(h.conversation);
         h.ambience.register(h.perch);
         // A reset one millisecond after the session clock: still open. Any offset applied to
         // clock.now() before the render makes this window read as already expired.
-        h.perch.dispatch({ type: 'quota_polled', quota: { fiveHour: { utilization: 42, resetsAt: new Date(1001) } }, at: new Date(0) });
+        h.perch.dispatch(fiveHourFrame(0.42, 2));
 
         const header = h.ambience.timeHeaderFor('conversation')();
 
-        expect(header).toContain('"resets_at": "1970-01-01T00:00:01.001Z"');
+        expect(header).toContain('"resets_at": "1970-01-01T00:00:02.000Z"');
         expect(header).not.toContain('"status": "expired"');
     });
 
@@ -2966,7 +2874,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
 
         const { ledgerStore } = await createConversationConductor(h.params);
         ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(0), seed: 'find the bug' }, at: new Date(0),
+            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', seed: 'find the bug' }, at: new Date(0),
         });
         await flush();
 

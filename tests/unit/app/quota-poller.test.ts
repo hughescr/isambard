@@ -1,10 +1,7 @@
 import { describe, expect, it, jest, type Mock } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
 import { FakeClock } from '../../helpers/fake-clock';
-import { composeAmbientLines } from '@/agent/session/ambient-lines';
-import { createLedgerStore, initialLedger, type LedgerEvent } from '@/agent/session/ledger';
 import { DEFAULT_QUOTA_REQUEST_TIMEOUT_MS, DEFAULT_QUOTA_RESULT_DEBOUNCE_MS, type CreateQuotaPollerParams, createQuotaPoller } from '@/app/quota-poller';
-import { DEFAULT_ANTHROPIC_USAGE_URL, parseUsageWindows } from '@/integrations/anthropic';
 import { DEFAULT_VENDOR_REPORT_URL, parseVendorSnapshot } from '@/integrations/utraque';
 import type { QuotaFetch, QuotaFetchResponse } from '@/utils';
 
@@ -89,20 +86,18 @@ function ok(body: unknown): QuotaFetchResponse {
 }
 
 interface Harness {
-    clock:   FakeClock
-    fetch:   Mock<QuotaFetch>
-    ledgers: { dispatch: Mock<(event: LedgerEvent) => void> }[]
-    logger:  { debug: Mock<Logger['debug']>, warn: Mock<Logger['warn']> }
-    poller:  ReturnType<typeof createQuotaPoller>
+    clock:  FakeClock
+    fetch:  Mock<QuotaFetch>
+    logger: { debug: Mock<Logger['debug']> }
+    poller: ReturnType<typeof createQuotaPoller>
 }
 
 function harness(overrides: Partial<CreateQuotaPollerParams> = {}): Harness {
     const clock = overrides.clock instanceof FakeClock ? overrides.clock : new FakeClock(Date.parse(GENERATED));
     const fetch = jest.fn<QuotaFetch>(overrides.fetch ?? (async () => ok(providerReport())));
-    const ledgers = [{ dispatch: jest.fn<(event: LedgerEvent) => void>() }];
-    const logger = { debug: jest.fn<Logger['debug']>(), warn: jest.fn<Logger['warn']>() };
-    const poller = createQuotaPoller({ ...overrides, clock, fetch, ledgers, logger });
-    return { clock, fetch, ledgers, logger, poller };
+    const logger = { debug: jest.fn<Logger['debug']>() };
+    const poller = createQuotaPoller({ ...overrides, clock, fetch, logger });
+    return { clock, fetch, logger, poller };
 }
 
 describe('provider report parsing', () => {
@@ -595,116 +590,6 @@ describe('provider report parsing', () => {
     });
 });
 
-describe('direct Anthropic fallback parsing', () => {
-    it('maps the current unscoped limits schema and excludes scoped weekly limits', () => {
-        const parsed = parseUsageWindows({ limits: [
-            { kind: 'session', group: 'session', percent: 31.5, resets_at: RESET },
-            { kind: 'session', group: 'session', percent: 95, is_active: false },
-            { kind: 'weekly_all', group: 'weekly', percent: 35, resets_at: RESET, scope: null },
-            { kind: 'weekly_scoped', group: 'weekly', percent: 90, scope: { model: { id: 'opus' } } },
-        ] });
-        expect(parsed.windows).toEqual({
-            fiveHour: { utilization: 31.5, resetsAt: new Date(RESET) },
-            sevenDay: { utilization: 35, resetsAt: new Date(RESET) },
-        });
-    });
-
-    it('maps a session-group limit whose kind is omitted', () => {
-        expect(parseUsageWindows({ limits: [{ group: 'session', percent: 17 }] })).toEqual({
-            windows:  { fiveHour: { utilization: 17 } },
-            rejected: false,
-        });
-    });
-
-    it('ignores a kind-less limit outside the session group while retaining the documented kind-less session mapping', () => {
-        expect(parseUsageWindows({ limits: [
-            { group: 'weekly', percent: 91 },
-            { group: 'session', percent: 17 },
-        ] })).toEqual({
-            windows:  { fiveHour: { utilization: 17 } },
-            rejected: false,
-        });
-    });
-
-    it('supports legacy window ids, inclusive boundaries, and epoch-second resets', () => {
-        expect(parseUsageWindows({
-            five_hour: { utilization: 0, resets_at: 1_800_000_000 },
-            seven_day: { utilization: 100 },
-        })).toEqual({
-            windows: {
-                fiveHour: { utilization: 0, resetsAt: new Date(1_800_000_000_000) },
-                sevenDay: { utilization: 100 },
-            },
-            rejected: false,
-        });
-        expect(parseUsageWindows({
-            five_hour: { utilization: -0.01 },
-            seven_day: { utilization: 100.01 },
-        })).toEqual({ windows: undefined, rejected: true });
-    });
-
-    it('rejects an explicit null legacy utilization', () => {
-        expect(parseUsageWindows({ five_hour: { utilization: null } })).toEqual({ windows: undefined, rejected: true });
-    });
-
-    it('excludes a surface-scoped limit even when its kind and group look unified', () => {
-        expect(parseUsageWindows({ limits: [{
-            kind: 'session', group: 'session', percent: 95, scope: { surface: { id: 'cli' } },
-        }] })).toEqual({ windows: undefined, rejected: false });
-    });
-
-    it('maps each supported limit kind independently and ignores scoped or unknown kinds', () => {
-        expect(parseUsageWindows({ limits: [
-            { kind: 'session', percent: 10 },
-            { kind: 'new-session-kind', group: 'session', percent: 11 },
-            { group: 'session', percent: 12 },
-            { kind: 'seven_day', percent: 20 },
-            { kind: 'seven_day_opus', percent: 30 },
-            { kind: 'weekly_scoped', percent: 40 },
-            { kind: 'weekly_scoped', group: 'session', percent: 41 },
-            { kind: 'session', percent: 50, scope: { model: { display_name: 'Named model' } } },
-            { kind: 'unknown', percent: 60 },
-            { percent: 70 },
-        ] })).toEqual({
-            windows: {
-                fiveHour: { utilization: 12 },
-                sevenDay: { utilization: 20 },
-                perModel: { seven_day_opus: { utilization: 30 } },
-            },
-            rejected: false,
-        });
-    });
-
-    it('maps a session kind without relying on its group or another later limit', () => {
-        const parsed = parseUsageWindows({ limits: [{ kind: 'session', percent: 10 }] });
-        expect(parsed).toEqual({
-            windows:  { fiveHour: { utilization: 10, resetsAt: undefined } },
-            rejected: false,
-        });
-        expect(Object.hasOwn(parsed.windows!.fiveHour!, 'resetsAt')).toBe(false);
-    });
-
-    it('ignores an invalid percentage on an unknown limit kind', () => {
-        expect(parseUsageWindows({ limits: [{ kind: 'unknown', percent: 101 }] })).toEqual({
-            windows:  undefined,
-            rejected: false,
-        });
-    });
-
-    it('ignores an invalid percentage on a kind that merely shares the seven_day prefix', () => {
-        // 'seven_days' is not a unified window (only 'seven_day' and 'seven_day_<model>' are), so
-        // its percentage must be skipped outright rather than validated and flagged as rejected.
-        expect(parseUsageWindows({ limits: [{ kind: 'seven_days', percent: 101 }] })).toEqual({
-            windows:  undefined,
-            rejected: false,
-        });
-    });
-
-    it('rejects an empty legacy id instead of silently accepting its percentage', () => {
-        expect(parseUsageWindows({ '': { utilization: 42 } })).toEqual({ windows: undefined, rejected: true });
-    });
-});
-
 describe('provider polling', () => {
     it('starts one nonblocking initial poll immediately', async () => {
         const { fetch, poller } = harness();
@@ -713,209 +598,62 @@ describe('provider polling', () => {
         await poller.poll();
     });
 
-    it('fetches utraque with a bounded signal, stores the snapshot, and adapts only unscoped Anthropic limits', async () => {
-        const { clock, fetch, ledgers, poller } = harness();
+    it('fetches utraque with a bounded signal and stores the snapshot', async () => {
+        const { clock, fetch, poller } = harness();
         poller.start();
         await poller.poll();
 
-        expect(fetch).toHaveBeenCalledWith(DEFAULT_VENDOR_REPORT_URL, { headers: {}, signal: expect.any(AbortSignal) });
+        expect(fetch.mock.calls).toEqual([[DEFAULT_VENDOR_REPORT_URL, { headers: {}, signal: expect.any(AbortSignal) }]]);
         expect(poller.getSnapshot?.()?.providers[0]?.provider).toBe('anthropic');
         expect(poller.getSnapshot?.()?.expiresAt).toEqual(new Date(clock.now() + 600_000));
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith({
-            type:  'quota_polled', at:    new Date(GENERATED),
-            quota: {
-                fiveHour: { utilization: 31.5, resetsAt: new Date(RESET) },
-                sevenDay: { utilization: 35, resetsAt: new Date(RESET) },
-            },
-        });
     });
 
-    it('adapts a legacy Anthropic five_hour bucket by its bucket name', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ quota: {
-            collected_at: GENERATED,
-            quotas:       [{ id: 'five_hour', bucket: 'five_hour', kind: 'session', used_percent: 42, unit: 'percent_0_100', resets_at: RESET }],
-        } })) });
-
+    it('sends the configured headers to the configured report address', async () => {
+        const headers = jest.fn(() => ({ 'X-Utraque-Token': 'local-token' }));
+        const { fetch, poller } = harness({ headers, url: 'http://gateway.test/report' });
         poller.start();
         await poller.poll();
 
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith({
-            type:  'quota_polled', at:    new Date(GENERATED),
-            quota: { fiveHour: { utilization: 42, resetsAt: new Date(RESET) } },
-        });
+        expect(headers).toHaveBeenCalledTimes(1);
+        expect(fetch.mock.calls).toEqual([
+            ['http://gateway.test/report', { headers: { 'X-Utraque-Token': 'local-token' }, signal: expect.any(AbortSignal) }],
+        ]);
     });
 
-    it('adapts by the upstream bucket rather than the derived id or the closed kind', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ quota: {
-            collected_at: GENERATED,
-            quotas:       [{ id: 'custom:id', bucket: 'session', kind: 'other', used_percent: 42, unit: 'percent_0_100' }],
-        } })) });
-
-        poller.start();
-        await poller.poll();
-
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith({
-            type:  'quota_polled', at:    new Date(GENERATED),
-            quota: { fiveHour: { utilization: 42 } },
-        });
-    });
-
-    it('retains Anthropic history in SDK-only mode without dispatching its provider quota', async () => {
+    it('retains Anthropic history beside the other providers', async () => {
         const report = providerReport({ history: historyReport(), reference_prices: referencePrices() });
         const codex = {
             ...report.providers[0],
             provider: 'codex',
             quota:    { ...report.providers[0].quota },
         };
-        const { ledgers, poller } = harness({
-            anthropicQuotaSource: 'sdk', fetch: async () => ok({ ...report, providers: [report.providers[0], codex] }),
-        });
+        const { poller } = harness({ fetch: async () => ok({ ...report, providers: [report.providers[0], codex] }) });
 
         poller.start();
         await poller.poll();
 
         expect(poller.getSnapshot?.()?.providers.map(provider => provider.provider)).toEqual(['anthropic', 'codex']);
         expect(poller.getSnapshot?.()?.providers[0]?.history?.recentTokens.totalTokens).toBe(1000);
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
     });
 
-    it('does not call the direct Anthropic fallback when an SDK-only provider report fails', async () => {
-        const { fetch, poller } = harness({
-            anthropicQuotaSource: 'sdk', fetch: async () => ({ ok: false, status: 500, json: async () => ({}) }),
-        });
-
+    it('makes one request and logs the status when the report answers with an error status', async () => {
+        const { fetch, logger, poller } = harness({ fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }) });
         poller.start();
         await poller.poll();
 
         expect(fetch).toHaveBeenCalledTimes(1);
         expect(poller.getSnapshot?.()).toBeUndefined();
+        expect(logger.debug.mock.calls).toEqual([[{ status: 404 }, 'Quota poll: utraque provider report returned a non-OK status']]);
     });
 
-    it('does not call or advertise the direct fallback when an SDK-only provider report throws', async () => {
-        const { fetch, logger, poller } = harness({
-            anthropicQuotaSource: 'sdk', fetch: async () => { throw new TypeError('offline'); },
-        });
-
-        poller.start();
-        await poller.poll();
-
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(logger.debug).toHaveBeenCalledWith({ errorName: 'TypeError' }, 'Quota poll: utraque provider report failed');
-        expect(logger.debug).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('direct Anthropic fallback'));
-    });
-
-    it('does not call the direct Anthropic fallback when an SDK-only provider report times out', async () => {
-        const { clock, fetch, poller } = harness({
-            anthropicQuotaSource: 'sdk',
-            requestTimeoutMs:     1000,
-            fetch:                (_url, init) => new Promise((_resolve, reject) => {
-                init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
-            }),
-        });
-
-        poller.start();
-        const attempt = poller.poll();
-        clock.advance(1000);
-        await attempt;
-
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(poller.getSnapshot?.()).toBeUndefined();
-    });
-
-    it('performs no quota HTTP request in SDK-only direct-Claude mode', async () => {
-        const { fetch, poller } = harness({ anthropicQuotaSource: 'sdk', preferVendorReport: false });
+    it('fetches nothing when the gateway is off', async () => {
+        const { fetch, poller } = harness({ preferVendorReport: false });
 
         poller.start();
         await poller.poll();
 
         expect(fetch).not.toHaveBeenCalled();
         expect(poller.getSnapshot?.()).toBeUndefined();
-    });
-
-    it('excludes surface-scoped, slotted, inactive, and already-reset Anthropic report quotas', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ quota: {
-            collected_at: GENERATED,
-            quotas:       [
-                { id: 'five_hour', bucket: 'five_hour', kind: 'session', used_percent: 42, unit: 'percent_0_100' },
-                { id: 'surface', bucket: 'session', kind: 'session', group: 'session', used_percent: 91, unit: 'percent_0_100', scope: { surface: { id: 'cli' } } },
-                { id: 'model', bucket: 'session', kind: 'session', group: 'session', used_percent: 90, unit: 'percent_0_100', scope: { model: { id: 'opus' } } },
-                { id: 'slot', bucket: 'session', kind: 'session', group: 'session', slot: 'secondary', used_percent: 92, unit: 'percent_0_100' },
-                { id: 'inactive', bucket: 'session', kind: 'session', group: 'session', active: false, used_percent: 93, unit: 'percent_0_100' },
-                { id: 'reset', bucket: 'session', kind: 'session', group: 'session', resets_at: GENERATED, used_percent: 94, unit: 'percent_0_100' },
-            ],
-        } })) });
-
-        poller.start();
-        await poller.poll();
-
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledTimes(1);
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-            quota: { fiveHour: { utilization: 42 } },
-        }));
-    });
-
-    it('accepts an unscoped provider quota identified only by its session group', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ quota: {
-            collected_at: GENERATED,
-            quotas:       [{ id: 'primary', bucket: 'primary', kind: 'other', group: 'session', used_percent: 37, unit: 'percent_0_100' }],
-        } })) });
-        poller.start();
-        await poller.poll();
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-            quota: { fiveHour: { utilization: 37 } },
-        }));
-        const event = ledgers.at(0)?.dispatch.mock.calls.at(0)?.at(0);
-        expect(event?.type).toBe('quota_polled');
-        const fiveHour = event?.type === 'quota_polled' ? event.quota.fiveHour : undefined;
-        expect(Object.keys(fiveHour ?? {})).toEqual(['utilization']);
-    });
-
-    it('selects Anthropic by provider name when another provider is listed first', async () => {
-        const report = providerReport();
-        // The codex entry's quota has no windows, so it must be skipped rather than matched by
-        // position: if the provider lookup ever regressed to "take the first entry", this would
-        // dispatch nothing at all instead of the real Anthropic windows below.
-        const codex = {
-            ...report.providers[0],
-            provider: 'codex',
-            quota:    { collected_at: GENERATED },
-        };
-        const { ledgers, poller } = harness({ fetch: async () => ok({ ...report, providers: [codex, report.providers[0]] }) });
-        poller.start();
-        await poller.poll();
-
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-            quota: expect.objectContaining({ fiveHour: expect.objectContaining({ utilization: 31.5 }) }),
-        }));
-    });
-
-    it('uses non-quota errors for status only, but refuses an errored quota source', async () => {
-        const unrelated = harness({ fetch: async () => ok(providerReport({ errors: [{ section: 'models', code: 'partial' }] })) });
-        unrelated.poller.start();
-        await unrelated.poller.poll();
-        expect(unrelated.ledgers[0]?.dispatch).toHaveBeenCalledTimes(1);
-
-        const quotaError = harness({ fetch: async () => ok(providerReport({ errors: [{ section: 'quota', code: 'expired' }] })) });
-        quotaError.poller.start();
-        await quotaError.poller.poll();
-        expect(quotaError.ledgers[0]?.dispatch).not.toHaveBeenCalled();
-    });
-
-    it('does not dispatch an observation whose source says it is unavailable', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ quota: {
-            ...providerReport().providers[0].quota,
-            available: false,
-        } })) });
-        poller.start();
-        await poller.poll();
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
-    });
-
-    it('keeps a stale source out of the Claude ledger', async () => {
-        const { ledgers, poller } = harness({ fetch: async () => ok(providerReport({ source_freshness: { cached: true, stale: true, age_seconds: 900 } })) });
-        poller.start();
-        await poller.poll();
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
     });
 
     it('retains the known provider set as stale when a later report fails', async () => {
@@ -983,41 +721,6 @@ describe('provider polling', () => {
         expect(snapshot?.previous?.generatedAt).toEqual(new Date(GENERATED));
     });
 
-    it('does not send the bearer to the direct endpoint after a local-auth rejection', async () => {
-        const { fetch, logger, poller } = harness({ fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }) });
-        poller.start();
-        await poller.poll();
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(logger.debug).toHaveBeenCalledWith({ status: 401 }, 'Quota poll: utraque provider report returned a non-OK status');
-    });
-
-    it('marks a prior direct reading stale when its next response is non-OK', async () => {
-        const fetch = jest.fn<QuotaFetch>()
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }))
-            .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) });
-        const { logger, poller } = harness({ fetch, preferVendorReport: false });
-        poller.start();
-        await poller.poll();
-        await poller.poll();
-
-        expect(poller.getSnapshot?.()?.anthropicFallback).toBeUndefined();
-        expect(poller.getSnapshot?.()?.expiresAt?.getTime()).toBe(Date.parse(GENERATED));
-        expect(logger.debug).toHaveBeenCalledWith({ status: 503 }, 'Quota poll: direct Anthropic fallback returned a non-OK status');
-    });
-
-    it('marks a prior direct reading stale when a successful response has no usable windows', async () => {
-        const fetch = jest.fn<QuotaFetch>()
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }))
-            .mockResolvedValueOnce(ok({}));
-        const { poller } = harness({ fetch, preferVendorReport: false });
-        poller.start();
-        await poller.poll();
-        await poller.poll();
-
-        expect(poller.getSnapshot?.()?.anthropicFallback).toBeUndefined();
-        expect(poller.getSnapshot?.()?.expiresAt?.getTime()).toBe(Date.parse(GENERATED));
-    });
-
     it.each([
         ['a schema 1 body', { ...providerReport(), schema_version: 1 }],
         ['a schema 2 body without providers', { schema_version: 2, generated_at: GENERATED }],
@@ -1032,152 +735,6 @@ describe('provider polling', () => {
 
         expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(true);
         expect(logger.debug).toHaveBeenCalledWith('Quota poll: utraque provider report was not valid schema version 2');
-    });
-
-    it('falls back after a missing report route and uses separate official OAuth headers', async () => {
-        const fetch = jest.fn<QuotaFetch>(async url => (url === DEFAULT_VENDOR_REPORT_URL
-            ? { ok: false, status: 404, json: async () => ({}) }
-            : ok({ five_hour: { utilization: 42 } })));
-        const headers = jest.fn(() => ({ 'X-Utraque-Token': 'local-token' }));
-        const fallbackHeaders = jest.fn(() => ({ Authorization: 'Bearer secret', 'anthropic-beta': 'oauth-2025-04-20' }));
-        const { ledgers, poller } = harness({ fetch, headers, fallbackHeaders });
-        poller.start();
-        await poller.poll();
-        expect(fetch).toHaveBeenNthCalledWith(1, DEFAULT_VENDOR_REPORT_URL, {
-            headers: { 'X-Utraque-Token': 'local-token' }, signal: expect.any(AbortSignal),
-        });
-        expect(fetch).toHaveBeenNthCalledWith(2, DEFAULT_ANTHROPIC_USAGE_URL, {
-            headers: { Authorization: 'Bearer secret', 'anthropic-beta': 'oauth-2025-04-20' }, signal: expect.any(AbortSignal),
-        });
-        expect(headers).toHaveBeenCalledTimes(1);
-        expect(fallbackHeaders).toHaveBeenCalledTimes(1);
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({ quota: { fiveHour: { utilization: 42 } } }));
-    });
-
-    it.each([405, 500])('falls back after provider report status %d', async (status) => {
-        const fetch = jest.fn<QuotaFetch>(async url => (url === DEFAULT_VENDOR_REPORT_URL
-            ? { ok: false, status, json: async () => ({}) }
-            : ok({ five_hour: { utilization: 42 } })));
-        const { poller } = harness({ fetch });
-        poller.start();
-        await poller.poll();
-        expect(fetch).toHaveBeenCalledTimes(2);
-        expect(fetch).toHaveBeenLastCalledWith(DEFAULT_ANTHROPIC_USAGE_URL, expect.any(Object));
-    });
-
-    it('does not use the direct fallback for HTTP 499', async () => {
-        const { fetch, poller } = harness({ fetch: async () => ({ ok: false, status: 499, json: async () => ({}) }) });
-        poller.start();
-        await poller.poll();
-        expect(fetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('keeps a fallback poll pending and its timeout armed until the fallback settles', async () => {
-        let releaseFallback = (_response: QuotaFetchResponse): void => {};
-        let announceFallback = (): void => {};
-        const fallbackStarted = new Promise<void>((resolve) => {
-            announceFallback = resolve;
-        });
-        const fallbackGate = new Promise<QuotaFetchResponse>((resolve) => {
-            releaseFallback = resolve;
-        });
-        const fetch = jest.fn<QuotaFetch>(async (url) => {
-            if(url === DEFAULT_VENDOR_REPORT_URL) {
-                return { ok: false, status: 404, json: async () => ({}) };
-            }
-            announceFallback();
-            return fallbackGate;
-        });
-        const { clock, poller } = harness({ fetch });
-        poller.start();
-        const attempt = poller.poll();
-        let settled = false;
-        void attempt.then(() => {
-            settled = true;
-            return undefined;
-        });
-        await fallbackStarted;
-        await Promise.resolve();
-
-        expect(settled).toBe(false);
-        expect(clock.pending()).toBe(2); // recurrence and the request timeout remain live
-        expect(poller.poll()).toBe(attempt);
-
-        releaseFallback(ok({ five_hour: { utilization: 42 } }));
-        await attempt;
-        expect(clock.pending()).toBe(1);
-    });
-
-    it('warns once for invalid percentages while retaining valid fallback windows', async () => {
-        const { logger, poller } = harness({
-            preferVendorReport: false,
-            fetch:              async () => ok({ five_hour: { utilization: 101 }, seven_day: { utilization: 42 } }),
-        });
-        poller.start();
-        await poller.poll();
-        await poller.poll();
-        expect(logger.warn).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith(
-            { fallbackUrl: DEFAULT_ANTHROPIC_USAGE_URL },
-            'Quota poll: direct Anthropic usage response contained an invalid percentage'
-        );
-    });
-
-    it('keeps the provider snapshot stale while a fresh direct fallback updates Claude pacing', async () => {
-        const fetch = jest.fn<QuotaFetch>()
-            .mockResolvedValueOnce(ok(providerReport()))
-            .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) })
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }));
-        const { ledgers, poller } = harness({ fetch });
-        poller.start();
-        await poller.poll();
-        await poller.poll();
-        expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(true);
-        expect(ledgers[0]?.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ quota: { fiveHour: { utilization: 42 } } }));
-    });
-
-    it('dates repeated direct observations separately and does not re-present a retained partial window', async () => {
-        const clock = new FakeClock(Date.parse(GENERATED));
-        const fetch = jest.fn<QuotaFetch>()
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 }, seven_day: { utilization: 61 } }))
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }));
-        const logger = { debug: jest.fn<Logger['debug']>(), warn: jest.fn<Logger['warn']>(), error: jest.fn<Logger['error']>() };
-        const ledger = createLedgerStore('conversation', { logger });
-        const poller = createQuotaPoller({ clock, fetch, ledgers: [ledger], logger, preferVendorReport: false });
-        poller.start();
-        await poller.poll();
-        clock.advance(60_000);
-        await poller.poll();
-
-        expect(ledger.get().quota?.sevenDay?.utilization).toBe(61);
-        const line = composeAmbientLines({
-            self: ledger.get(), now: new Date(clock.now()), timezone: 'UTC', providerSnapshot: poller.getSnapshot?.(),
-        })[0] ?? '';
-        expect(line).toContain('"source": "direct_anthropic"');
-        expect(line).toContain('"observed_at": "2026-09-11T20:01:01.000Z"');
-        expect(line).toContain('"window": "5h"');
-        expect(line).not.toContain('"window": "1w"');
-    });
-
-    it('expires reset-less direct headroom and renews it after an identical successful observation', async () => {
-        const clock = new FakeClock(Date.parse(GENERATED));
-        const fetch = jest.fn<QuotaFetch>(async () => ok({ five_hour: { utilization: 42 } }));
-        const { poller } = harness({ clock, fetch, preferVendorReport: false, pollIntervalMs: 60_000 });
-        poller.start();
-        await poller.poll();
-        poller.stop();
-        clock.advance(120_001);
-
-        const expired = poller.getSnapshot?.();
-        expect(composeAmbientLines({ self: initialLedger('conversation'), now: new Date(clock.now()), timezone: 'UTC', providerSnapshot: expired })[0])
-            .toContain('"status": "unknown"');
-
-        poller.start();
-        await poller.poll();
-        const refreshed = poller.getSnapshot?.();
-        expect(composeAmbientLines({ self: initialLedger('conversation'), now: new Date(clock.now()), timezone: 'UTC', providerSnapshot: refreshed })[0])
-            .toContain('"source": "direct_anthropic"');
-        expect(refreshed?.anthropicFallback?.expiresAt.getTime()).toBe(clock.now() + 120_000);
     });
 
     it('joins a single in-flight request', async () => {
@@ -1224,54 +781,29 @@ describe('provider polling', () => {
         expect(clock.pending()).toBe(0);
     });
 
-    it('marks providers stale when the report throws, then retains a successful direct fallback', async () => {
+    it('marks providers stale when a later report request throws, and makes no other request', async () => {
         const fetch = jest.fn<QuotaFetch>()
             .mockResolvedValueOnce(ok(providerReport()))
-            .mockRejectedValueOnce(new TypeError('network down'))
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }));
+            .mockRejectedValueOnce(new TypeError('network down'));
         const { logger, poller } = harness({ fetch });
         poller.start();
         await poller.poll();
-        await poller.poll();
-
-        expect(fetch).toHaveBeenCalledTimes(3);
-        expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(true);
-        expect(poller.getSnapshot?.()?.anthropicFallback?.windows.fiveHour?.utilization).toBe(42);
-        expect(logger.debug).toHaveBeenCalledWith(
-            { errorName: 'TypeError' },
-            'Quota poll: utraque provider report failed; trying direct Anthropic fallback'
-        );
-    });
-
-    it('labels a non-Error provider failure unknown and still enables fallback', async () => {
-        const fetch = jest.fn<QuotaFetch>()
-            .mockRejectedValueOnce('network down')
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }));
-        const { logger, poller } = harness({ fetch });
-        poller.start();
         await poller.poll();
 
         expect(fetch).toHaveBeenCalledTimes(2);
-        expect(logger.debug).toHaveBeenCalledWith(
-            { errorName: 'unknown' },
-            'Quota poll: utraque provider report failed; trying direct Anthropic fallback'
-        );
+        expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(true);
+        expect(poller.getSnapshot?.()?.expiresAt).toEqual(new Date(GENERATED));
+        expect(logger.debug.mock.calls).toEqual([[{ errorName: 'TypeError' }, 'Quota poll: utraque provider report failed']]);
     });
 
-    it('marks a prior direct reading stale when the direct request throws', async () => {
-        const fetch = jest.fn<QuotaFetch>()
-            .mockResolvedValueOnce(ok({ five_hour: { utilization: 42 } }))
-            .mockRejectedValueOnce('direct down');
-        const { logger, poller } = harness({ fetch, preferVendorReport: false });
+    it('labels a non-Error provider failure unknown', async () => {
+        const { fetch, logger, poller } = harness({ fetch: jest.fn<QuotaFetch>().mockRejectedValueOnce('network down') });
         poller.start();
         await poller.poll();
-        await poller.poll();
 
-        expect(poller.getSnapshot?.()?.anthropicFallback).toBeUndefined();
-        expect(logger.debug).toHaveBeenCalledWith(
-            { errorName: 'unknown' },
-            'Quota poll failed; keeping the last known readings'
-        );
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(poller.getSnapshot?.()).toBeUndefined();
+        expect(logger.debug.mock.calls).toEqual([[{ errorName: 'unknown' }, 'Quota poll: utraque provider report failed']]);
     });
 
     it('does not publish an old response after stop and restart, and starts a new-generation poll', async () => {
@@ -1286,7 +818,7 @@ describe('provider polling', () => {
         const fetch = jest.fn<QuotaFetch>()
             .mockImplementationOnce(async () => oldGate)
             .mockImplementationOnce(async () => currentGate);
-        const { ledgers, poller } = harness({ fetch });
+        const { poller } = harness({ fetch });
         poller.start();
         const attempt = poller.poll();
         poller.stop();
@@ -1296,7 +828,6 @@ describe('provider polling', () => {
         await Promise.resolve();
 
         expect(fetch).toHaveBeenCalledTimes(2);
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
         expect(poller.getSnapshot?.()).toBeUndefined();
 
         releaseCurrent(ok(providerReport({ quota: {
@@ -1304,8 +835,9 @@ describe('provider polling', () => {
             quotas:       [{ id: 'session', bucket: 'session', kind: 'session', group: 'session', used_percent: 55, unit: 'percent_0_100' }],
         } })));
         await poller.poll();
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledTimes(1);
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({ quota: { fiveHour: { utilization: 55 } } }));
+        expect(poller.getSnapshot?.()?.providers[0]?.quota?.quotas.map(({ id, usedPercent }) => ({ id, usedPercent })))
+            .toEqual([{ id: 'session', usedPercent: 55 }]);
+        expect(poller.getSnapshot?.()?.previous).toBeUndefined();
     });
 
     it('does not let an obsolete failed attempt stale the prior snapshot after restart', async () => {
@@ -1334,39 +866,6 @@ describe('provider polling', () => {
         expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(false);
         releaseCurrent(ok(providerReport()));
         await poller.poll();
-    });
-
-    it('does not publish an old direct-fallback response after stop and restart', async () => {
-        let releaseOld = (_response: QuotaFetchResponse): void => {};
-        let releaseCurrent = (_response: QuotaFetchResponse): void => {};
-        const oldGate = new Promise<QuotaFetchResponse>((resolve) => {
-            releaseOld = resolve;
-        });
-        const currentGate = new Promise<QuotaFetchResponse>((resolve) => {
-            releaseCurrent = resolve;
-        });
-        const fetch = jest.fn<QuotaFetch>()
-            .mockImplementationOnce(async () => oldGate)
-            .mockImplementationOnce(async () => currentGate);
-        const { ledgers, poller } = harness({ fetch, preferVendorReport: false });
-        poller.start();
-        const attempt = poller.poll();
-        poller.stop();
-        poller.start();
-        releaseOld(ok({ five_hour: { utilization: 42 } }));
-        await attempt;
-        await Promise.resolve();
-
-        expect(fetch).toHaveBeenCalledTimes(2);
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
-        expect(poller.getSnapshot?.()).toBeUndefined();
-
-        releaseCurrent(ok({ five_hour: { utilization: 55 } }));
-        await poller.poll();
-
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledTimes(1);
-        expect(ledgers[0]?.dispatch).toHaveBeenCalledWith(expect.objectContaining({ quota: { fiveHour: { utilization: 55 } } }));
-        expect(poller.getSnapshot?.()?.anthropicFallback?.windows.fiveHour?.utilization).toBe(55);
     });
 
     it('starts idempotently and schedules only one recurring poll', async () => {
@@ -1416,20 +915,25 @@ describe('provider polling', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('dispatches nothing from a direct fallback poll made while the poller is not running', async () => {
-        const { fetch, ledgers, poller } = harness({ preferVendorReport: false, fetch: async () => ok({ five_hour: { utilization: 42 } }) });
+    it('publishes nothing from a successful poll made while the poller is not running', async () => {
+        const { fetch, poller } = harness();
         await poller.poll();
         expect(fetch).toHaveBeenCalledTimes(1);
-        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
+        expect(poller.getSnapshot?.()).toBeUndefined();
     });
 
-    it('does not fall back to the direct endpoint after a missing report route while the poller is not running', async () => {
-        const { fetch, poller } = harness({ fetch: async url => (url === DEFAULT_VENDOR_REPORT_URL
-            ? { ok: false, status: 404, json: async () => ({}) }
-            : ok({ five_hour: { utilization: 42 } })) });
+    it('does not mark the snapshot stale when a poll made after stop fails', async () => {
+        const fetch = jest.fn<QuotaFetch>()
+            .mockResolvedValueOnce(ok(providerReport()))
+            .mockRejectedValueOnce(new TypeError('network down'));
+        const { poller } = harness({ fetch });
+        poller.start();
         await poller.poll();
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(fetch).toHaveBeenCalledWith(DEFAULT_VENDOR_REPORT_URL, expect.any(Object));
+        poller.stop();
+        await poller.poll();
+
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(poller.getSnapshot?.()?.providers[0]?.freshness.stale).toBe(false);
     });
 
     it('releases the in-flight slot when an attempt rejects, so the next poll makes a new request', async () => {

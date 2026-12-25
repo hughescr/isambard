@@ -119,7 +119,7 @@ describe('Discord Presence Flow (Integration)', () => {
         });
         presenceManager.start();
         const at = new Date(0);
-        const opened = reduceLedger(initialLedger('conversation'), { type: 'turn_submitted', envelope: { id: 'env-1', kind: 'compact', queuedAt: at }, at });
+        const opened = reduceLedger(initialLedger('conversation'), { type: 'turn_submitted', envelope: { id: 'env-1', kind: 'compact' }, at });
         const compacting = reduceLedger(opened, { type: 'compaction_started', trigger: 'auto', at });
 
         await presenceManager.applyView(composePresence([compacting, initialLedger('perch')]));

@@ -1,8 +1,8 @@
 /**
- * Test-owned lists of every {@link EnvelopeKind}, for table-driven tests that must stay exhaustive
+ * Test-owned list of every {@link EnvelopeKind}, for table-driven tests that must stay exhaustive
  * as the union grows. The kind names are written once, as the keys of one object literal whose
  * `satisfies Record<EnvelopeKind, true>` makes typecheck fail when the union gains a member
- * (missing property) or loses one (unknown property); both lists below derive from it.
+ * (missing property) or loses one (unknown property); the list below derives from it.
  *
  * @module tests/helpers/envelope-kinds
  */
@@ -24,6 +24,3 @@ const KIND_TABLE = {
 /** Every {@link EnvelopeKind} member, in the union's order. */
 // boundary cast: Object.keys widens to string[]; KIND_TABLE's `satisfies` guarantees its keys are exactly EnvelopeKind.
 export const EVERY_ENVELOPE_KIND: readonly EnvelopeKind[] = Object.keys(KIND_TABLE) as EnvelopeKind[];
-
-/** Every {@link EnvelopeKind} member except `'discord'`, in the union's order. */
-export const EVERY_NON_DISCORD_ENVELOPE_KIND: readonly Exclude<EnvelopeKind, 'discord'>[] = EVERY_ENVELOPE_KIND.filter((kind): kind is Exclude<EnvelopeKind, 'discord'> => kind !== 'discord');

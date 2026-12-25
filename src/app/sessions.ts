@@ -64,7 +64,6 @@ import {
     mergeHookMaps,
     taskLaunchEntries,
     withAmbientLines,
-    QUOTA_LINE_PREFIX,
     formatRecoveryOnlyBootBundle,
     type BootBundleRequest,
     type BootKind,
@@ -210,26 +209,24 @@ export interface CreateSessionAmbienceParams {
     /** The zone every ambient wall-clock stamp is rendered in — `config.session.timezone`. */
     timezone: string
     clock:    Clock
-    /** `warn` is the quota poller's one loud path: a usage endpoint answering in unexpected units. */
-    logger:   Pick<Logger, 'debug' | 'warn'>
+    logger:   Pick<Logger, 'debug'>
     /**
-     * Everything {@link createQuotaPoller} needs beyond the ledgers registered here: the
-     * injected `fetch`, and optionally the usage endpoint's URL, its per-poll `headers` factory
-     * and the poll interval. Required (rather than defaulted to the global `fetch`) so the
-     * process's one real network dependency is named at the composition root, not hidden here.
+     * Everything {@link createQuotaPoller} needs beyond the clock and logger: the injected
+     * `fetch`, and optionally the gateway report's URL, its per-poll `headers` factory and the
+     * poll interval. Required (rather than defaulted to the global `fetch`) so the process's one
+     * real network dependency is named at the composition root, not hidden here.
      */
-    quota:    Omit<CreateQuotaPollerParams, 'clock' | 'logger' | 'ledgers'>
+    quota:    Omit<CreateQuotaPollerParams, 'clock' | 'logger'>
 }
 
 /**
  * The process-wide ambient surface both session roles share (session-peers block 4): one quota
- * poller feeding both ledgers, and one time-header provider per role.
+ * poller holding the gateway's provider report, and one time-header provider per role.
  */
 export interface SessionAmbience {
     /**
      * Registers a role's ledger store, keyed by the role the store itself carries. Registration
-     * does three things: the ledger becomes readable as "the other session" by the OTHER role's
-     * time-header provider, it becomes a dispatch target for the shared quota poller, and its
+     * does two things: the ledger becomes readable by both roles' time-header providers, and its
      * `result` frames drive {@link QuotaPoller.noteResult} so a busy session refreshes promptly.
      */
     register:      (ledgerStore: LedgerStore) => void
@@ -239,7 +236,7 @@ export interface SessionAmbience {
      * rather than once per producer that asks for a header.
      */
     timeHeaderFor: (role: SessionRole) => TimeHeaderProvider
-    /** The single poller both ledgers are subscribed to; the caller owns `start`/`stop`. */
+    /** The single poller both roles' headers read; the caller owns `start`/`stop`. */
     quotaPoller:   QuotaPoller
 }
 
@@ -249,10 +246,8 @@ function otherRole(role: SessionRole): SessionRole {
 }
 
 /**
- * Builds the shared ambient surface (session-peers block 4). ONE {@link createQuotaPoller} is
- * built here and handed the live registration array, so a ledger registered after construction
- * (perch is built after conversation, and only when enabled) is still a dispatch target — the
- * poller iterates that array at poll time rather than copying it.
+ * Builds the shared ambient surface (session-peers block 4), including the process's ONE
+ * {@link createQuotaPoller}.
  *
  * Each role's provider renders `formatTimeHeader` VERBATIM (`src/agent/time-header.ts`'s bound
  * instance stays pure and ledger-unaware) and appends the lines `composeAmbientLines` builds from
@@ -266,9 +261,7 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
     const { timezone, clock, logger, quota } = params;
 
     const ledgers = new Map<SessionRole, LedgerStore>();
-    // Handed to the poller by reference — see this function's doc for why it must stay live.
-    const quotaTargets: LedgerStore[] = [];
-    const quotaPoller = createQuotaPoller({ ...quota, clock, logger, ledgers: quotaTargets });
+    const quotaPoller = createQuotaPoller({ ...quota, clock, logger });
     const providers = new Map<SessionRole, TimeHeaderProvider>();
 
     /** One role's provider, holding that role's own one-time-note latch. */
@@ -284,19 +277,15 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
             const lines = composeAmbientLines({
                 self,
                 // Stryker disable next-line llm: LedgerStore.get() returns a Ledger object, so appending || undefined cannot change this optional lookup.
-                other:                ledgers.get(otherRole(role))?.get(),
-                now:                  new Date(clock.now()),
+                other:            ledgers.get(otherRole(role))?.get(),
+                now:              new Date(clock.now()),
                 timezone,
-                sharedQuotaNote:      !noteShown,
-                providerSnapshot:     quotaPoller.getSnapshot?.(),
-                anthropicQuotaSource: quota.anthropicQuotaSource,
+                sharedQuotaNote:  !noteShown,
+                providerSnapshot: quotaPoller.getSnapshot?.(),
             });
-            // Spent only when a quota line actually rendered: a header built before the first
-            // rate_limit_event or poll must not burn the one-time note on nothing.
-            // Stryker disable next-line llm: Array.some() is already false for an empty array, so a length guard cannot change the result.
-            if(lines.some(line => line.startsWith(QUOTA_LINE_PREFIX))) {
-                noteShown = true;
-            }
+            // A header built before the role's ledger was registered returned above, without a
+            // quota line, so it does not spend the one-time note.
+            noteShown = true;
             return withAmbientLines(header, lines);
         };
     }
@@ -304,8 +293,6 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
     return {
         register(ledgerStore: LedgerStore): void {
             ledgers.set(ledgerStore.get().role, ledgerStore);
-            // Stryker disable next-line ArrayMethodSwap: quotaTargets is only iterated by the poller, which dispatches the same quota_polled event to every ledger, so registration order is unobservable.
-            quotaTargets.push(ledgerStore);
             ledgerStore.subscribe((_ledger, event) => {
                 if(event.type === 'sdk_frame' && event.frame.type === 'result') {
                     quotaPoller.noteResult();
@@ -354,9 +341,9 @@ export interface CreateConversationConductorParams {
     crossVendorRoutes?:  boolean
     /**
      * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one, and the shared
-     * quota poller can dispatch into it) and every time header this module produces comes from
-     * `ambience.timeHeaderFor(role)` — the bare `formatTimeHeader(config.timezone)` otherwise.
+     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
+     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
+     * `formatTimeHeader(config.timezone)` otherwise.
      */
     ambience?:           SessionAmbience
 
@@ -629,13 +616,6 @@ export async function createConversationConductor(params: CreateConversationCond
             mainModel,
             fallbackModel,
             crossVendorRoutes,
-            // The per-open InterruptFlag conductor.ts creates in openWithHandle() is private to
-            // that module and not threaded into this callback's signature (only `resume` and the
-            // open cause are), so this session's SDK stderr classifier cannot distinguish an
-            // expected interrupt-abort's stderr from a real error. A deliberate, low-risk
-            // simplification: it only affects log level (debug vs error) for one specific stderr
-            // string, never functional behaviour.
-            isInterrupting:       () => false,
         });
     }
 
@@ -646,7 +626,6 @@ export async function createConversationConductor(params: CreateConversationCond
         queryFn,
         buildOptions,
         clock,
-        readRss:         () => process.memoryUsage().rss,
         ledgerStore,
         config,
         retryPolicy,
@@ -772,9 +751,9 @@ export interface CreatePerchConductorParams {
     crossVendorRoutes?:  boolean
     /**
      * Session-peers block 4: the process-wide ambient surface. When given, this conductor's
-     * ledger is registered with it (so the OTHER role's turns can see this one, and the shared
-     * quota poller can dispatch into it) and every time header this module produces comes from
-     * `ambience.timeHeaderFor(role)` — the bare `formatTimeHeader(config.timezone)` otherwise.
+     * ledger is registered with it (so the OTHER role's turns can see this one) and every time header
+     * this module produces comes from `ambience.timeHeaderFor(role)` — the bare
+     * `formatTimeHeader(config.timezone)` otherwise.
      */
     ambience?:           SessionAmbience
 
@@ -985,10 +964,6 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             mainModel,
             fallbackModel,
             crossVendorRoutes,
-            // See createConversationConductor's identical comment: no per-open InterruptFlag is
-            // threaded into this callback, so the stderr classifier cannot distinguish an
-            // expected interrupt-abort's stderr from a real error — log-level only, no functional effect.
-            isInterrupting:       () => false,
         });
     }
 
@@ -999,7 +974,6 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         queryFn,
         buildOptions,
         clock,
-        readRss:                  () => process.memoryUsage().rss,
         ledgerStore,
         config,
         retryPolicy,

@@ -12,17 +12,16 @@ import {
 /** A minimal conversation-kind turn open since `startedAt`, with an optional explicit phase. */
 function openTurn(overrides: Partial<Ledger['turn']> = {}): NonNullable<Ledger['turn']> {
     return {
-        id:           'turn-1',
-        kind:         'discord',
-        startedAt:    new Date(0),
-        phase:        null,
-        interrupting: false,
+        id:        'turn-1',
+        kind:      'discord',
+        startedAt: new Date(0),
+        phase:     null,
         ...overrides,
     };
 }
 
 function task(kind: string, id: string): Ledger['tasks'][number] {
-    return { id, taskType: kind, kind: kind as Ledger['tasks'][number]['kind'], description: 'x', background: true, startedAt: new Date(0), status: 'running' };
+    return { id, kind: kind as Ledger['tasks'][number]['kind'], description: 'x', background: true, startedAt: new Date(0), status: 'running' };
 }
 
 describe('presence-view', () => {
