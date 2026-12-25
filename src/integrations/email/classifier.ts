@@ -2,6 +2,7 @@ import { logger } from '@hughescr/logger';
 import { CLASSIFIER_SYSTEM_PROMPT } from './classifier-prompt';
 import { classifierVerdictSchema, formatAddressForDisplay, type EmailMetadata, type ClassifierVerdict } from './types';
 import { ClassifierError } from '@/errors';
+import { tryParseJson } from '@/utils';
 
 type GenerateText = (
     systemPrompt: string | string[],
@@ -118,27 +119,27 @@ export class EmailClassifier {
      * The model is instructed to return only JSON, but may include surrounding whitespace.
      */
     private extractJson(text: string): unknown {
+        const parsed = tryParseJson(text);
+        if(parsed !== undefined) {
+            return parsed;
+        }
+        // Recover the widest brace-delimited candidate, but do not attempt
+        // extraction when there is no opening brace or no later closing brace.
+        const firstBrace = text.indexOf('{');
+        // Stryker disable next-line llm: String.indexOf returns only -1 or a non-negative index, so < 0 is equivalent to === -1.
+        if(firstBrace === -1) {
+            return null;
+        }
+        const candidate = text.slice(firstBrace, text.lastIndexOf('}') + 1);
+        // Stryker disable next-line llm: candidate is a string, so candidate.length === 0 is equivalent to candidate === ''.
+        if(candidate === '') {
+            return null;
+        }
         try {
-            return JSON.parse(text);
-        } catch{
-            // Recover the widest brace-delimited candidate, but do not attempt
-            // extraction when there is no opening brace or no later closing brace.
-            const firstBrace = text.indexOf('{');
-            // Stryker disable next-line llm: String.indexOf returns only -1 or a non-negative index, so < 0 is equivalent to === -1.
-            if(firstBrace === -1) {
-                return null;
-            }
-            const candidate = text.slice(firstBrace, text.lastIndexOf('}') + 1);
-            // Stryker disable next-line llm: candidate is a string, so candidate.length === 0 is equivalent to candidate === ''.
-            if(candidate === '') {
-                return null;
-            }
-            try {
-                return JSON.parse(candidate);
-            } catch (err) {
-                logger.warn({ err, extracted: candidate.slice(0, 200), msg: 'Failed to parse extracted JSON from classifier response' });
-                return null;
-            }
+            return JSON.parse(candidate);
+        } catch (err) {
+            logger.warn({ err, extracted: candidate.slice(0, 200), msg: 'Failed to parse extracted JSON from classifier response' });
+            return null;
         }
     }
 }

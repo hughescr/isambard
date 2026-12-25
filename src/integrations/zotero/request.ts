@@ -32,7 +32,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { clearDeadlineWhenBodySettles, createDeadline, discardBody, retryAsync, type ErrorClassification } from '@/utils';
+import { clearDeadlineWhenBodySettles, createDeadline, discardBody, retryAsync, tryParseJson, type ErrorClassification } from '@/utils';
 
 export interface ZoteroRequestDeps {
     apiKey:            string
@@ -374,13 +374,9 @@ export class ZoteroRequester {
 
     async #parse<T>(response: Response, path: string, schema: z.ZodType<T> | undefined): Promise<T> {
         const text = await response.text();
-        let parsed: unknown;
-        if(text !== '') {
-            try {
-                parsed = JSON.parse(text);
-            } catch{
-                throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, undefined, { path });
-            }
+        const parsed = tryParseJson(text);
+        if(parsed === undefined && text !== '') {
+            throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, undefined, { path });
         }
         if(schema === undefined) {
             return parsed as T;

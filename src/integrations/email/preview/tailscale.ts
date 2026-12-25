@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { BoundedRunner } from './bounded-runner';
 import { EmailPreviewError } from '@/errors';
+import { tryParseJson } from '@/utils';
 
 /**
  * The only path an Isambard instance publishes on the Mac's tailnet host: one per preview port,
@@ -138,11 +139,8 @@ export async function openTailscaleCli(deps: TailscaleDeps): Promise<TailscaleCl
     }
 
     async function query<T>(args: string[], schema: z.ZodType<T>): Promise<T> {
-        const stdout = await exec(args);
-        let json: unknown;
-        try {
-            json = JSON.parse(stdout);
-        } catch{
+        const json = tryParseJson(await exec(args));
+        if(json === undefined) {
             throw new EmailPreviewError(`${commandText(args)} printed output that is not JSON`);
         }
         const parsed = schema.safeParse(json);

@@ -11,7 +11,7 @@ import type { MappedCreator, MappedItem } from './item-fields';
 import { zoteroTimestamp } from './timestamp';
 import type { FetchLike } from './types';
 import { ZoteroMetadataError } from '@/errors';
-import { createDeadline } from '@/utils';
+import { createDeadline, tryParseJson } from '@/utils';
 
 /**
  * Only fields in the valid-select list Crossref itself returned (2026-09-27). `select` stays because
@@ -95,18 +95,6 @@ const PUBLISHER_FIELD = new Map<string, string>([
     ['standard', 'organization'],
     ['document', 'publisher'],
 ]);
-
-/** The parsed body, or undefined for a body that is not JSON (an error page, say). */
-function parseJson(text: string): unknown {
-    try {
-        return JSON.parse(text) as unknown;
-    // eslint-disable-next-line @stylistic/brace-style -- `catch` on its own line so the Stryker directive below attaches to the catch clause alone (a comment before "} catch{" attaches to the try block's last statement instead)
-    }
-    // Stryker disable next-line BlockStatement: an empty catch still falls off the end of the function, which implicitly returns undefined — identical to `return undefined`
-    catch{
-        return undefined;
-    }
-}
 
 /** Crossref's rejection message for a failed request, or undefined when the body is not a rejection. */
 function rejectionReason(body: unknown): string | undefined {
@@ -274,7 +262,7 @@ export class CrossrefResolver {
             deadline.clear();
         }
 
-        const body = parseJson(text);
+        const body = tryParseJson(text);
         const reason = rejectionReason(body);
         if(reason !== undefined) {
             throw new ZoteroMetadataError(`Crossref rejected the request: ${reason}`, { source: 'crossref', status: response.status, reason: 'request rejected' });
