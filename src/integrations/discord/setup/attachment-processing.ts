@@ -10,12 +10,12 @@ import { logger } from '@hughescr/logger';
 import {
     fetchImages,
     saveNonImageAttachment,
-    isSupportedImageType,
     formatBytes
 } from '../attachments';
-import type { AttachmentMetadata, FetchedImage } from '../attachments/types';
+import type { AttachmentMetadata } from '../attachments/types';
 import type { DiscordMessageContext } from '../types';
 import type { PlatformImage } from '@/agent';
+import { isSupportedImageType, type FetchedImage } from '@/utils';
 
 /**
  * Result of processing Discord message attachments

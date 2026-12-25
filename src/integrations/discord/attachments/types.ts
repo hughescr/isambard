@@ -1,20 +1,6 @@
 import { z } from 'zod';
 import type { MediaFetchMetadata } from '@/utils';
 
-// Re-export generic media types from utils
-export {
-    NATIVE_IMAGE_TYPES,
-    CONVERTIBLE_IMAGE_TYPES,
-    SUPPORTED_IMAGE_TYPES,
-    MAX_IMAGE_SIZE_BYTES,
-    FetchedImageSchema,
-    type FetchedImage,
-    isNativeImageType,
-    isConvertibleImageType,
-    isSupportedImageType,
-    FailedMediaSchema as FailedAttachmentSchema
-} from '@/utils';
-
 // Schema for Discord attachment metadata
 export const AttachmentMetadataSchema = z.object({
     url:         z.url(),
