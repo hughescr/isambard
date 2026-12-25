@@ -16,7 +16,7 @@ export type OutboxItemType = z.infer<typeof outboxItemTypeSchema>;
 
 const outboxPayloadSchema = serializedDiscordPayloadSchema;
 
-export const outboxServiceSchema = z.enum(['discord']);
+const outboxServiceSchema = z.enum(['discord']);
 export type OutboxService = z.infer<typeof outboxServiceSchema>;
 export const outboxDiscardReasonSchema = z.enum(['permanent_error', 'classified_abandon', 'reply_target_deleted', 'card_target_gone']);
 export type OutboxDiscardReason = z.infer<typeof outboxDiscardReasonSchema>;

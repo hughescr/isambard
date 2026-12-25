@@ -80,7 +80,7 @@ export interface OutboxDrainerDeps {
     now?:               () => number
 }
 
-export interface DrainResult {
+interface DrainResult {
     delivered:      number
     failed:         number
     discarded:      number

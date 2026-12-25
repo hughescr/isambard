@@ -3,7 +3,7 @@ import type { BskyAuthor } from './types';
 /**
  * Aspect ratio from Bluesky embed metadata.
  */
-export interface BskyAspectRatio {
+interface BskyAspectRatio {
     width:  number
     height: number
 }
@@ -11,7 +11,7 @@ export interface BskyAspectRatio {
 /**
  * Normalized image from a Bluesky post embed.
  */
-export interface BskyEmbedImage {
+interface BskyEmbedImage {
     thumb:        string   // thumbnail URL
     fullsize:     string   // full-size URL
     alt:          string   // alt text
@@ -21,7 +21,7 @@ export interface BskyEmbedImage {
 /**
  * Normalized video from a Bluesky post embed.
  */
-export interface BskyEmbedVideo {
+interface BskyEmbedVideo {
     cid:          string
     playlist:     string   // HLS playlist URL
     thumbnail?:   string   // thumbnail URL
@@ -32,7 +32,7 @@ export interface BskyEmbedVideo {
 /**
  * Normalized external link card from a Bluesky post embed.
  */
-export interface BskyEmbedExternal {
+interface BskyEmbedExternal {
     uri:         string
     title:       string
     description: string

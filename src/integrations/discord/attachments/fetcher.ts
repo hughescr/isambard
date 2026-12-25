@@ -4,7 +4,7 @@ import { type AttachmentMetadata, type StoredAttachment } from './types';
 import { sanitizeFilename, MediaFetchTimeoutMs, createDeadline, discardBody } from '@/utils';
 
 // Delegate to generic media fetcher — AttachmentMetadata is structurally compatible with MediaFetchMetadata
-export { fetchMediaImage as fetchImage, fetchMediaImages as fetchImages } from '@/utils';
+export { fetchMediaImages as fetchImages } from '@/utils';
 
 export async function saveNonImageAttachment(
     metadata: AttachmentMetadata,

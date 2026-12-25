@@ -112,7 +112,7 @@ export interface EmailAddress {
 }
 
 /** A search-result address that has a display name but no usable email address. */
-export interface NameOnlyEmailAddress {
+interface NameOnlyEmailAddress {
     name:    string
     address: null
 }

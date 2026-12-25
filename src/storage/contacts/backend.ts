@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { immediateTransaction } from '../sqlite';
+import { immediateTransaction } from '../sqlite/transaction';
 import {
     contactIdentifierKey,
     contactIdentifierSchema,

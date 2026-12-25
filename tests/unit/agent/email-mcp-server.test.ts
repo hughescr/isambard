@@ -6,10 +6,10 @@ import { buildAdminRejectedSubsection } from '../../../src/agent/context-builder
 import { buildAttachments, MAX_ATTACHMENT_BYTES, saveEmailAttachments, type ContainedFileReader } from '../../../src/agent/email-attachments';
 import { createEmailMCPServer, type EmailApprovalCardPort, type RestrictedMailboxNotification } from '../../../src/agent/email-mcp-server';
 import { EMAIL_TOOL_ERROR_SENTENCES, type EmailToolErrorCode } from '../../../src/agent/email-tool-errors';
-import { PathSecurityError } from '../../../src/errors';
+import { PathSecurityError, WildDuckAuthError, WildDuckError } from '../../../src/errors';
 import { ApprovalCardEditGate } from '../../../src/integrations/discord/approvals/card-edit-gate';
 import { EmailOutboundApprovals } from '../../../src/integrations/email/outbound-approvals';
-import { WildDuckAuthError, WildDuckError, type AttachmentStream, type WildDuckClient, type WildDuckMessage, type WildDuckMessageAttachment, type WildDuckSearchPage, type WildDuckSearchPageRequest, type WildDuckSearchRow, type WildDuckUploadPayload } from '../../../src/integrations/email/wildduck-client';
+import type { AttachmentStream, WildDuckClient, WildDuckMessage, WildDuckMessageAttachment, WildDuckSearchPage, WildDuckSearchPageRequest, WildDuckSearchRow, WildDuckUploadPayload } from '../../../src/integrations/email/wildduck-client';
 import type { ApprovedOutboundAction } from '../../../src/services';
 import type { ServiceHealthRegistry } from '../../../src/services/health-registry';
 import type { TokenBucketRateLimiter } from '../../../src/services/rate-limiters/token-bucket';

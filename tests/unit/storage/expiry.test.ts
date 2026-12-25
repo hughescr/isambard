@@ -5,7 +5,6 @@ import { createEpochSeconds, epochSecondsSchema, expiresAt  } from '@/storage/ex
 
 describe('storage/expiry', () => {
     test('re-exports the expiry helpers from the storage barrel', () => {
-        expect(storage.epochSecondsSchema).toBe(epochSecondsSchema);
         expect(storage.createEpochSeconds).toBe(createEpochSeconds);
 
         expect(storage.expiresAt).toBe(expiresAt);

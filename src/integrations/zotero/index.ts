@@ -13,7 +13,6 @@ export {
     withoutCredentials,
     identityKeys,
     type ArxivId,
-    type ClassifiedUrl,
     type IdentitySource
 } from './identifiers';
 export { textToNoteHtml } from './note-html';
@@ -24,26 +23,12 @@ export {
     ZoteroClient,
     ZOTERO_KEY_PATTERN,
     newZoteroKey,
-    type ZoteroClientDeps,
-    type SearchItemsParams,
     type ZoteroWriteResult,
     type ModifyOutcome,
-    type ModifyUpdated,
-    type ModifyUnchanged,
-    type ModifyConflict,
-    type ModifyNotFound,
-    type ModifyFailed,
-    type ModifyEdit,
-    type UploadFile,
-    type PlaceholderCheck,
-    type PlaceholderOutcome
+    type PlaceholderCheck
 } from './client';
-export { ZoteroRequester, type ZoteroRequestDeps, type ZoteroMethod, type ZoteroTarget } from './request';
-export { CrossrefResolver, CROSSREF_SELECT, type CrossrefDeps } from './crossref';
-export { ArxivResolver, type ArxivDeps } from './arxiv';
-export { createZoteroDeps, type ZoteroDeps, type ZoteroDepsOverrides, type ZoteroMetadataLookup } from './deps';
+export { createZoteroDeps, type ZoteroDeps, type ZoteroMetadataLookup } from './deps';
 export type {
-    FetchLike,
     ZoteroItem,
     ZoteroItemData,
     ZoteroCollection,

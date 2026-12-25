@@ -14,6 +14,7 @@ export type AttachmentMetadata = z.infer<typeof AttachmentMetadataSchema>;
 
 // `satisfies` alone is one-way: check surplus keys and optional/required drift too.
 type AssertNever<T extends never> = T;
+/** @public Only the compiler uses it; the tag keeps it out of `bun dead-code`. */
 export type AttachmentMetadataShapeContract = [
     AssertNever<Exclude<keyof AttachmentMetadata, keyof MediaFetchMetadata>>,
     AssertNever<Exclude<keyof MediaFetchMetadata, keyof AttachmentMetadata>>,

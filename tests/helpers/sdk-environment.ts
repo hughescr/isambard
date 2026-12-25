@@ -1,5 +1,5 @@
 import { expect, spyOn } from 'bun:test';
-import { SECRET_ENV_VAR_NAMES } from '../../src/config';
+import { SECRET_ENV_VAR_NAMES } from '../../src/config/loader';
 
 /** Two snapshots after configureAgentGateway has set (or cleared) the SDK routing variables. */
 export const sdkRoutes = [

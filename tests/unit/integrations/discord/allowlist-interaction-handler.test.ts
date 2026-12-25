@@ -3,7 +3,8 @@ import { ButtonStyle, MessageFlags, type ButtonInteraction, type ModalSubmitInte
 import { mockLogger } from '../../../setup';
 import { AllowlistInteractionHandler, type AllowlistInteractionHandlerDeps } from '@/integrations/discord/allowlist-interaction-handler';
 import { BLUE, BRIGHT_GREEN } from '@/integrations/discord/colors';
-import type { AllowlistSagaExecutor, SagaStepResult, SagaInteractionResult } from '@/services';
+import type { AllowlistSagaExecutor, SagaInteractionResult } from '@/services';
+import type { SagaStepResult } from '@/services/allowlist-saga';
 import { contactFingerprint, type ContactBackend, type Contact, type PersonId } from '@/storage';
 
 // ---------------------------------------------------------------------------

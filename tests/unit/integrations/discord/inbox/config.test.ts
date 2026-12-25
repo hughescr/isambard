@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { inboxConfigSchema, DEFAULT_INBOX_CONFIG } from '@/integrations/discord/inbox/config';
+import { inboxConfigSchema, DEFAULT_INBOX_CONFIG } from '@/config/schemas';
 
 describe('inboxConfigSchema', () => {
     test.each([

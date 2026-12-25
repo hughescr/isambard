@@ -11,13 +11,13 @@ import { EmailPreviewError } from '@/errors';
 const HOUR_MS = 3_600_000;
 
 /** A draft's preview URL, or undefined while the preview is not published. */
-export type PreviewUrlFor = (uid: number, token: string) => string | undefined;
+type PreviewUrlFor = (uid: number, token: string) => string | undefined;
 
 /**
  * An inbound message's preview URL, or undefined while the preview is not published and for any
  * mailbox other than Review and Quarantine.
  */
-export type InboundPreviewUrlFor = (folder: EmailFolder, uid: number, token: string) => string | undefined;
+type InboundPreviewUrlFor = (folder: EmailFolder, uid: number, token: string) => string | undefined;
 
 export interface DraftPreview {
     urlFor:        PreviewUrlFor

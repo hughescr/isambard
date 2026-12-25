@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { immediateTransaction } from '../sqlite';
+import { immediateTransaction } from '../sqlite/transaction';
 
 /** The FTS5 table over `memories(path, content)`; external content, so the text is stored once. */
 export const MEMORY_FTS_TABLE = 'memory_fts';

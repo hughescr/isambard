@@ -64,11 +64,11 @@ import type { ZoteroDeps } from '@/integrations/zotero';
 import type { HealthChangeListener } from '@/services';
 import * as staticServicesModule from '@/services';
 import * as staticStorageModule from '@/storage';
-import * as staticMemoryToolModule from '@/storage/memory-tool';
+import * as staticMemoryToolModule from '@/storage/memory-tool/backend';
 import { createMemoryPath } from '@/storage/memory-tool/types';
 import type { OperationalStateStore } from '@/storage/operational-state';
 import * as staticOperationalStateModule from '@/storage/operational-state';
-import * as staticSessionResumeModule from '@/storage/session-resume';
+import * as staticSessionResumeModule from '@/storage/session-resume/backend';
 
 // Captured as a plain variable (not a live ES-module binding) at file-load time, before any
 // spyOn() call ever runs — mirrors tests/setup.ts's "capture functions as local variables
@@ -152,8 +152,13 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     dmPollerStart:      ReturnType<typeof mock>
     dmPollerStop:       ReturnType<typeof mock>
     jevClassifierSpy:   ReturnType<typeof spyOn>
+    resumeStoreSpy:     ReturnType<typeof spyOn>
 } {
     const recordMemoryAccess = mock(async () => {});
+    // @ts-expect-error - Mocking constructor
+    const resumeStoreSpy = spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({
+        load: mock(() => undefined), save: mock(() => undefined),
+    } as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>));
     const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
         start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
     });
@@ -222,10 +227,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
         spyOn(staticCheckpointModule, 'CheckpointManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.CheckpointManager>)),
         // @ts-expect-error - Mocking constructor
         spyOn(staticCheckpointModule, 'InboxManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.InboxManager>)),
-        // @ts-expect-error - Mocking constructor
-        spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({
-            load: mock(() => undefined), save: mock(() => undefined),
-        } as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>)),
+        resumeStoreSpy,
         // @ts-expect-error - Mocking constructor
         spyOn(staticChannelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryBackend>)),
         // @ts-expect-error - Mocking constructor
@@ -286,7 +288,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     );
 
     return {
-        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStart, emailListenerWake, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy,
+        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStart, emailListenerWake, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy, resumeStoreSpy,
     };
 }
 
@@ -1105,7 +1107,7 @@ describe('createApp', () => {
         });
 
         test('passes a role-keyed journal/resume store distinct from the conversation conductor\'s own', async () => {
-            wireHappyPath(spies);
+            const { resumeStoreSpy } = wireHappyPath(spies);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, setWakeTurnDelivery: mock(() => undefined), ...journalAndTimeHeader,
             });
@@ -1122,6 +1124,13 @@ describe('createApp', () => {
             expect(conversationJournalArg).toBeDefined();
             expect(perchJournalArg).toBeDefined();
             expect(perchJournalArg).not.toBe(conversationJournalArg);
+
+            // One store serves both roles, and it is the stub, not the real backend.
+            expect(resumeStoreSpy).toHaveBeenCalledTimes(1);
+            const resumeStore = resumeStoreSpy.mock.results[0]?.value;
+            expect(resumeStore).toBeDefined();
+            expect(createConversationConductorSpy.mock.calls[0]?.[0].resumeStore).toBe(resumeStore);
+            expect(createPerchConductorSpy.mock.calls[0]?.[0].resumeStore).toBe(resumeStore);
         });
     });
 

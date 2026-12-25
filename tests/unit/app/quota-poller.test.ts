@@ -2,8 +2,8 @@ import { describe, expect, it, jest, type Mock } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
 import { FakeClock } from '../../helpers/fake-clock';
 import { DEFAULT_QUOTA_REQUEST_TIMEOUT_MS, DEFAULT_QUOTA_RESULT_DEBOUNCE_MS, type CreateQuotaPollerParams, createQuotaPoller } from '@/app/quota-poller';
-import { DEFAULT_VENDOR_REPORT_URL, parseVendorSnapshot } from '@/integrations/utraque';
-import type { QuotaFetch, QuotaFetchResponse } from '@/utils';
+import { DEFAULT_VENDOR_REPORT_URL, parseVendorSnapshot } from '@/integrations/utraque/provider-capacity';
+import type { QuotaFetch, QuotaFetchResponse } from '@/utils/http-fetch';
 
 const RESET = '2026-09-11T22:00:00Z';
 const GENERATED = '2026-09-11T20:00:01Z';

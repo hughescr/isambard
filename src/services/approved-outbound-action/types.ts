@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { discordSnowflakeSchema } from '@/config';
 
-export const approvedOutboundActionStateSchema = z.enum([
+const approvedOutboundActionStateSchema = z.enum([
     'approved',
     'sending',
     'executed',
@@ -24,8 +24,8 @@ export type ApprovedOutboundActionType = z.infer<typeof approvedOutboundActionTy
  * {@link SEND_WINDOW_MS} after its approval. A send whose outcome is unknown does not make a
  * `failed` row: it is `unverified` (#108) until it is decided or expires.
  */
-export const failureKindSchema = z.enum(['transient', 'permanent', 'expired']);
-export type FailureKind = z.infer<typeof failureKindSchema>;
+const failureKindSchema = z.enum(['transient', 'permanent', 'expired']);
+type FailureKind = z.infer<typeof failureKindSchema>;
 
 /** How a send itself can fail. */
 export type SendFailureKind = Exclude<FailureKind, 'expired'>;
@@ -232,7 +232,7 @@ export interface ApprovedRequestWriter {
 }
 
 /** What a failed execution records. */
-export interface ActionFailure {
+interface ActionFailure {
     lastError:   string
     failureKind: SendFailureKind
 }

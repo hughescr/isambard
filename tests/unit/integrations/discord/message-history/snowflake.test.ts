@@ -1,9 +1,9 @@
 import { describe, test, expect } from 'bun:test';
+import { InvalidSnowflakeError } from '@/errors';
 import {
     DISCORD_EPOCH,
     timestampToSnowflake,
-    snowflakeToTimestamp,
-    InvalidSnowflakeError
+    snowflakeToTimestamp
 } from '@/integrations/discord/message-history/snowflake';
 
 describe('DISCORD_EPOCH', () => {

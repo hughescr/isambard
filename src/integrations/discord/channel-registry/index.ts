@@ -23,8 +23,7 @@ export { ChannelRegistryManager } from './manager';
 export { DMTracker } from './dm-tracker';
 
 // Response router
-export { ResponseRouter, type EnvelopeDeliveryTarget } from './response-router';
-export type { EnvelopeRoutingResult, RoutingResult } from './response-router';
+export { ResponseRouter } from './response-router';
 
 // Discovery
 export { discoverAllChannels, setupChannelEventHandlers } from './discovery';

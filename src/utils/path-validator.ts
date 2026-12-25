@@ -3,8 +3,6 @@ import { lstat, access } from 'node:fs/promises';
 import path from 'node:path';
 import { PathSecurityError } from '@/errors';
 
-export type { PathSecurityReason } from '@/errors';
-
 export async function validateFilePath(filePath: string): Promise<string> {
     const cwd = process.cwd();
     const absolutePath = path.resolve(cwd, filePath);
@@ -49,5 +47,3 @@ export async function validateFilePaths(filePaths: string | string[]): Promise<s
     const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
     return Promise.all(paths.map(p => validateFilePath(p)));
 }
-
-export { PathSecurityError } from '@/errors';

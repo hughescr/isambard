@@ -33,7 +33,7 @@ export const KNOWN_HISTORY_PLATFORMS: readonly KnownPlatform[] = knownPlatformSc
  * Discord scope: the contact's Discord user id is known, so the provider goes by the id and
  * not by the user name, which can change and pass to another account.
  */
-export interface DiscordHistoryScope {
+interface DiscordHistoryScope {
     platform:      'discord'
     discordUserId: string
 }
@@ -43,7 +43,7 @@ export interface DiscordHistoryScope {
  * - `author-feed`:         the person's public posts.
  * - `direct-conversation`: the DM conversation containing `participantDid`.
  */
-export type BskyHistoryQuery
+type BskyHistoryQuery
     = | { platform: 'bsky', kind: 'author-feed' }
       | { platform: 'bsky', kind: 'direct-conversation', participantDid: string };
 
@@ -70,7 +70,7 @@ export interface HistoryFetchParams {
  * Why a history source could not be read. Reuses the service-health
  * vocabulary; `'transient'` marks a backend call that threw.
  */
-export type HistoryFailureCategory = ServiceErrorCategory | 'transient';
+type HistoryFailureCategory = ServiceErrorCategory | 'transient';
 
 /**
  * One history source (a mailbox search, a Discord channel, a Bluesky feed)
@@ -90,7 +90,7 @@ export interface HistoryFetchFailure {
  * - `partial`:     some sources were read and some failed.
  * - `unavailable`: no source could be read.
  */
-export type HistoryFetchCoverage = 'complete' | 'partial' | 'unavailable';
+type HistoryFetchCoverage = 'complete' | 'partial' | 'unavailable';
 
 /**
  * The outcome of one provider fetch. Providers never swallow a backend error
@@ -120,7 +120,7 @@ export interface PlatformHistoryProvider {
 }
 
 /** A platform failure as reported to callers: the category, never the raw error. */
-export interface PersonHistoryFailure {
+interface PersonHistoryFailure {
     platform: KnownPlatform
     source:   string
     category: HistoryFailureCategory

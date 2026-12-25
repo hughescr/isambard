@@ -2,7 +2,8 @@ import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { PersonHistoryCoordinator, type PersonHistoryCoverage, type PersonHistoryResult } from '../../../src/agent/history-providers';
 import { createPersonContextMCPServer } from '../../../src/agent/person-context-mcp-server';
 import type { HealthState, ServiceName } from '../../../src/services/types';
-import type { Contact, ContactBackend, PersonId } from '../../../src/storage/contacts';
+import type { ContactBackend } from '../../../src/storage/contacts/backend';
+import type { Contact, PersonId } from '../../../src/storage/contacts/types';
 import { getTool, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger, textContent } from '../../setup';
 

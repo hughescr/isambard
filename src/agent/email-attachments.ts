@@ -171,7 +171,7 @@ const READ_REFUSALS: ReadonlyMap<PathSecurityReason, string> = new Map<PathSecur
 const TOO_LARGE = `the attachments come to more than the ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} one email can carry`;
 
 /** The problem for more than {@link MAX_ATTACHMENTS} attachments in one email. */
-export function tooManyAttachments(count: number): AttachmentProblem {
+function tooManyAttachments(count: number): AttachmentProblem {
     return { problem: `that would be ${count} attachments, more than the ${MAX_ATTACHMENTS} one email can carry` };
 }
 

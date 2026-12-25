@@ -104,9 +104,9 @@ export const INJECTION_PATTERNS: readonly InjectionPattern[] = [
 ];
 
 /** Most UTF-16 units of one field that the wording checks read. */
-export const MAX_ANALYSED_UNITS = 200_000;
+const MAX_ANALYSED_UNITS = 200_000;
 /** The detection copy stops growing once it is this long, however short the text it came from. */
-export const MAX_FOLDED_UNITS = 400_000;
+const MAX_FOLDED_UNITS = 400_000;
 /** The most UTF-16 units any one character becomes under NFKC and lower-casing (U+FDFA; checked over every code point). */
 const MAX_EXPANSION = 18;
 

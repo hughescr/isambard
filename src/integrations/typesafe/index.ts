@@ -3,4 +3,3 @@
  * is worth retrying. Importable by the composition root only.
  */
 export { createJevOutboxFailureClassifier } from './jev-outbox-failure-classifier';
-export type { JevOutboxFailureClassifierDeps } from './jev-outbox-failure-classifier';

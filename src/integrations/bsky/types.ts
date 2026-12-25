@@ -69,7 +69,7 @@ export interface BskyReplyInput {
  * Reply reference identifying the root and parent of a threaded reply.
  * Mirrors AT Protocol's ReplyRef from AppBskyFeedPost.
  */
-export interface BskyReplyRef {
+interface BskyReplyRef {
     root:   BskyStrongRef
     parent: BskyStrongRef
 }

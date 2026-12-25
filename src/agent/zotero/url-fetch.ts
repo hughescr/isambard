@@ -39,7 +39,7 @@ export interface UrlFetchOptions {
     timeoutMs?:    number
 }
 
-export type FetchedKind = 'pdf' | 'html';
+type FetchedKind = 'pdf' | 'html';
 
 interface Streamed {
     bytes: Buffer

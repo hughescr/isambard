@@ -1,4 +1,4 @@
-import { type PersonId } from '@/storage/contacts';
+import { type PersonId } from './contacts/types';
 
 export interface PersonAllowlistEntry {
     personId: PersonId

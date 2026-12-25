@@ -18,12 +18,12 @@
 
 import { describe, expect, test, mock, beforeEach } from 'bun:test';
 import { mockLogger } from '../../../setup';
-import type { MCPMessageSearchService, ChannelId, HistoryFetchParams } from '@/agent';
+import type { MCPMessageSearchService, HistoryFetchParams } from '@/agent';
 import { DiscordError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { DiscordHistoryProvider } from '@/integrations/discord/history-provider';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
-import { createChannelId, createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
+import { createChannelId, createGuildId, DM_SCOPE, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {
     for(let i = 0; i < ticks; i++) {

@@ -4,7 +4,7 @@ export interface OutboxFailure {
     code?:   number
 }
 
-export type OutboxFailureDisposition = 'retry' | 'abandon';
+type OutboxFailureDisposition = 'retry' | 'abandon';
 
 export interface OutboxFailureClassification {
     disposition: OutboxFailureDisposition

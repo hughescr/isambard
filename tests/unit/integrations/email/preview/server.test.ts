@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { mockLogger } from '../../../../setup';
-import { startDraftPreviewServer, type PreviewServe, type PreviewServeOptions } from '@/integrations/email/preview';
+import { startDraftPreviewServer, type PreviewServe, type PreviewServeOptions } from '@/integrations/email/preview/server';
 
 function fakeServe(): { serve: ReturnType<typeof mock<PreviewServe>>, stop: ReturnType<typeof mock<(close?: boolean) => Promise<void>>> } {
     const stop = mock(async (_close?: boolean): Promise<void> => {});

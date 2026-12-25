@@ -2,8 +2,9 @@ import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:t
 import { mockLogger } from '../../../../setup';
 import type { EmailPreviewConfig } from '@/config';
 import { EmailPreviewError } from '@/errors';
-import { startDraftPreview, type PreviewServeOptions, type StartDraftPreviewDeps } from '@/integrations/email/preview';
+import { startDraftPreview, type StartDraftPreviewDeps } from '@/integrations/email/preview';
 import type { CommandResult } from '@/integrations/email/preview/bounded-runner';
+import type { PreviewServeOptions } from '@/integrations/email/preview/server';
 import type { WildDuckMessage } from '@/integrations/email/wildduck-client';
 
 const TOKEN = 'A'.repeat(43);

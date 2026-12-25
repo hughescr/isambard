@@ -4,7 +4,7 @@ import type { ChannelId } from './types';
  * Discord channel metadata consumed by the Discord MCP adapters.
  * This mirrors the integration's channel registry without importing it.
  */
-export interface DiscordMcpChannelInfo {
+interface DiscordMcpChannelInfo {
     channelId:    ChannelId
     channelName:  string
     guildId:      string
