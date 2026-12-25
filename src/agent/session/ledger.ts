@@ -197,9 +197,8 @@ export type LedgerEvent
       | { type: 'context_usage_polled', usage: ContextUsageSummary, at: Date }
       | { type: 'session_opened', sessionId: string, at: Date }
       /**
-       * The running `total_cost_usd` of a resumed session, as reported by each result up to the one
-       * that acknowledges the opening `[BOOT]` handshake (`conductor.ts`'s `restoreCostBaseline`).
-       * It sets only `cost.cumulativeUsd` and never closes a turn. It is how the restored total
+       * The running `total_cost_usd` of a resumed session, as reported by its first result
+       * (`conductor.ts`'s `restoreCostBaseline`). It sets only `cost.cumulativeUsd` and never closes a turn. It is how the restored total
        * (which `session_opened` zeroed) comes back; the daily cost
        * ceiling re-baselines on it rather than booking it.
        */

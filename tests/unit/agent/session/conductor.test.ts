@@ -1209,7 +1209,7 @@ describe('createConductor', () => {
                 expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0);
             });
 
-            describe('the day total until the handshake of a resumed session is acknowledged (#263)', () => {
+            describe('the day total after a session is resumed (#263)', () => {
                 /** A harness whose ledger feeds the real cost ceiling, as in the application, and the day total. */
                 function withDayTotal(stored?: string): { h: Harness, dayTotal: () => number } {
                     const h = build();
@@ -1223,12 +1223,11 @@ describe('createConductor', () => {
                     return { h, dayTotal: () => ceiling.snapshot().totalUsd };
                 }
 
-                /** One whole turn of a person in the session `instance`; its result also names the messages `alsoNamed`. */
-                async function humanTurn(h: Harness, instance: FakeQuery, totalCostUsd: number, alsoNamed: readonly SDKUserMessage[] = []): Promise<void> {
+                /** One whole turn of a person in the session `instance`. */
+                async function humanTurn(h: Harness, instance: FakeQuery, totalCostUsd: number): Promise<void> {
                     const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
                     await flush();
-                    const message = turnPrompts(instance).at(-1)!;
-                    instance.emit(frames.resultSuccess({ ...frames.echoOf(message), user_message_uuids: [...alsoNamed, message].map(({ uuid }) => uuid!), total_cost_usd: totalCostUsd }));
+                    instance.emit(frames.resultSuccess({ ...frames.echoOf(turnPrompts(instance).at(-1)!), total_cost_usd: totalCostUsd }));
                     await reply;
                 }
 
@@ -1286,26 +1285,37 @@ describe('createConductor', () => {
                     expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0.5);
                 });
 
-                it('a turn\'s result that also names the handshake acknowledges it', async () => {
+                it('a turn\'s result that comes first sets the baseline, because it does not say what of its total is older', async () => {
                     const { h, dayTotal } = withDayTotal('sess-1');
                     await openWith(h);
-                    await humanTurn(h, h.instances[0], 0.5, [h.instances[0].consumedPrompts[0]]);
+                    await humanTurn(h, h.instances[0], 0.5);
                     expect(dayTotal()).toBe(0);
 
                     await humanTurn(h, h.instances[0], 0.75);
                     expect(dayTotal()).toBe(0.25);
                 });
 
-                it('every result up to the acknowledgement sets the baseline, not only the first', async () => {
+                it.each([
+                    ['a start', undefined],
+                    ['a crash', (h: Harness): void => { h.instances[0].fail(new Error('worker crashed')); }],
+                    ['a requested reopen', (h: Harness): void => { h.conductor.requestReopen('an identity change'); }],
+                ])('%s: a real turn that finishes before the handshake is acknowledged is booked, and only once', async (_name, takeAway) => {
                     const { h, dayTotal } = withDayTotal('sess-1');
                     await openWith(h);
-                    await emitLostTask(h, h.instances[0]);
-                    await humanTurn(h, h.instances[0], 0.625);
-                    expect(dayTotal()).toBe(0);
-                    h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 0.625 });
-
-                    await humanTurn(h, h.instances[0], 0.75);
+                    if(takeAway !== undefined) {
+                        takeAway(h);
+                        await flush();
+                    }
+                    const instance = h.instances.at(-1)!;
+                    await emitLostTask(h, instance);
+                    await humanTurn(h, instance, 0.625);
                     expect(dayTotal()).toBe(0.125);
+                    instance.emitAck(instance.consumedPrompts[0], { total_cost_usd: 0.625 });
+                    await flush();
+                    expect(dayTotal()).toBe(0.125);
+
+                    await humanTurn(h, instance, 0.75);
+                    expect(dayTotal()).toBe(0.25);
                 });
 
                 it('a new session has no earlier cost: its first turn is booked, also before the acknowledgement', async () => {
@@ -1327,7 +1337,7 @@ describe('createConductor', () => {
                     expect(dayTotal()).toBe(0.5);
                 });
 
-                it('a new session that takes the place of a resumed one whose handshake was never acknowledged', async () => {
+                it('a new session that takes the place of a resumed one that ended without a result has none either', async () => {
                     const { h, dayTotal } = withDayTotal('sess-1');
                     await openWith(h);
                     h.instances[0].fail(new Error('worker crashed'));

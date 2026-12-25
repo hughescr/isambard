@@ -892,8 +892,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** The one live session and its input queue. Both are set by {@link attemptOpen} and cleared by {@link retireCurrentSession}, always together. */
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
-    /** The wire id of a resumed session's handshake until a result names it — see {@link restoreCostBaseline}. */
-    let unreadHandshake: string | undefined;
+    /** True from the start of a resumed session until its first result — see {@link restoreCostBaseline}. */
+    let costBaselineDue = false;
     let currentTurn: ActiveTurn | null = null;
     const pendingQueue: QueuedItem[] = [];
     /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
@@ -1925,7 +1925,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             // "every live query predates the request" without comparing handle identities.
             // Stryker disable next-line NumberLiteralValue: openGeneration is only compared with > against earlier snapshots, so any positive step decides identically (see the same reasoning on its initial 0)
             openGeneration += 1;
-            const handshakeUuid = queue.push(toSdkUserMessage(buildBootEnvelope(handshakeText, now())));
+            queue.push(toSdkUserMessage(buildBootEnvelope(handshakeText, now())));
             const handle = openSession({
                 role,
                 queryFn,
@@ -1953,7 +1953,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     resolve(sessionId);
                     currentQueue = queue;
                     currentHandleRef = handle;
-                    unreadHandshake = outcome === 'resumed' ? handshakeUuid : undefined;
                     commitOpen(plan, outcome, sessionId, queue);
                 },
                 onAcknowledgement: (frame) => {
@@ -2015,6 +2014,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         wakeSettleFrom = undefined;
         sdkAtWork = false;
         pendingAdoptions = [];
+        costBaselineDue = outcome === 'resumed';
         try {
             resumeStore.save(role, sessionId);
         } catch (error) {
@@ -2047,19 +2047,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Until the handshake of a resumed session is acknowledged, takes the running `total_cost_usd`
-     * of every result as the cost baseline: it holds what the session cost before (which
-     * `session_opened` zeroes), and the daily cost ceiling has booked that already. Before it reads
-     * the handshake, the SDK sends such a result for a task that the old process lost (#263).
-     * Whatever is dispatched for `frame` afterwards then adds nothing.
+     * Takes the running `total_cost_usd` of the first result of a resumed session as the cost
+     * baseline: it holds what the session cost before (which `session_opened` zeroes), and the
+     * daily cost ceiling has booked that already. That result need not be the acknowledgement of
+     * the handshake: the SDK first sends one for a task that the old process lost (#263).
+     * Whatever is dispatched for `frame` afterwards adds nothing; every later result counts.
      */
     function restoreCostBaseline(frame: ResultFrame): void {
-        if(unreadHandshake === undefined) {
-            return;
-        }
-        ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: frame.total_cost_usd, at: now() });
-        if(echoedUserMessageUuids(frame).includes(unreadHandshake)) {
-            unreadHandshake = undefined;
+        if(costBaselineDue) {
+            costBaselineDue = false;
+            ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: frame.total_cost_usd, at: now() });
         }
     }
 
