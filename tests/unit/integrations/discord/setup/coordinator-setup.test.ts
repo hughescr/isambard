@@ -56,9 +56,9 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
     function makeConductorParams(overrides: Record<string, unknown> = {}) {
         return {
-            presenceManager:       undefined,
-            responseRouter:        makeMockResponseRouter(),
-            conversationConductor: {
+            presenceManager: undefined,
+            responseRouter:  makeMockResponseRouter(),
+            conductor:       {
                 submit: mock(() => Promise.resolve({
                     status: 'completed', envelopeId: 'env-1', response: 'ok', sessionId: 'sess-1', contextUsagePercent: 0,
                 })),
@@ -81,15 +81,13 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
                 markHealthSeen:         mock(() => undefined),
                 resetAll:               mock(() => undefined),
             },
+            timeHeader:       () => 'the time',
             deliveryGuard:    { alreadyDelivered: mock(() => false), markDelivered: mock(() => undefined) },
             journal:          { append: mock(() => undefined), readSince: mock(() => []) },
             inboxManager:     { recordHandled: mock(() => Promise.resolve()) },
             envelopeProvider: {
-                resolveNames:    mock(() => Promise.resolve({ channelName: 'general', authorName: 'craig', isDM: false })),
-                toEnvelopeInput: mock(() => ({
-                    messageId: 'msg-1', channelId: 'chan-1', channelName: 'general', authorId: 'user-1', authorName: 'craig', content: 'hello', createdAt: new Date(0), isDM: false, channelList: [],
-                })),
-                channelList: mock(() => Promise.resolve([])),
+                resolveNames: mock(() => Promise.resolve({ channelName: 'general', authorName: 'craig', isDM: false })),
+                channelList:  mock(() => Promise.resolve([])),
             },
             contextBuilder: { loadUserTimezone: mock(() => Promise.resolve(undefined)), loadUserMemories: mock(() => Promise.resolve('')) },
             ...overrides,
@@ -132,7 +130,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
         await processor([makeMinimalContext()], null, new AbortController().signal);
 
-        expect(params.conversationConductor.submit).toHaveBeenCalled();
+        expect(params.conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('\n\nthe time\n\nhello') as unknown }), expect.anything());
     });
 
     test('configures the MessageCoordinator with a 250ms debounce window', () => {
@@ -142,7 +140,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         expect(config.debounceMs).toBe(250);
     });
 
-    test('onResponse delivers through conversationConductor.deliver keyed on the CONDUCTOR'
+    test('onResponse delivers through conductor.deliver keyed on the CONDUCTOR'
       + "'s envelope id (not the triggering Discord message id), sending via sendEnvelopeResponse to the origin channel", async () => {
         const addRecentChannel = mock(() => undefined);
         const deliveredPayloads: SendOutcome[] = [];
@@ -151,7 +149,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             deliveredPayloads.push(payload);
             return { outcome: 'committed' as const, disposition: 'sent' as const };
         });
-        const params = makeConductorParams({ addRecentChannel, conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
+        const params = makeConductorParams({ addRecentChannel, conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
@@ -190,10 +188,10 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
     });
 
-    test('onResponse refuses a duplicate delivery for an already-delivered envelope id (conversationConductor.deliver\'s own idempotency)', async () => {
+    test('onResponse refuses a duplicate delivery for an already-delivered envelope id (conductor.deliver\'s own idempotency)', async () => {
         const deliver = mock(async () => ({ outcome: 'already-committed' as const }));
         const params = makeConductorParams({
-            conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
+            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
         });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
@@ -232,7 +230,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const deliveryError = new Error('journal unavailable');
         const params = makeConductorParams({
             addRecentChannel,
-            conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) },
+            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) },
         });
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
@@ -249,7 +247,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const addRecentChannel = mock(() => undefined);
         const params = makeConductorParams({
             addRecentChannel,
-            conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(async () => ({ outcome: 'already-committed' as const })) },
+            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(async () => ({ outcome: 'already-committed' as const })) },
         });
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
@@ -471,7 +469,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
                 : { outcome: 'committed' as const, disposition: outcome.disposition };
         });
         const params = makeConductorParams({
-            conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
+            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
         });
         const discordMessage = {
             id: 'msg-1', content: 'hi', channelId: '123', channel: { id: '123', isDMBased: () => false },
@@ -510,7 +508,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
     test('suppresses the expected no-response delivery sentinel without treating it as a conductor failure', async () => {
         const deliver = mock(async (_envelopeId: string, send: () => Promise<unknown>) => send());
         const params = makeConductorParams({
-            conversationConductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
+            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver },
         });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'no-response' }));
         const config = captureConfig(params);

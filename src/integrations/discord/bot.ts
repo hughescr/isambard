@@ -29,7 +29,7 @@ import type { BskySetupResult } from './setup/bsky-setup';
 import { setupInboxAndCatchUp, submitConductorCatchUp } from './setup/catchup-setup';
 import type { DiscordEnvelopeDeps } from './setup/conductor-processor';
 import { setupCoordinatorIntegration } from './setup/coordinator-setup';
-import { channelListProvider, resolveNames as resolveEnvelopeNames, toEnvelopeInput } from './setup/discord-envelope-provider';
+import { channelListProvider, resolveNames as resolveEnvelopeNames } from './setup/discord-envelope-provider';
 import type { EmailSetupResult } from './setup/email-setup';
 import { setupMessageProcessing, initializeChannelRegistry, setupChannelCleanupHandlers } from './setup/event-handler-setup';
 import { setupPerchDriverAndScheduler } from './setup/perch-setup';
@@ -38,7 +38,7 @@ import { setupReconnectCatchUp } from './setup/reconnect-catchup';
 import { createWakeTurnDelivery } from './setup/wake-delivery';
 import { setupTaskBoard } from './task-board/setup';
 import { createUserId, type ChannelId, type ExchangeSpeaker, type RecentMessage } from './types';
-import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type Conductor, type LedgerStore, type ContextPolicy, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type DeliverableEnvelope, type Envelope, type TimeHeaderProvider, type PerchSlotHooks, type TurnResult, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
+import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type ConversationSession, type PerchSession, type LedgerStore, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
 import {
     DEFAULT_TASK_BOARD_CONFIG,
     BSKY_BUTTON_PREFIXES,
@@ -246,8 +246,8 @@ export interface DiscordBotOptions {
     /**
      * R2: the shared notification bridge (see `agent/session/notification-bridge.ts`), threaded in
      * from `src/index.ts` so `clientReady` can call `attachReplyDelivery` once it has built a
-     * Discord-backed wake-turn delivery function for the conversation conductor (the same one
-     * threaded into `setWakeTurnDelivery` below) — a host-notification reply then routes to the
+     * Discord-backed wake-turn delivery function for the conversation session (the same one that
+     * the session's `setWakeTurnDelivery` gets) — a host-notification reply then routes to the
      * fallback channel instead of being silently discarded. Optional: `bot.test.ts` covers it
      * absent, in which case a wake `notify()`'s reply is simply never delivered (unchanged from
      * before this package).
@@ -255,40 +255,20 @@ export interface DiscordBotOptions {
     notificationBridge?: Pick<NotificationBridge, 'attachReplyDelivery'>
 
     /**
-     * R2: late-binds the conversation conductor's background-work wake-turn delivery function
-     * (`createConversationConductor`'s own `setWakeTurnDelivery` — see its doc) once `clientReady`
-     * has built the `responseRouter` a delivery function needs. Optional: omitted in
-     * conductor-less tests and whenever `conversationConductor` itself is absent.
-     */
-    setWakeTurnDelivery?: (fn: (envelope: Envelope, result: TurnResult) => Promise<void>) => void
-
-    /**
-     * R2: the perch conductor's own equivalent of {@link setWakeTurnDelivery} — a SEPARATE
-     * delivery function bound to `perchConductor` (a different `Conductor.deliver` target), only
-     * built/attached when `perchConductor` is present.
-     */
-    setPerchWakeTurnDelivery?: (fn: (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>) => void
-
-    /**
-     * The long-lived conversation conductor. The bot never opens it: the session supervisor
+     * The conversation session. The bot never opens it: the session supervisor
      * (`src/app/runtime.ts`) does, once {@link DiscordBot.ready} has resolved, and reports the
      * outcome through {@link DiscordBot.attachSessions}. When that outcome is not `'open'`,
-     * message processing simply does not start this process and these fields go unused.
+     * no message gets past the ingress gate in this process.
      */
-    conversationConductor?: Conductor
-    /** The conductor's own ledger — presence composition and the ring buffers subscribe to it, and `lastSessionId` is seeded from `ledgerStore.get().sessionId` once the session has opened. */
-    ledgerStore?:           LedgerStore
-    contextPolicy?:         ContextPolicy
+    conversation: ConversationSession
     /**
-     * The perch conductor, mirroring `conversationConductor`'s contract exactly: the session
-     * supervisor opens it after the conversation conductor, and a failed (or omitted) open leaves
-     * perch disabled without a restart.
+     * The perch session, when perch is on and could be built. The supervisor opens it after the
+     * conversation, and a failed open leaves perch disabled without a restart. Its ledger is part
+     * of the presence and the task board whether or not it opened: an untouched one shows as idle.
      */
-    perchConductor?:        Conductor
-    /** The perch conductor's own ledger — folded into the presence composer's `ledgers` array alongside `ledgerStore` (design doc section 8) whenever it is present, whether or not the perch session opened (an untouched ledger simply composes as idle). */
-    perchLedgerStore?:      LedgerStore
+    perch?:       PerchSession
     /** Injected for the perch driver's timers — defaults to the real wall clock. */
-    clock?:                 Clock
+    clock?:       Clock
 
     /**
      * R1: forwarded verbatim to `setupInboxAndCatchUp`/`runConductorInboxInit` — see
@@ -297,25 +277,6 @@ export interface DiscordBotOptions {
      * schema default), an "own default, config not required" contract.
      */
     bootEventsWindowMs?: number
-
-    /**
-     * Session-peers block 4: the conversation session's ambient time-header provider
-     * (`SessionAmbience.timeHeaderFor('conversation')`, built in `src/app/sessions.ts`). Every
-     * conversation-side envelope this file's setups build renders its time header through it, so
-     * each turn also carries the other session's one-line summary and the shared quota line.
-     * Omitted, each producer falls back to the bare `formatTimeHeader`.
-     */
-    timeHeader?: TimeHeaderProvider
-
-    /** The perch session's own provider — the perch-channel and slot envelopes' counterpart of {@link CreateDiscordBotOptions.timeHeader}. */
-    perchTimeHeader?: TimeHeaderProvider
-
-    /**
-     * Slot-boundary callbacks for the perch driver (`createPerchConductor`'s own `slotHooks`),
-     * forwarded to `setupPerchDriverAndScheduler` unchanged. Without them a perch identity-change
-     * reopen would have no slot boundary to wait for and would never fire.
-     */
-    perchSlotHooks?: PerchSlotHooks
 }
 
 /**
@@ -349,8 +310,7 @@ export interface DiscordBot {
      * presence, the live task board, the perch driver/scheduler, the message coordinator, then the
      * channel cleanup handlers. Keeps
      * `shutdown` (the supervisor's cross-session shutdown) for {@link stop}. Throws an
-     * `InvariantViolationError` before {@link ready} has resolved, or when the conversation session
-     * is reported open but the bot was built without its conductor, ledger or context policy.
+     * `InvariantViolationError` before {@link ready} has resolved.
      */
     attachSessions(outcome: SessionOpenOutcome, shutdown: Pick<Shutdown, 'run'> | undefined): Promise<void>
 
@@ -420,8 +380,6 @@ function buildInteractionRoutes(deps: {
     return { buttonRoutes, modalRoutes };
 }
 
-const noop = (): void => undefined;
-
 /**
  * Creates the Discord adapter: the Discord client, its event routing, readiness, and the
  * Discord-side wiring that runs once the sessions are open.
@@ -450,8 +408,8 @@ const noop = (): void => undefined;
  *
  * @example
  * ```typescript
- * const bot = createDiscordBot({ config, client, questionRegistry, discordCapability, channelRegistry, conversationConductor, ledgerStore, contextPolicy });
- * const supervisor = createSessionSupervisor({ conversation: { conductor, journal }, stopIngress: () => bot.stopIngress(), ... });
+ * const bot = createDiscordBot({ config, client, questionRegistry, discordCapability, channelRegistry, conversation, perch });
+ * const supervisor = createSessionSupervisor({ conversation, perch, stopIngress: () => bot.stopIngress(), ... });
  * void startSessions({ host: bot, supervisor, logger });
  * await bot.start();
  * // ...
@@ -459,7 +417,7 @@ const noop = (): void => undefined;
  * ```
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
-    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
+    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversation, perch, bootEventsWindowMs, clock: providedClock, notificationBridge } = options;
     const clock: Clock = providedClock ?? systemClock;
 
     let presenceManager: PresenceManager | undefined;
@@ -480,17 +438,15 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // P11: the ONE process-wide presence DISPLAY throttle (design doc section 8: "at most one
     // non-idle presence update per 12s", with the synopsis-arrival bypass as its one documented
     // exception — see presence-setup.ts). It limits display only: turn synopsis generation has
-    // its own per-session `SynopsisBudget` in the session core. Built once, only in conductor mode.
-    const presenceThrottle = ledgerStore
-        ? createPresenceThrottle(config.presence?.updateThrottleMs, () => Date.now())
-        : undefined;
+    // its own per-session `SynopsisBudget` in the session core.
+    const presenceThrottle = createPresenceThrottle(config.presence?.updateThrottleMs, () => Date.now());
 
     // True once attachSessions has been told the conversation session opened — gates whether
-    // setupCoordinatorIntegration runs at all. Stays false if the conversation session was never
-    // built, or if its open failed — the ingress gate then never lets a message pass.
+    // setupCoordinatorIntegration runs at all. Stays false if its open failed — the ingress gate
+    // then never lets a message pass.
     let conductorOpened = false;
-    // The ingress gate (buffers live messages during boot) — created by the first clientReady when
-    // there is a conversation conductor. The supervisor's cross-session shutdown,
+    // The ingress gate (buffers live messages during boot) — created by the first clientReady.
+    // The supervisor's cross-session shutdown,
     // handed over by attachSessions, `undefined` until then (and when no session opened).
     let ingressGate: IngressGate<Message> | undefined;
     let sessionShutdown: Pick<Shutdown, 'run'> | undefined;
@@ -707,51 +663,35 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     client.on('interactionCreate', onInteractionCreate);
 
     // P11/P14: the ring buffers are fed exclusively from the session ledger(s) — there is no
-    // other source of activity-phase/turn data in conductor mode. P12: the perch conductor's own
-    // ledger (`perchLedgerStore`) folds in here whenever it is present, regardless of whether
-    // `perchConductor.open()` itself later succeeds (an untouched ledger simply never emits,
-    // contributing nothing rather than something wrong). When `ledgerStore` itself is absent (no
-    // conductor configured at all — e.g. a minimal test setup), both ring buffers simply see no
-    // activity; there is no fallback source to subscribe to instead.
+    // other source of activity-phase/turn data. P12: the perch session's own ledger folds in here
+    // whenever the session was built, whether or not its open later succeeds (an untouched ledger
+    // simply never emits, contributing nothing rather than something wrong).
     //
     // The same `[conversation, perch]` ledgers are what presence composes from. Presence no
     // longer needs the conductors: the turn synopsis producer is paired with each conductor and
     // ledger structurally, in `src/app/sessions.ts`, which builds all three together.
-    function buildConductorLedgers(): readonly LedgerStore[] | undefined {
-        if(!ledgerStore) {
-            return undefined;
+    const ledgers: readonly LedgerStore[] = perch ? [conversation.ledgerStore, perch.ledgerStore] : [conversation.ledgerStore];
+    const lastToolNameByLedger = new Map<LedgerStore, string | undefined>();
+    const lastTurnIdByLedger = new Map<LedgerStore, string | undefined>();
+    const unsubscribes = ledgers.map(store => store.subscribe((ledger) => {
+        const { turn } = ledger;
+        if(turn?.phase?.type === 'using_tool' && turn.phase.toolName !== lastToolNameByLedger.get(store)) {
+            lastToolNameByLedger.set(store, turn.phase.toolName);
+            addRecentTool(turn.phase.toolName);
+        } else if(turn?.phase?.type !== 'using_tool') {
+            lastToolNameByLedger.set(store, undefined);
         }
-        return perchLedgerStore ? [ledgerStore, perchLedgerStore] : [ledgerStore];
-    }
-    const conductorLedgers: readonly LedgerStore[] | undefined = buildConductorLedgers();
-    let unsubscribeToolTracking: () => void = noop;
-    let unsubscribeChannelTracking: () => void = noop;
-    if(conductorLedgers) {
-        const ledgers = conductorLedgers;
-        const lastToolNameByLedger = new Map<LedgerStore, string | undefined>();
-        const lastTurnIdByLedger = new Map<LedgerStore, string | undefined>();
-        const unsubscribes = ledgers.map(store => store.subscribe((ledger) => {
-            const { turn } = ledger;
-            if(turn?.phase?.type === 'using_tool' && turn.phase.toolName !== lastToolNameByLedger.get(store)) {
-                lastToolNameByLedger.set(store, turn.phase.toolName);
-                addRecentTool(turn.phase.toolName);
-            } else if(turn?.phase?.type !== 'using_tool') {
-                lastToolNameByLedger.set(store, undefined);
-            }
-            if(turn?.kind === 'discord' && turn.channelId !== undefined && turn.id !== lastTurnIdByLedger.get(store)) {
-                lastTurnIdByLedger.set(store, turn.id);
-                addRecentChannel(turn.channelId);
-            }
-        }));
-        const unsubscribeAll = (): void => {
-            // Stryker disable next-line LlmMethod: unsubscribes holds the return values of ledgerStore.subscribe(), which always returns an unsubscribe function (truthy), so filter(Boolean) keeps every element. Other LlmMethod mutants of this line are observable and are pinned by bot.test.ts "stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order" and "stop order: coordinator.stop -> conductor.shutdown -> ring-buffer unsubscribe".
-            for(const unsubscribe of unsubscribes) {
-                unsubscribe();
-            }
-        };
-        unsubscribeToolTracking = unsubscribeAll;
-        unsubscribeChannelTracking = unsubscribeAll;
-    }
+        if(turn?.kind === 'discord' && turn.channelId !== undefined && turn.id !== lastTurnIdByLedger.get(store)) {
+            lastTurnIdByLedger.set(store, turn.id);
+            addRecentChannel(turn.channelId);
+        }
+    }));
+    const unsubscribeTracking = (): void => {
+        // Stryker disable next-line LlmMethod: unsubscribes holds the return values of ledgerStore.subscribe(), which always returns an unsubscribe function (truthy), so filter(Boolean) keeps every element. Other LlmMethod mutants of this line are observable and are pinned by bot.test.ts "stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order" and "stop order: coordinator.stop -> conductor.shutdown -> ring-buffer unsubscribe".
+        for(const unsubscribe of unsubscribes) {
+            unsubscribe();
+        }
+    };
 
     // Idempotency guard: track whether clientReady setup has run.
     // The handler is registered with .on() (not .once()) so reconnects fire it again,
@@ -797,8 +737,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
 
             // P11 fix: presence construction happens in attachSessions, after the sessions have
             // opened (still before setupCoordinatorIntegration) so it can gate on `conductorOpened`
-            // — whether open() actually SUCCEEDED — rather than on `ledgerStore`'s mere existence,
-            // which only means the conductor was REQUESTED. Gating on `ledgerStore` left presence
+            // — whether open() actually SUCCEEDED. Without that gate, presence stayed
             // frozen on the boot-time idle status for the process lifetime whenever open() rejected
             // or timed out, since the ledger it was composing from would then never receive
             // another event.
@@ -809,40 +748,32 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 manager: channelRegistry,
             });
             function startReconnectCatchUp(): void {
-                if(inboxManager && conversationConductor) {
+                if(inboxManager) {
                     setupReconnectCatchUp({
                         client, inboxManager, channelRegistry,
                         recovered:     recovered.promise,
-                        submitCatchUp: () => submitConductorCatchUp({
-                            inboxManager, conversationConductor, responseRouter, discordCapability,
-                            timeHeader: options.timeHeader,
-                        }),
+                        submitCatchUp: () => submitConductorCatchUp({ ...conversation, inboxManager, responseRouter, discordCapability }),
                     });
                 }
             }
             startReconnectCatchUp();
 
             // R2: build the Discord-backed wake-turn delivery function(s) now that
-            // responseRouter exists, and late-bind them into whichever
-            // conductor(s) were actually built — see `DiscordBotOptions.setWakeTurnDelivery`'s own
-            // doc for why this cannot happen at conductor-construction time. The conversation
-            // conductor's own delivery function doubles as the notification bridge's reply
+            // responseRouter exists, and late-bind them into the
+            // session(s) — see `BuiltSession.setWakeTurnDelivery`'s own
+            // doc for why this cannot happen when a session is built. The conversation
+            // session's own delivery function doubles as the notification bridge's reply
             // delivery (both a settled `task`-kind wake turn and a settled `notification`-kind
             // bridge reply are delivered identically once each has an origin channel or falls back
             // — see `wake-delivery.ts`'s own module doc).
-            if(conversationConductor) {
-                const conversationWakeDelivery = createWakeTurnDelivery({
-                    conductor: conversationConductor, responseRouter, discordCapability, logger,
-                });
-                setWakeTurnDelivery?.(conversationWakeDelivery);
-                notificationBridge?.attachReplyDelivery(conversationWakeDelivery);
-            }
-            if(perchConductor) {
-                const perchWakeDelivery = createWakeTurnDelivery({
-                    conductor: perchConductor, responseRouter, discordCapability, logger,
-                });
-                setPerchWakeTurnDelivery?.(perchWakeDelivery);
-            }
+            const conversationWakeDelivery = createWakeTurnDelivery({
+                conductor: conversation.conductor, responseRouter, discordCapability, logger,
+            });
+            conversation.setWakeTurnDelivery(conversationWakeDelivery);
+            notificationBridge?.attachReplyDelivery(conversationWakeDelivery);
+            perch?.setWakeTurnDelivery(createWakeTurnDelivery({
+                conductor: perch.conductor, responseRouter, discordCapability, logger,
+            }));
 
             // Mute the admin review channel so Craig's messages there don't reach Izzy: before the
             // message handler exists, and at once, so that the setting is there for the first message.
@@ -868,11 +799,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // opened (the ingress-gate machinery this rides on is anchored to the conversation
             // conductor's own boot flow) or the perch conductor did not.
             function perchRoutingDeps(): PerchRoutingDeps | undefined {
-                return conductorOpened && perchConductorOpened && perchConductor
-                    ? {
-                        conductor:  perchConductor, responseRouter, discordCapability, contextBuilder,
-                        timeHeader: options.perchTimeHeader,
-                    }
+                return conductorOpened && perchConductorOpened && perch
+                    ? { ...perch, responseRouter, discordCapability, contextBuilder }
                     : undefined;
             }
 
@@ -907,9 +835,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     get perch() { return perchRoutingDeps(); },
                 });
             }
-            if(conversationConductor) {
-                startMessageProcessing();
-            }
+            startMessageProcessing();
 
             readyContext = { readyClient, liveSignals, responseRouter };
             resolveReady();
@@ -933,10 +859,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         sessionShutdown = shutdown;
 
         if(outcome.conversation === 'open') {
-            if(!conversationConductor || !ledgerStore || !contextPolicy) {
-                throw new InvariantViolationError('bot.attachSessions', 'the conversation session opened, but the bot was built without its conductor, ledger store or context policy');
-            }
-            setLastSessionId(ledgerStore.get().sessionId);
+            setLastSessionId(conversation.ledgerStore.get().sessionId);
             conductorOpened = true;
         }
         perchConductorOpened = outcome.perch === 'open';
@@ -949,11 +872,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // fallback presence path (P13b removed the one-shot agent; P14 removed the legacy
             // state-machine bridged `setupPresence`): a conductor that never opens simply runs
             // with no presence at all.
-            // Hoisted so the equivalent "drop && ledgerStore" mutant has its own line while the
-            // conductorOpened gate below stays mutation-measured (the P11 regression).
-            // Stryker disable next-line llm,LogicalOperator: presenceThrottle is derived from ledgerStore at its construction site (`ledgerStore ? createPresenceThrottle(...) : undefined`), so it is never truthy without it and the ledgerStore conjunct cannot decide the branch
-            const presenceInfra = presenceThrottle && ledgerStore;
-            if(identityContext && config.presence && conductorOpened && presenceInfra) {
+            if(identityContext && config.presence && conductorOpened) {
                 // P11/P12: presence composes from the session ledger(s) — conversation always,
                 // perch too whenever its ledger exists — see setupConductorPresence's own doc for
                 // exactly what that composition does.
@@ -967,7 +886,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     getLiveSignals:         liveSignals ? () => liveSignals.snapshot() : undefined,
                     getPreviousStatus,
                     setPreviousStatus,
-                    ledgers:                conductorLedgers!,
+                    ledgers,
                     throttle:               presenceThrottle,
                     // Q3/B4: only forward the predicate when perch is actually enabled — the
                     // `⏸ perch` marker asserts a pause that has a subject; with perch off, no
@@ -985,12 +904,11 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // Live task board: one system-posted embed per (channel, turn) mirroring the
             // sub-agents, workflows and background shell commands that turn launched. Gated on the
             // same session-opened condition as presence (it composes from the same ledgers) and
-            // on the config flag, which only an explicit `enabled: false` turns off. (The ledgers
-            // always exist here: attachSessions throws before setting conductorOpened without them.)
+            // on the config flag, which only an explicit `enabled: false` turns off.
             if(conductorOpened && config.taskBoard?.enabled !== false) {
                 const taskBoard = setupTaskBoard({
                     readyClient,
-                    ledgers:                  conductorLedgers!,
+                    ledgers,
                     config:                   config.taskBoard ?? DEFAULT_TASK_BOARD_CONFIG,
                     // The bot receives no zone of its own; perch's configured zone is the only one
                     // reachable here, and it is the same IANA zone the rest of Izzy schedules in.
@@ -1021,9 +939,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
 
         function configurePerch(): void {
             // Create the perch driver+scheduler once the perch conductor has successfully opened.
-            if(perchConductorOpened && perchConductor && options.perchConfig?.enabled) {
+            if(perchConductorOpened && perch && options.perchConfig?.enabled) {
                 const perchSetup = setupPerchDriverAndScheduler({
-                    conductor:     perchConductor,
+                    ...perch,
                     perchConfig:   options.perchConfig,
                     clock,
                     contextBuilder,
@@ -1031,8 +949,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     responseRouter,
                     discordCapability,
                     isPerchPaused: options.isPerchPaused,
-                    timeHeader:    options.perchTimeHeader,
-                    slotHooks:     options.perchSlotHooks,
                 });
                 perchDriver = perchSetup.driver;
                 perchScheduler = perchSetup.scheduler;
@@ -1048,23 +964,20 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 // clientReady onward.
                 const envelopeProvider: DiscordEnvelopeDeps = {
                     resolveNames: resolveEnvelopeNames(channelRegistry, readyClient),
-                    toEnvelopeInput,
                     channelList:  channelListProvider(channelRegistry, readyClient),
                 };
 
                 coordinator = setupCoordinatorIntegration({
+                    ...conversation,
                     responseRouter,
                     setLastSessionId,
                     addRecentMessage,
                     addRecentChannel,
                     activityLogger,
                     discordCapability,
-                    conversationConductor: conversationConductor!,
-                    contextPolicy:         contextPolicy!,
                     envelopeProvider,
                     contextBuilder,
                     inboxManager,
-                    timeHeader:            options.timeHeader,
                 });
             }
         }
@@ -1090,18 +1003,16 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 // live messages of that channel go to the perch session (see handlers.ts's own
                 // dispatchAdmittedMessage).
                 await setupInboxAndCatchUp({
+                    ...conversation,
                     inboxManager,
                     readyClient,
-                    perchConfig:           options.perchConfig,
-                    healthRegistry:        options.healthRegistry,
-                    conversationConductor: conversationConductor!,
-                    recoveryRuntime:       runtime,
+                    perchConfig:     options.perchConfig,
+                    healthRegistry,
+                    recoveryRuntime: runtime,
                     responseRouter,
-                    ingressGate:           ingressGate!,
+                    ingressGate:     ingressGate!,
                     discordCapability,
-                    contextPolicy,
                     bootEventsWindowMs,
-                    timeHeader:            options.timeHeader,
                 });
                 recovered.resolve();
             }
@@ -1180,10 +1091,10 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await runBotStopStep('Question registry stop', () => questionRegistry.stop(), recordFailure);
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);
             await runBotStopStep('Task board stop', () => stopTaskBoard?.(), recordFailure);
-            // Stryker disable next-line AwaitDrop: unsubscribeToolTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Tool tracking unsubscribe', () => unsubscribeToolTracking(), recordFailure);
-            // Stryker disable next-line AwaitDrop: unsubscribeChannelTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Channel tracking unsubscribe', () => unsubscribeChannelTracking(), recordFailure);
+            // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
+            await runBotStopStep('Tool tracking unsubscribe', unsubscribeTracking, recordFailure);
+            // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
+            await runBotStopStep('Channel tracking unsubscribe', unsubscribeTracking, recordFailure);
             // Perch scheduler/driver are already stopped above, before sessionShutdown.run() — see
             // that comment.
             // Stop presence manager if it exists

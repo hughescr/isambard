@@ -45,14 +45,15 @@ import {
     formatRecoveryOnlyBootBundle,
     type BootBundleRequest,
     type BuildBootBundleInput,
+    type BuiltSession,
     type Clock,
     type Conductor,
-    type ContextPolicy,
+    type ConversationSession,
     type CreateBootBundleBuilderParams,
     type DeliverableEnvelope,
-    type Envelope,
     type IdentitySource,
     type LedgerStore,
+    type PerchSession,
     type QueryEnvelope,
     type TaskQueryEnvelope,
     type ResumeStore,
@@ -61,9 +62,8 @@ import {
     type SessionJournal,
     type SessionQueryFn,
     type StateTopSetSource,
-    type TurnResult,
     type CalendarAgendaSource,
-    type PerchSlotHooks
+    type WakeTurnDelivery
 } from '@/agent';
 import { type UserId, type SessionConfig, loadRetryConfig  } from '@/config';
 import type { ServiceHealthRegistry } from '@/services';
@@ -224,26 +224,11 @@ interface SessionParams {
     onSessionLost?:           () => void
 }
 
-/** What both constructors return. `E` is the envelope that the reply of a background-work turn is delivered with. */
-interface SessionResult<E extends DeliverableEnvelope> {
-    /** Built, not opened. */
-    conductor:           Conductor
-    ledgerStore:         LedgerStore
-    /**
-     * Sets the function that delivers the reply of a turn that background work started. The Discord
-     * objects it needs do not exist yet when the session is built, so `bot.ts` calls this once from
-     * `clientReady`. Until then such a reply is logged as a warning and dropped.
-     */
-    setWakeTurnDelivery: (fn: WakeTurnDelivery<E>) => void
-}
-
-type WakeTurnDelivery<E> = (envelope: E, result: TurnResult) => Promise<void>;
-
 /** A boot bundle to build: one that the conductor asks for at an open, or the one after a compaction, which loses nothing. */
 type BundleRequest = BootBundleRequest | { kind: 'compact', lostTasks: string[], undelivered: string[] };
 
 /** Everything that one role does differently from the other. {@link buildSession} does the rest, the same for both. */
-interface SessionPolicy<E extends DeliverableEnvelope> {
+interface SessionPolicy {
     /** Also selects the prompt, the peer name, the bundle's sections and, in `createMcpServerInstances`, the browser server. */
     role:                      SessionRole
     /** Whether a Discord message that a tool sends in a notification turn is marked as such, so that its discard notice wakes nobody (#141). Notifications go to the conversation only. */
@@ -257,13 +242,13 @@ interface SessionPolicy<E extends DeliverableEnvelope> {
     /** Runs after the conductor has heard that a compaction ended. */
     onCompacted:               () => void
     /** Makes the envelope that a background-work reply is delivered with. */
-    toDeliverable:             (envelope: TaskQueryEnvelope) => E
+    toDeliverable:             (envelope: TaskQueryEnvelope) => DeliverableEnvelope
     /** Decides when the session may close and resume with the prompt of a changed identity: calls `reopen` now or later. */
     scheduleIdentityReopen:    (reopen: () => void) => void
 }
 
 /** Builds one session of either role. The caller opens the conductor when it decides opening is safe. */
-async function buildSession<E extends DeliverableEnvelope>(params: SessionParams, policy: SessionPolicy<E>): Promise<SessionResult<E>> {
+async function buildSession(params: SessionParams, policy: SessionPolicy): Promise<BuiltSession> {
     const {
         config, mainModel, fallbackModel, queryFn, mcpShared, emailServerFactory, contextBuilder, identitySource, taskListReader,
         journal, resumeStore, clock, logger, crossVendorRoutes, ambience, onThinkingContentUpdate, onSessionLost,
@@ -343,7 +328,7 @@ async function buildSession<E extends DeliverableEnvelope>(params: SessionParams
         createAgentNamingHooks({ logger })
     );
 
-    let deliverWakeTurn: WakeTurnDelivery<E> | undefined;
+    let deliverWakeTurn: WakeTurnDelivery | undefined;
 
     const conductor = createConductor({
         role, queryFn, clock, ledgerStore, config, journal, resumeStore, buildBootBundle, logger, taskLaunches, onSessionLost,
@@ -421,6 +406,8 @@ async function buildSession<E extends DeliverableEnvelope>(params: SessionParams
     return {
         conductor,
         ledgerStore,
+        journal,
+        timeHeader:          headerFor,
         setWakeTurnDelivery: (fn) => { deliverWakeTurn = fn; },
     };
 }
@@ -435,11 +422,6 @@ export interface CreateConversationConductorParams extends SessionParams {
     channelListProvider: () => Promise<string | undefined>
 }
 
-/** What {@link createConversationConductor} returns. */
-export interface ConversationConductorResult extends SessionResult<Envelope> {
-    contextPolicy: ContextPolicy
-}
-
 /**
  * Builds the conversation session. It differs from perch in this:
  *  - A {@link ContextPolicy} keeps what the turns have already shown, so a turn carries only what
@@ -449,9 +431,9 @@ export interface ConversationConductorResult extends SessionResult<Envelope> {
  *  - A fresh bundle lists the channels and the people who wrote last.
  *  - Tool sends in a notification turn are marked.
  * @param params See {@link CreateConversationConductorParams}.
- * @returns See {@link ConversationConductorResult}; the conductor has NOT been opened.
+ * @returns The session; its conductor has NOT been opened.
  */
-export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
+export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationSession> {
     const { contextBuilder, healthRegistry, channelListProvider, clock } = params;
     const contextPolicy = createContextPolicy({ now: () => clock.now(), contextBuilder, healthRegistry });
 
@@ -465,7 +447,7 @@ export async function createConversationConductor(params: CreateConversationCond
         recentAuthors = [authorId, ...recentAuthors.filter(id => id !== authorId)].slice(0, RECENT_AUTHORS_LIMIT);
     }
 
-    const { conductor, ...session } = await buildSession<Envelope>(params, {
+    const { conductor, ...session } = await buildSession(params, {
         role:                   'conversation',
         marksNotificationSends: true,
         channelListProvider,
@@ -509,17 +491,6 @@ export async function createConversationConductor(params: CreateConversationCond
 /** Dependencies and configuration for {@link createPerchConductor}. */
 export type CreatePerchConductorParams = SessionParams;
 
-/** What {@link createPerchConductor} returns. */
-export interface PerchConductorResult extends SessionResult<DeliverableEnvelope> {
-    /**
-     * The perch driver's slot-boundary callbacks, to be handed to `createPerchDriver` (via
-     * `bot.ts` / `perch-setup.ts`). They exist so an identity change can wait: the long-lived
-     * perch SDK session runs time-boxed slots, and closing it mid-slot would abort the slot turn,
-     * so a prompt refresh is held until `onSlotEnd` and applied between slots.
-     */
-    slotHooks: PerchSlotHooks
-}
-
 /**
  * Builds the perch session. It differs from the conversation in this:
  *  - There is no {@link ContextPolicy}. Perch runs only a handful of turns a day, and each one
@@ -531,9 +502,9 @@ export interface PerchConductorResult extends SessionResult<DeliverableEnvelope>
  *  - A reply to background work goes to the perch channel, whatever channel the work came from.
  *  - A changed identity waits until no slot runs.
  * @param params See {@link CreatePerchConductorParams}.
- * @returns See {@link PerchConductorResult}; the conductor has NOT been opened.
+ * @returns The session; its conductor has NOT been opened.
  */
-export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
+export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchSession> {
     let slotActive = false;
     /** The reopen that a changed identity still owes; one is enough for any number of changes. */
     let pendingReopen: (() => void) | undefined;
@@ -547,7 +518,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         reopen?.();
     }
 
-    const session = await buildSession<DeliverableEnvelope>(params, {
+    const session = await buildSession(params, {
         role:                   'perch',
         marksNotificationSends: false,
         buildBootBundle:        async ({ lostTasks, undelivered }, render) => render({

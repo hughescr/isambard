@@ -8,7 +8,7 @@
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import type { Client } from 'discord.js';
-import { systemClock, type BootRecoveryRuntime, type SendOutcome } from '@/agent';
+import { formatTimeHeader, systemClock, type BootRecoveryRuntime, type SendOutcome } from '@/agent';
 import { createChannelId } from '@/agent/types';
 import { createBootRecoveryRuntime } from '@/app/runtime';
 import { InvariantViolationError, ResponseUnavailableError } from '@/errors';
@@ -107,14 +107,16 @@ function failingRecovery(failure: unknown): BootRecoveryRuntime {
 function conductorParams(overrides: Partial<RunConductorInboxInitParams> & { journal?: ReturnType<typeof makeFakeJournal>, lostTasks?: string[] } = {}): RunConductorInboxInitParams {
     const { journal = makeFakeJournal(), lostTasks = [], ...rest } = overrides;
     return {
-        inboxManager:          makeFakeInboxManager() as unknown as RunConductorInboxInitParams['inboxManager'],
-        readyClient:           makeFakeClient(),
-        perchConfig:           undefined,
-        ingressGate:           makeFakeIngressGate() as unknown as RunConductorInboxInitParams['ingressGate'],
-        conversationConductor: makeFakeConductor() as unknown as RunConductorInboxInitParams['conversationConductor'],
-        recoveryRuntime:       recoveryRuntimeFor(journal, lostTasks),
-        responseRouter:        { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget } as RunConductorInboxInitParams['responseRouter'],
-        discordCapability:     {} as RunConductorInboxInitParams['discordCapability'],
+        inboxManager:      makeFakeInboxManager() as unknown as RunConductorInboxInitParams['inboxManager'],
+        readyClient:       makeFakeClient(),
+        perchConfig:       undefined,
+        ingressGate:       makeFakeIngressGate() as unknown as RunConductorInboxInitParams['ingressGate'],
+        conductor:         makeFakeConductor() as unknown as RunConductorInboxInitParams['conductor'],
+        contextPolicy:     makeFakeContextPolicy() as unknown as RunConductorInboxInitParams['contextPolicy'],
+        timeHeader:        formatTimeHeader,
+        recoveryRuntime:   recoveryRuntimeFor(journal, lostTasks),
+        responseRouter:    { resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget } as RunConductorInboxInitParams['responseRouter'],
+        discordCapability: {} as RunConductorInboxInitParams['discordCapability'],
         ...rest,
     };
 }
@@ -136,7 +138,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
 
         const returned = await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
         );
 
         expect(returned as unknown).toBe(turnResult);
@@ -159,7 +161,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
 
         await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
         );
 
         expect(conductor.deliver).toHaveBeenCalledWith('e1', expect.any(Function));
@@ -177,7 +179,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
 
         await expect(submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
         )).resolves.toMatchObject({ status: 'completed', envelopeId: 'e1', response: 'ok' });
 
         expect(conductor.deliver).toHaveBeenCalled();
@@ -199,7 +201,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
 
         await expect(submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
         )).resolves.toMatchObject({ status: 'completed', envelopeId: 'e1' });
 
         expect(outcome).toEqual({ kind: 'skipped', reason: 'missing' });
@@ -215,7 +217,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
 
         await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never }
         );
 
         expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -244,7 +246,7 @@ describe('submitAndDeliverConductorEnvelope — discordCapability forwarding', (
 
         await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
-            { conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: discordCapability as never }
+            { conductor: conductor as never, responseRouter: {} as never, discordCapability: discordCapability as never }
         );
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
@@ -267,33 +269,20 @@ describe('submitConductorCatchUp', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }, { channelId: 'c2' }] })) });
 
         await submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader: formatTimeHeader,
         });
 
         expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'catchup' }), { priority: 'normal' });
     });
 
-    test('renders the catch-up envelope\'s time header with formatTimeHeader by default', async () => {
-        const conductor = makeFakeConductor();
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })) });
-
-        await submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
-        });
-
-        const [defaultEnvelope] = conductor.submit.mock.calls[0] as unknown as [{ text: string }];
-        expect(defaultEnvelope.text).toContain('## Current Time');
-    });
-
-    test('takes the catch-up envelope\'s time header from an injected provider, called with no user zone (session-peers block 4)', async () => {
+    test('takes the catch-up envelope\'s time header from the provider of the session, called with no user zone (session-peers block 4)', async () => {
         const conductor = makeFakeConductor();
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })) });
         const timeHeader = mock((_userTimezone?: string) => 'AMBIENT-HEADER\n- Perch: idle');
 
         await submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader,
         });
 
         expect(timeHeader).toHaveBeenCalledWith();
@@ -315,7 +304,7 @@ describe('submitConductorCatchUp', () => {
         });
 
         await submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader: formatTimeHeader,
         });
 
         expect(inboxManager.recordUnreadReported.mock.calls as unknown[][]).toEqual(Array.from({ length: times }, () => [['m1']]));
@@ -331,10 +320,11 @@ describe('submitConductorCatchUp', () => {
         });
 
         await expect(submitConductorCatchUp({
-            inboxManager:          inboxManager as never,
-            conversationConductor: makeFakeConductor({ submit: mock(async () => ({ status: 'completed', response: null })) }) as never,
-            responseRouter:        {} as never,
-            discordCapability:     {} as never,
+            inboxManager:      inboxManager as never,
+            conductor:         makeFakeConductor({ submit: mock(async () => ({ status: 'completed', response: null })) }) as never,
+            responseRouter:    {} as never,
+            discordCapability: {} as never,
+            timeHeader:        formatTimeHeader,
         })).rejects.toBe(failure);
     });
 
@@ -343,7 +333,7 @@ describe('submitConductorCatchUp', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) });
 
         await expect(submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader: formatTimeHeader,
         })).rejects.toThrow(new InvariantViolationError('submitConductorCatchUp', 'called with no unread mail — a catch-up with nothing unread opens no turn, so there is nothing to submit'));
         expect(conductor.submit).not.toHaveBeenCalled();
     });
@@ -451,12 +441,12 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-undelivered', responseText: 'a stale reply' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
         expect(conductor.deliver).toHaveBeenCalledWith('env-undelivered', expect.any(Function));
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({
@@ -484,15 +474,15 @@ describe('runConductorInboxInit', () => {
         });
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-task', kind: 'task' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-task', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-task', kind: 'task' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-task', responseText: 'a stale reply' },
             ]),
         });
 
         await runConductorInboxInit(conductorParams({
-            conversationConductor: conductor as never,
+            conductor:      conductor as never,
             journal,
-            responseRouter:        { routeToFallback, resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget } as never,
+            responseRouter: { routeToFallback, resolveDeliveryTarget: ResponseRouter.prototype.resolveDeliveryTarget } as never,
         }));
 
         expect(routeToFallback).toHaveBeenCalledWith('a stale reply');
@@ -508,8 +498,8 @@ describe('runConductorInboxInit', () => {
         const routeToFallback = mock(async () => ({ targetChannelId: 'fallback-chan', shouldSend: true, content: '', isFallback: true }));
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-task', kind: 'task', channelId: 'chan-7' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-task', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-task', kind: 'task', channelId: 'chan-7' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-task', responseText: 'a stale reply' },
             ]),
         });
 
@@ -526,8 +516,8 @@ describe('runConductorInboxInit', () => {
         const routeToFallback = mock(async () => ({ targetChannelId: 'fallback-chan', shouldSend: true, content: '', isFallback: true }));
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-catchup', kind: 'catchup' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
         });
 
@@ -543,8 +533,8 @@ describe('runConductorInboxInit', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-7'), messageIds: [] }));
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup', channelId: 'chan-7' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-catchup', kind: 'catchup', channelId: 'chan-7' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
         });
         await runConductorInboxInit(conductorParams({ journal }));
@@ -559,11 +549,11 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-interrupted', kind: 'discord', channelId: 'chan-1' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-interrupted', kind: 'discord', channelId: 'chan-1' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
         expect(conductor.deliver).not.toHaveBeenCalled();
         expect(sendEnvelopeResponseSpy).not.toHaveBeenCalled();
@@ -584,12 +574,12 @@ describe('runConductorInboxInit', () => {
         });
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-missing-channel', kind: 'catchup' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-missing-channel', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-missing-channel', kind: 'catchup' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-missing-channel', responseText: 'a stale reply' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, responseRouter: router }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal, responseRouter: router }));
 
         expect(conductor.deliver).toHaveBeenCalledWith('env-missing-channel', expect.any(Function));
         expect(registry.wellKnownChannelId).toHaveBeenCalledWith('catch-up');
@@ -603,12 +593,12 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-no-text', kind: 'discord', channelId: 'chan-1' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-no-text' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-no-text', kind: 'discord', channelId: 'chan-1' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-no-text' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
         expect(conductor.deliver).not.toHaveBeenCalled();
         expect(sendEnvelopeResponseSpy).not.toHaveBeenCalled();
@@ -625,12 +615,12 @@ describe('runConductorInboxInit', () => {
         });
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-catchup', kind: 'catchup' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-catchup', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-catchup', kind: 'catchup' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-catchup', responseText: 'a stale reply' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
         expect(deliveredResult).toEqual({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] });
     });
@@ -646,7 +636,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const discordSubmissions = conductor.submit.mock.calls.filter(([envelope]: [{ kind: string }]) => envelope.kind === 'discord');
         expect(discordSubmissions).toHaveLength(2);
@@ -671,7 +661,7 @@ describe('runConductorInboxInit', () => {
         });
         const timeHeader = mock((_userTimezone?: string) => 'AMBIENT-HEADER\n- Perch: idle');
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never, timeHeader }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never, timeHeader }));
 
         const kinds = new Map<string, string>(
             (conductor.submit.mock.calls as unknown as [{ kind: string, text: string }][]).map(([envelope]) => [envelope.kind, envelope.text])
@@ -691,7 +681,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([e]: [{ kind: string }]) => e.kind === 'discord')! as unknown as [{ authorId: string }];
         expect(envelope.authorId).toBe('snowflake-alice');
@@ -706,7 +696,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([e]: [{ kind: string }]) => e.kind === 'discord')! as unknown as [{ authorId?: string, channelId: string, text: string }];
         expect(envelope.authorId).toBeUndefined();
@@ -726,7 +716,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([e]: [{ kind: string }]) => e.kind === 'discord')! as unknown as [{ text: string }];
         expect(envelope.text).toMatch(/already.*(seen|answered)/i);
@@ -745,7 +735,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         expect(recordReplayed).toHaveBeenCalledTimes(2);
         expect(recordReplayed).toHaveBeenCalledWith('chan-1', '150', new Date(1).toISOString());
@@ -781,7 +771,7 @@ describe('runConductorInboxInit', () => {
 
         const ingressGate = makeFakeIngressGate();
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never, ingressGate: ingressGate as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never, ingressGate: ingressGate as never }));
 
         expect(recordReplayed).toHaveBeenCalledTimes(1);
         expect(recordReplayed).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
@@ -814,7 +804,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         // chan-2 completed with no reply, which counts as handled.
         expect(inboxManager.recordReplayed).toHaveBeenCalledTimes(1);
@@ -835,7 +825,7 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([e]: [{ kind: string }]) => e.kind === 'discord')! as unknown as [{ text: string }];
         expect(envelope.text.match(/alice: hi/g)).toHaveLength(1);
@@ -862,7 +852,7 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 2, channels: [{ channelId: 'c1' }] })) });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'catchup' }), { priority: 'normal' });
     });
@@ -871,7 +861,7 @@ describe('runConductorInboxInit', () => {
         const conductor = makeFakeConductor();
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const catchupSubmissions = conductor.submit.mock.calls.filter(([envelope]: [{ kind: string }]) => envelope.kind === 'catchup');
         expect(catchupSubmissions).toHaveLength(0);
@@ -883,10 +873,10 @@ describe('runConductorInboxInit', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 5, channels: [{ channelId: 'c1' }] })) });
 
         await runConductorInboxInit(conductorParams({
-            conversationConductor: conductor as never,
-            inboxManager:          inboxManager as never,
-            ingressGate:           ingressGate as never,
-            perchConfig:           { testMode: { triggerOnStartup: true } } as never,
+            conductor:    conductor as never,
+            inboxManager: inboxManager as never,
+            ingressGate:  ingressGate as never,
+            perchConfig:  { testMode: { triggerOnStartup: true } } as never,
         }));
 
         const catchupSubmissions = conductor.submit.mock.calls.filter(([envelope]: [{ kind: string }]) => envelope.kind === 'catchup');
@@ -901,15 +891,15 @@ describe('runConductorInboxInit', () => {
         const discordCapability = { sendToChannel: mock(() => Promise.resolve({ status: 'sent' as const })) };
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
-                { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
+                { type: 'turn_completed', at: new Date(1), envelopeId: 'env-undelivered', responseText: 'a stale reply' },
             ]),
         });
 
         await runConductorInboxInit(conductorParams({
-            conversationConductor: conductor as never,
+            conductor:         conductor as never,
             journal,
-            discordCapability:     discordCapability as never,
+            discordCapability: discordCapability as never,
         }));
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
@@ -924,7 +914,7 @@ describe('runConductorInboxInit', () => {
             const contextPolicy = makeFakeContextPolicy();
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
+                conductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
             }));
 
             expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
@@ -938,7 +928,7 @@ describe('runConductorInboxInit', () => {
             const contextPolicy = makeFakeContextPolicy({ eventsDelta: mock(async () => ({ events: ['[2026-09-07 10:00] state/foo.md: Foo happened'], readAtMs: EVENTS_READ_AT_MS })) });
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
+                conductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
             }));
 
             expect(conductor.appendWithoutTurn).toHaveBeenCalledWith(expect.objectContaining({
@@ -953,7 +943,7 @@ describe('runConductorInboxInit', () => {
             const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })) });
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
             expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'catchup', mode: 'query' }), { priority: 'normal' });
             expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
@@ -963,7 +953,7 @@ describe('runConductorInboxInit', () => {
             const conductor = makeFakeConductor();
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, lostTasks: ['Summarize last week'] }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, lostTasks: ['Summarize last week'] }));
 
             expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({
                 kind: 'catchup', mode: 'query', text: expect.stringContaining('Summarize last week') as unknown,
@@ -981,12 +971,12 @@ describe('runConductorInboxInit', () => {
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-2'] }));
             const journal = makeFakeJournal({
                 readSince: mock(() => [
-                    { type: 'envelope_submitted', at: 0, envelopeId: 'env-partial', kind: 'discord', channelId: 'chan-1' },
-                    { type: 'turn_completed', at: 1, envelopeId: 'env-partial', responseText: 'a stale reply' },
+                    { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-partial', kind: 'discord', channelId: 'chan-1' },
+                    { type: 'turn_completed', at: new Date(1), envelopeId: 'env-partial', responseText: 'a stale reply' },
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
             expect(deliveredResult).toEqual({
                 kind: 'committed', disposition: 'queued', channelId: createChannelId('channel-1'), outboxIds: ['outbox-2'],
@@ -1008,12 +998,12 @@ describe('runConductorInboxInit', () => {
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'missing well-known channel' }));
             const journal = makeFakeJournal({
                 readSince: mock(() => [
-                    { type: 'envelope_submitted', at: 0, envelopeId: 'env-skipped', kind: 'catchup' },
-                    { type: 'turn_completed', at: 1, envelopeId: 'env-skipped', responseText: 'not redelivered' },
+                    { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-skipped', kind: 'catchup' },
+                    { type: 'turn_completed', at: new Date(1), envelopeId: 'env-skipped', responseText: 'not redelivered' },
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
             expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
         });
@@ -1041,7 +1031,7 @@ describe('runConductorInboxInit', () => {
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
             expect(warnSpy).toHaveBeenCalledWith({
                 err: deliveryError, envelopeId: 'env-fails', msg: 'Boot-time undelivered redelivery failed',
@@ -1057,12 +1047,12 @@ describe('runConductorInboxInit', () => {
             spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
             const journal = makeFakeJournal({
                 readSince: mock(() => [
-                    { type: 'envelope_submitted', at: 0, envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
-                    { type: 'turn_completed', at: 1, envelopeId: 'env-undelivered', responseText: 'a stale reply' },
+                    { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-undelivered', kind: 'discord', channelId: 'chan-1' },
+                    { type: 'turn_completed', at: new Date(1), envelopeId: 'env-undelivered', responseText: 'a stale reply' },
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
             // An accumulation envelope here (no unread mail, no lost tasks) -- a redelivered reply
             // alone does not escalate to a turn -- so this goes through appendWithoutTurn.
@@ -1094,7 +1084,7 @@ describe('runConductorInboxInit', () => {
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
             expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
             const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ text: string }];
@@ -1124,7 +1114,7 @@ describe('runConductorInboxInit', () => {
                 ]),
             });
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, contextPolicy: contextPolicy as never }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal, contextPolicy: contextPolicy as never }));
 
             expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledWith(12_345);
             expect(callOrder).toEqual(['markEventsSeenAt', 'eventsDelta', 'markEventsSeen']);
@@ -1147,7 +1137,7 @@ describe('runConductorInboxInit', () => {
             const contextPolicy = makeFakeContextPolicy({ eventsDelta: mock(async () => ({ events: ['- an event'], readAtMs: EVENTS_READ_AT_MS })) });
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
+                conductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
             }));
 
             expect(conductor.submit).toHaveBeenCalledTimes(totalUnread);
@@ -1162,7 +1152,7 @@ describe('runConductorInboxInit', () => {
             spies.push(nowSpy);
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, contextPolicy: contextPolicy as never, bootEventsWindowMs: 60_000,
+                conductor: conductor as never, contextPolicy: contextPolicy as never, bootEventsWindowMs: 60_000,
             }));
 
             expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledWith(1_000_000 - 60_000);
@@ -1174,7 +1164,7 @@ describe('runConductorInboxInit', () => {
             const nowSpy = spyOn(Date, 'now').mockReturnValue(1_000_000);
             spies.push(nowSpy);
 
-            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, contextPolicy: contextPolicy as never }));
+            await runConductorInboxInit(conductorParams({ conductor: conductor as never, contextPolicy: contextPolicy as never }));
 
             expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledWith(1_000_000 - 24 * 60 * 60 * 1000);
         });
@@ -1192,7 +1182,7 @@ describe('runConductorInboxInit', () => {
             });
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, contextPolicy: contextPolicy as never, ingressGate: ingressGate as never,
+                conductor: conductor as never, contextPolicy: contextPolicy as never, ingressGate: ingressGate as never,
             }));
 
             expect(callOrder).toEqual(['markEventsSeenAt', 'ingressGate.open']);
@@ -1203,28 +1193,15 @@ describe('runConductorInboxInit', () => {
             const contextPolicy = makeFakeContextPolicy();
 
             await runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never,
-                contextPolicy:         contextPolicy as never,
-                perchConfig:           { testMode: { triggerOnStartup: true } } as never,
+                conductor:     conductor as never,
+                contextPolicy: contextPolicy as never,
+                perchConfig:   { testMode: { triggerOnStartup: true } } as never,
             }));
 
             expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
             const catchupSubmissions = conductor.submit.mock.calls.filter(([envelope]: [{ kind: string }]) => envelope.kind === 'catchup');
             expect(catchupSubmissions).toHaveLength(0);
             expect(contextPolicy.markEventsSeenAt).not.toHaveBeenCalled();
-        });
-
-        test('without a contextPolicy, the merged envelope carries no events section and no mark calls are attempted', async () => {
-            const conductor = makeFakeConductor();
-            const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 2, channels: [{ channelId: 'c1' }] })) });
-            spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-
-            await expect(runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, inboxManager: inboxManager as never,
-            }))).resolves.toBeUndefined();
-
-            const [envelope] = conductor.submit.mock.calls.find(([e]: [{ kind: string }]) => e.kind === 'catchup')! as unknown as [{ text: string }];
-            expect(envelope.text).not.toContain('Events while you were away');
         });
 
         test('a failure while building/submitting the merged boot envelope is swallowed and logged, never rejecting runConductorInboxInit', async () => {
@@ -1243,7 +1220,7 @@ describe('runConductorInboxInit', () => {
             spies.push(warnSpy);
 
             await expect(runConductorInboxInit(conductorParams({
-                conversationConductor: conductor as never, inboxManager: inboxManager as never,
+                conductor: conductor as never, inboxManager: inboxManager as never,
             }))).resolves.toBeUndefined();
 
             expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), msg: 'Boot-time catch-up envelope submission failed' }));
@@ -1263,13 +1240,15 @@ describe('setupInboxAndCatchUp', () => {
 
     function conductorInboxParams(overrides: Record<string, unknown> = {}) {
         return {
-            inboxManager:          makeFakeInboxManager(),
-            readyClient:           makeFakeClient(),
-            perchConfig:           undefined,
-            conversationConductor: makeFakeConductor(),
-            recoveryRuntime:       recoveryRuntimeFor(makeFakeJournal()),
-            responseRouter:        {},
-            ingressGate:           makeFakeIngressGate(),
+            inboxManager:    makeFakeInboxManager(),
+            readyClient:     makeFakeClient(),
+            perchConfig:     undefined,
+            conductor:       makeFakeConductor(),
+            contextPolicy:   makeFakeContextPolicy(),
+            timeHeader:      formatTimeHeader,
+            recoveryRuntime: recoveryRuntimeFor(makeFakeJournal()),
+            responseRouter:  {},
+            ingressGate:     makeFakeIngressGate(),
             ...overrides,
         };
     }
@@ -1451,7 +1430,7 @@ describe('catchup setup mutation witnesses', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })) });
 
         await expect(submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader: formatTimeHeader,
         })).rejects.toBe(submissionError);
     });
 
@@ -1462,14 +1441,14 @@ describe('catchup setup mutation witnesses', () => {
         const expectedPreview = `${'x'.repeat(199)}…`;
         const journal = makeFakeJournal({
             readSince: mock(() => [
-                { type: 'envelope_submitted', at: 0, envelopeId: 'first', kind: 'discord', channelId: 'chan-1' },
+                { type: 'envelope_submitted', at: new Date(0), envelopeId: 'first', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: new Date(1), envelopeId: 'first', responseText: firstReply },
-                { type: 'envelope_submitted', at: 2, envelopeId: 'second', kind: 'discord', channelId: 'chan-1' },
+                { type: 'envelope_submitted', at: new Date(2), envelopeId: 'second', kind: 'discord', channelId: 'chan-1' },
                 { type: 'turn_completed', at: new Date(3), envelopeId: 'second', responseText: 'second redelivery' },
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal }));
 
         const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ text: string }];
         expect(envelope.text).toContain(`${expectedPreview}\nsecond redelivery`);
@@ -1516,7 +1495,7 @@ describe('catchup setup mutation witnesses', () => {
             return { status, response: null };
         }) });
 
-        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, conversationConductor: conductor as never }));
+        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, conductor: conductor as never }));
 
         expect(inboxManager.loadUnread).toHaveBeenCalledTimes(1);
         expect(inboxManager.recordUnreadReported.mock.calls as unknown[][]).toEqual(Array.from({ length: times }, () => [told]));
@@ -1538,7 +1517,7 @@ describe('catchup setup mutation witnesses', () => {
     test('treats an absent events delta as empty when deciding whether to append a boot envelope', async () => {
         const conductor = makeFakeConductor();
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never }));
 
         expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
     });
@@ -1548,7 +1527,7 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }, { channelId: 'c2' }] })) });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([candidate]: [{ kind: string }]) => candidate.kind === 'catchup')! as unknown as [{ text: string }];
         expect(envelope.text).toContain('across 2 channels');
@@ -1562,7 +1541,7 @@ describe('catchup setup mutation witnesses', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 7, channels: [{ channelId: 'c1' }, { channelId: 'c2' }, { channelId: 'c3' }] })) });
 
         await submitConductorCatchUp({
-            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never,
+            inboxManager: inboxManager as never, conductor: conductor as never, responseRouter: {} as never, discordCapability: {} as never, timeHeader: formatTimeHeader,
         });
 
         const [envelope] = conductor.submit.mock.calls[0] as unknown as [{ text: string, createdAt: Date }];
@@ -1593,10 +1572,10 @@ describe('catchup setup mutation witnesses', () => {
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 2, channels: [{ channelId: 'c1' }] })) });
 
         await runConductorInboxInit(conductorParams({
-            conversationConductor: conductor as never,
-            inboxManager:          inboxManager as never,
-            contextPolicy:         contextPolicy as never,
-            perchConfig:           { testMode } as never,
+            conductor:     conductor as never,
+            inboxManager:  inboxManager as never,
+            contextPolicy: contextPolicy as never,
+            perchConfig:   { testMode } as never,
         }));
 
         expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledTimes(1);
@@ -1614,13 +1593,13 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(warnSpy, errorSpy);
 
         await expect(setupInboxAndCatchUp({
-            inboxManager:          makeFakeInboxManager(),
-            readyClient:           makeFakeClient(),
-            perchConfig:           undefined,
-            conversationConductor: makeFakeConductor(),
-            recoveryRuntime:       failingRecovery(new Error('load failed')),
-            responseRouter:        {},
-            ingressGate:           makeFakeIngressGate(),
+            inboxManager:    makeFakeInboxManager(),
+            readyClient:     makeFakeClient(),
+            perchConfig:     undefined,
+            conductor:       makeFakeConductor(),
+            recoveryRuntime: failingRecovery(new Error('load failed')),
+            responseRouter:  {},
+            ingressGate:     makeFakeIngressGate(),
         } as never)).resolves.toBeUndefined();
 
         expect(errorSpy).toHaveBeenCalledWith({
@@ -1648,13 +1627,13 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(warnSpy, errorSpy);
 
         const setup = setupInboxAndCatchUp({
-            inboxManager:          makeFakeInboxManager(),
-            readyClient:           makeFakeClient(),
-            perchConfig:           undefined,
-            conversationConductor: makeFakeConductor(),
-            recoveryRuntime:       failingRecovery(new Error('load failed')),
-            responseRouter:        {},
-            ingressGate:           makeFakeIngressGate(),
+            inboxManager:    makeFakeInboxManager(),
+            readyClient:     makeFakeClient(),
+            perchConfig:     undefined,
+            conductor:       makeFakeConductor(),
+            recoveryRuntime: failingRecovery(new Error('load failed')),
+            responseRouter:  {},
+            ingressGate:     makeFakeIngressGate(),
             healthRegistry,
         } as never);
         changeListener?.({ service: 'discord', newState: 'online' });
@@ -1673,7 +1652,7 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 1, channels: [{ channelId: 'c1' }] })) });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, inboxManager: inboxManager as never }));
 
         const [envelope] = conductor.submit.mock.calls.find(([candidate]: [{ kind: string }]) => candidate.kind === 'catchup')! as unknown as [{ createdAt: Date }];
         expect(envelope.createdAt).toEqual(now);
@@ -1687,7 +1666,7 @@ describe('catchup setup mutation witnesses', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, lostTasks: [] }));
+        await runConductorInboxInit(conductorParams({ conductor: conductor as never, journal, lostTasks: [] }));
 
         expect(conductor.submit).not.toHaveBeenCalled();
         expect(conductor.appendWithoutTurn).not.toHaveBeenCalled();
