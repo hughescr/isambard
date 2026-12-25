@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { escapeForCard, fieldLines, fieldText } from './approvals/fit-text';
 import { CARD_NOT_UPDATED, CLICK_FAILED, replyPrivately } from './approvals/private-reply';
 import { GREEN, RED, AMBER } from './colors';
-import { splitMessageLines } from './messages';
+import { replyWithLines } from './messages';
 import { CONTACT_PREFIXES } from '@/config';
 import { ContactNotFoundError } from '@/errors';
 import { contactFingerprint, contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, generatePersonId, type PersonId } from '@/storage';
@@ -446,12 +446,7 @@ export class ContactCommandHandler {
             const platforms = c.identifiers.map(id => id.platform).join(', ');
             return `**${c.displayName}** (\`${c.personId}\`) — ${platforms}`;
         });
-        const [first, ...rest] = splitMessageLines(lines);
-        await interaction.editReply({ content: first ?? 'No contacts in the address book.' });
-        for(const content of rest) {
-            // eslint-disable-next-line no-await-in-loop -- messages must appear in contact order
-            await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
-        }
+        await replyWithLines(interaction, lines, 'No contacts in the address book.');
     }
 
     private async resolveContact(interaction: ChatInputCommandInteraction, personRaw: string): Promise<Contact | undefined> {

@@ -10,6 +10,7 @@ import {
     StringSelectMenuBuilder,
     type ChatInputCommandInteraction
 } from 'discord.js';
+import { replyWithLines } from './messages';
 import { AmbiguousCalendarMatchError, InvariantViolationError } from '@/errors';
 import {
     createCalendarServerId,
@@ -339,24 +340,21 @@ export class CalendarCommandHandler {
     }
 
     private async handleList(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
+        let servers: CalendarServerEntry[] | null;
         try {
-            const servers = await this.configuredServers(scope);
-            if(servers === null) {
-                await interaction.editReply({ content: `No ${scope.label}calendars configured.` });
-                return;
-            }
-
-            const lines = servers.map((s) => {
-                const calLines = s.calendars.map(c => `  - ${c.label} (${c.calendarPath})`).join('\n');
-                // Stryker disable next-line llm: an escaped and a literal newline inside a template literal produce the same string.
-                return `**${s.description}** (${s.serverId}):\n${calLines}`;
-            });
-
-            await interaction.editReply({ content: lines.join('\n\n') });
+            servers = await this.configuredServers(scope);
         } catch (error: unknown) {
             logger.error({ error, ...scope.logFields }, `Failed to list ${scope.label}calendars`);
             await interaction.editReply({ content: `Failed to list ${scope.label}calendars.` });
+            return;
         }
+
+        const lines = (servers ?? []).flatMap((s, index) => [
+            ...(index === 0 ? [] : ['']),
+            `**${s.description}** (${s.serverId}):`,
+            ...s.calendars.map(c => `  - ${c.label} (${c.calendarPath})`),
+        ]);
+        await replyWithLines(interaction, lines, `No ${scope.label}calendars configured.`);
     }
 
     private async handleRemoveServer(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {

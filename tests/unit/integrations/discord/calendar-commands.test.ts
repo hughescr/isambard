@@ -1187,6 +1187,27 @@ describe('CalendarCommandHandler - /calendar list', () => {
         expect(replyArg.content).toBe('**iCloud** (aabbccdd-1111-2222-3333-444455556666):\n  - Home (/cal/home)\n  - Family (/cal/family)\n\n**Work** (bbbbccdd-1111-2222-3333-444455556666):\n  - Work Calendar (/cal/work)');
     });
 
+    test('sends a list that is longer than one message in private parts, split between lines', async () => {
+        const header = `**Work** (${TEST_SERVER_UUID}):`;
+        const label = 'x'.repeat(2000 - header.length - '\n  -  (/a)'.length);
+        mockRegistry.getUserRecord.mockResolvedValue({
+            userId:    USER_ID, createdAt: '', updatedAt: '', servers:   [{
+                serverId:    TEST_SERVER_UUID, description: 'Work', serverUrl:   'https://caldav.example.com', username:    'u', password:    'p',
+                calendars:   [{ calendarPath: '/a', label }, { calendarPath: '/b', label: 'Second' }],
+            }],
+        });
+        const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'list');
+        const followUp = mock(async (_part: { content: string, flags: MessageFlags }) => {});
+        Object.assign(asChatInput, { followUp });
+
+        await handler.handle(asChatInput);
+
+        const firstPart = `${header}\n  - ${label} (/a)`;
+        expect(firstPart).toHaveLength(2000);
+        expect(editReply.mock.calls).toEqual([[{ content: firstPart }]]);
+        expect(followUp.mock.calls).toEqual([[{ content: '- Second (/b)', flags: MessageFlags.Ephemeral }]]);
+    });
+
     test('handles list error gracefully', async () => {
         mockRegistry.getUserRecord.mockRejectedValue(new Error('database timeout'));
 
