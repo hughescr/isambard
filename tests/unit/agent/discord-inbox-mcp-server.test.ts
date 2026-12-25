@@ -232,13 +232,14 @@ describe('createDiscordInboxMCPServer', () => {
             const result: CallToolResult = await handler({ channelId: '123456789' });
 
             expect(spy).toHaveBeenCalledWith(
-                `You are summarizing Discord messages for an AI assistant who missed them while offline.
-Create a concise summary (2-4 sentences) that captures:
+                `You are summarizing Discord messages for Izzy (Isambard), an AI assistant who missed them while offline. Izzy is the reader: write to them as "you". Anything said to or asked of Izzy or Isambard, with or without "@", is addressed to the reader.
+
+Write 2-4 plain sentences, without a heading, label or list, that cover:
 - Key topics or questions discussed
 - Who participated and what they said
-- Any action items or requests directed at the assistant
+- Any action items or requests directed at Izzy; if there are none, do not invent one
 
-Keep it factual and actionable. The assistant will decide whether to read full messages based on this summary.`,
+Keep it factual and actionable. Izzy will decide whether to read full messages based on this summary.`,
                 'Summarize these 2 messages:\n\n[Alice at 2025-01-24T10:00:00.000Z]: Hello everyone!\n[Bob at 2025-01-24T10:05:00.000Z]: Hi Alice!'
             );
 
