@@ -181,13 +181,10 @@ describe('attachTurnSynopsis', () => {
         expect(h.handlers[0]?.onStreamEvent).toHaveBeenCalledWith(sdkFrameToAgentStreamEvent(frame));
     });
 
-    it('routes a frame whose callback turnId does NOT match the ledger turn (the awaitingTurnEnd sentinel)', () => {
-        // conductor.ts's `awaitingTurnEnd` branch opens a LEDGER turn (`notification-<ms>`)
-        // without claiming `currentTurn`, so `turnIdFor` reports the `'none'` sentinel for that
-        // turn's frames. Routing deliberately does no id comparison: adding one here would
-        // discard the only assistant frame of exactly the turn shape this module exists to
-        // rescue, and no other test in this file would notice (every other one happens to emit a
-        // matching id).
+    it('routes a frame whose callback turnId does NOT match the ledger turn', () => {
+        // `turnIdFor` reports the `'none'` sentinel for a frame that belongs to no current turn.
+        // Routing deliberately does no id comparison, and no other test in this file would notice
+        // one (every other one happens to emit a matching id).
         const h = harness();
         h.ledgerStore.dispatch({ type: 'spontaneous_turn_opened', turnId: 'notification-1000', at: T1 });
 

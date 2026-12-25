@@ -4,7 +4,7 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
@@ -231,9 +231,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         onWorkerEmbedderCloseAttempt: () => { embedderCloseAttemptedByWorker = true; },
     });
     // Cleanup runs in reverse registration order: every producer registered below stops first,
-    // then journal writes settle, then the store closes (expiry job, embedding worker, database).
+    // then the store closes (expiry job, embedding worker, database).
     registerCleanup({ name: 'storage', run: () => storage.close() });
-    registerCleanup({ name: 'session journal writes', run: () => storage.flushJournals() });
 
     const botForConstructionCleanup: { bot: DiscordBot | undefined } = { bot: undefined };
     const discordInfra = createDiscordInfrastructure({
@@ -839,15 +838,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             logger,
         });
         conversationJournal = storage.createJournal('conversation', systemClock);
-        const conversationResumeStoreRole = storage.createResumeStore('conversation');
-        // A RoleResumeStore (role bound at construction) must never be assigned directly to a
-        // ResumeStore-typed value — see resume-store.ts's own warning: the two ports' `save`
-        // signatures differ only in parameter count, which TS's assignability rules would
-        // otherwise accept and silently mis-bind. Adapt explicitly instead.
-        const conversationResumeStore: ResumeStore = {
-            load: () => conversationResumeStoreRole.load(),
-            save: (_role, sessionId) => conversationResumeStoreRole.save(sessionId),
-        };
         // discord-envelope-provider.ts's own channelListProvider (unmuted only, '(guild)' suffix,
         // '[well-known: type]' annotations, a 'registry hydrating' marker before the channel
         // registry warms), bound to this process's channel registry/client and adapted from its
@@ -871,7 +861,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             identityCache:           identityCacheSlot.cache,
             taskListReader:          conversationTaskListReader,
             journal:                 conversationJournal,
-            resumeStore:             conversationResumeStore,
+            resumeStore:             storage.resumeStore,
             channelListProvider:     conversationChannelListProvider,
             clock:                   systemClock,
             logger,
@@ -909,11 +899,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             logger,
         });
         perchJournal = storage.createJournal('perch', systemClock);
-        const perchResumeStoreRole = storage.createResumeStore('perch');
-        const perchResumeStore: ResumeStore = {
-            load: () => perchResumeStoreRole.load(),
-            save: (_role, sessionId) => perchResumeStoreRole.save(sessionId),
-        };
 
         const builtPerchConductor = await createPerchConductor({
             config:                  config.session,
@@ -926,7 +911,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             identityCache:           identityCacheSlot.cache,
             taskListReader:          perchTaskListReader,
             journal:                 perchJournal,
-            resumeStore:             perchResumeStore,
+            resumeStore:             storage.resumeStore,
             clock:                   systemClock,
             logger,
             ambience,
@@ -1303,11 +1288,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 // Each step settles before the next starts, including after a rejection. Every
                 // producer above has stopped, and the outbox drainer, approval executor, outcome
-                // reporter and email listener have finished the item in hand (outcome written);
-                // journal writes settle, then the store closes: the
-                // expiry job stops, the embedding worker finishes its batch and closes the embedder,
-                // and the database closes last.
-                { name: 'session journal writes', run: () => storage.flushJournals(), onFailure: 'propagate' },
+                // reporter and email listener have finished the item in hand (outcome written).
+                // Then the store closes: the expiry job stops, the embedding worker finishes its
+                // batch and closes the embedder, and the database closes last.
                 { name: 'storage', run: () => storage.close(), onFailure: 'propagate' },
                 { name: 'embedder', run: closeEmbedderUnlessWorkerDid, onFailure: 'propagate' },
                 { name: 'health registry', run: () => healthRegistry.stop(), onFailure: 'propagate' },

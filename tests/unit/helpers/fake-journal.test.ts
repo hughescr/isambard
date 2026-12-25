@@ -46,82 +46,35 @@ describe('FakeJournal', () => {
         expect(journal.byKind('compaction_started')).toEqual([]);
     });
 
-    it('scriptReadSince() makes readSince() resolve with exactly the scripted entries', async () => {
+    it('scriptReadSince() makes readSince() return exactly the scripted entries', () => {
         const journal = new FakeJournal();
         const scripted: JournalEntry[] = [sessionOpened(new Date(500), { sessionId: 'sess-0' })];
         journal.scriptReadSince(scripted);
 
-        await expect(journal.readSince(0)).resolves.toEqual(scripted);
+        expect(journal.readSince(0)).toEqual(scripted);
     });
 
-    it('readSince() defaults to an empty list when nothing was scripted', async () => {
+    it('readSince() defaults to an empty list when nothing was scripted', () => {
         const journal = new FakeJournal();
 
-        await expect(journal.readSince(0)).resolves.toEqual([]);
+        expect(journal.readSince(0)).toEqual([]);
     });
 
-    it('scriptReadSinceRejection() makes the next readSince() reject', async () => {
+    it('scriptReadSinceFailure() makes the next readSince() throw', () => {
         const journal = new FakeJournal();
-        const failure = new Error('database throttled');
-        journal.scriptReadSinceRejection(failure);
+        const failure = new Error('the database is busy');
+        journal.scriptReadSinceFailure(failure);
 
-        await expect(journal.readSince(0)).rejects.toBe(failure);
+        expect(() => journal.readSince(0)).toThrow(failure);
     });
 
-    it('scriptReadSinceRejection(undefined) clears a scripted rejection so readSince() resolves again', async () => {
+    it('scriptReadSinceFailure(undefined) clears a scripted failure so readSince() returns again', () => {
         const journal = new FakeJournal();
-        journal.scriptReadSinceRejection(new Error('down'));
-        journal.scriptReadSinceRejection(undefined);
+        journal.scriptReadSinceFailure(new Error('down'));
+        journal.scriptReadSinceFailure(undefined);
         const scripted: JournalEntry[] = [sessionOpened(new Date(500), { sessionId: 'sess-0' })];
         journal.scriptReadSince(scripted);
 
-        await expect(journal.readSince(0)).resolves.toEqual(scripted);
-    });
-
-    it('flush() resolves and counts the call in flushCount', async () => {
-        const journal = new FakeJournal();
-
-        await expect(journal.flush()).resolves.toBeUndefined();
-
-        expect(journal.flushCount).toBe(1);
-    });
-
-    it('flushCount accumulates across multiple flush() calls', async () => {
-        const journal = new FakeJournal();
-
-        await journal.flush();
-        await journal.flush();
-        await journal.flush();
-
-        expect(journal.flushCount).toBe(3);
-    });
-
-    it('scriptFlushRejection() makes the next flush() reject, but still counts it', async () => {
-        const journal = new FakeJournal();
-        const failure = new Error('journal store unavailable');
-        journal.scriptFlushRejection(failure);
-
-        await expect(journal.flush()).rejects.toBe(failure);
-
-        expect(journal.flushCount).toBe(1);
-    });
-
-    it('scriptFlushRejection() persists across calls until cleared', async () => {
-        const journal = new FakeJournal();
-        const failure = new Error('still down');
-        journal.scriptFlushRejection(failure);
-
-        await expect(journal.flush()).rejects.toBe(failure);
-        await expect(journal.flush()).rejects.toBe(failure);
-
-        expect(journal.flushCount).toBe(2);
-    });
-
-    it('scriptFlushRejection(undefined) clears a scripted rejection so flush() resolves again', async () => {
-        const journal = new FakeJournal();
-        journal.scriptFlushRejection(new Error('down'));
-        journal.scriptFlushRejection(undefined);
-
-        await expect(journal.flush()).resolves.toBeUndefined();
+        expect(journal.readSince(0)).toEqual(scripted);
     });
 });

@@ -1239,7 +1239,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     }
                 }
             }
-            // The shared journal flush also calls finish(), after every conductor has settled.
+            // The shared session shutdown also calls finish(), after every conductor has settled.
             // Join here as well for the no-session and failed-shutdown paths.
             await (options.producerDrain?.finish() ?? work);
             await runBotStopStep('Question registry stop', () => questionRegistry.stop(), recordFailure);

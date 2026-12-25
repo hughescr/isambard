@@ -1,11 +1,7 @@
 /**
- * Implements the P7 {@link SessionJournal} port (./ports.ts) over the SQLite journal backend
- * (src/storage/session-journal/backend.ts). `append` is write-through and fire-and-forget from
- * the caller's perspective (mirroring the port's `void` return): it forwards to the backend
- * immediately, tracks the resulting promise so {@link flush} can wait on it, and on a backend
- * rejection logs via the injected logger rather than throwing or buffering for retry — a lost
- * journal write degrades crash recovery (P8 recovery.ts) rather than the live turn, so the
- * conductor must never be blocked or crashed by a journal outage.
+ * Implements the {@link SessionJournal} port (./ports.ts) over the SQLite journal backend
+ * (src/storage/session-journal/backend.ts). A failed write is logged and dropped: it weakens the
+ * recovery at the next start, but never stops the live turn.
  *
  * @module agent/session/journal
  */
@@ -19,7 +15,7 @@ export interface CreateSessionJournalParams {
     /** Narrowed to the two methods this module calls — a fake backend in tests need not extend the real SQLite-backed class. */
     backend: Pick<SessionJournalBackend, 'append' | 'readSince'>
     role:    SessionRole
-    /** Timestamps the diagnostic log line on a backend rejection; this module never stamps `entry.at` itself (the caller already set it). */
+    /** Timestamps the diagnostic log line on a failed write; this module never stamps `entry.at` itself (the caller already set it). */
     clock:   Clock
     logger:  Pick<Logger, 'error'>
 }
@@ -30,25 +26,17 @@ export interface CreateSessionJournalParams {
  */
 export function createSessionJournal(params: CreateSessionJournalParams): SessionJournal {
     const { backend, role, clock, logger } = params;
-    const inFlight = new Set<Promise<void>>();
 
     return {
         append(entry: JournalEntry): void {
-            const appended: Promise<void> = backend.append(role, entry)
-                .catch((error: unknown) => {
-                    logger.error({ error, kind: entry.type, at: clock.now(), msg: 'SessionJournal: failed to write journal entry' });
-                })
-                .finally(() => {
-                    inFlight.delete(appended);
-                });
-            inFlight.add(appended);
+            try {
+                backend.append(role, entry);
+            } catch (error) {
+                logger.error({ error, kind: entry.type, at: clock.now(), msg: 'SessionJournal: failed to write journal entry' });
+            }
         },
 
-        flush(): Promise<void> {
-            return Promise.allSettled(inFlight).then(() => undefined);
-        },
-
-        readSince(sinceMs: number): Promise<JournalEntry[]> {
+        readSince(sinceMs: number): JournalEntry[] {
             return backend.readSince(role, new Date(sinceMs).toISOString());
         },
     };

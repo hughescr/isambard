@@ -91,14 +91,19 @@ const RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
  * events, task list, channels; perch's context also does calendar, mail and Bluesky work) now sit
  * on the session-open path, and a slow read must cost a missing bundle, never a stuck open.
  *
- * This caps the delay the build ADDS to one open attempt. It does not make the whole open fit
- * inside the session supervisor's 30 s `CONDUCTOR_OPEN_TIMEOUT_MS` (`src/app/runtime.ts`):
- * `open()` also awaits boot recovery, the resume-store load, the CLI's own start-up and a resume-store write, and a boot resume that
- * fails pays for a second build before its fresh fallback. An open that was already slow can
- * still exceed that deadline (conversation then exits the process; perch is disabled). Losing the
- * race does not cancel the build's reads either; their late result is simply ignored.
+ * This caps the delay the build ADDS before one attempt; {@link OPEN_ATTEMPT_TIMEOUT_MS} runs only
+ * from the attempt's query. Losing the race does not cancel the build's reads; their late result
+ * is simply ignored.
  */
 const BOOT_BUNDLE_BUILD_TIMEOUT_MS = 10_000;
+
+/**
+ * How long one attempt to open a session may take from its query to `system/init`. The SDK has no
+ * limit of its own: a child that hangs (a sign-in prompt, a stalled network) would leave the open
+ * pending for good. A failed resume is followed by a fresh attempt with its own limit, so the
+ * longest start is two of these plus two {@link BOOT_BUNDLE_BUILD_TIMEOUT_MS}.
+ */
+const OPEN_ATTEMPT_TIMEOUT_MS = 30_000;
 
 /** The error `Conductor.open()` rejects with when shutdown began before its session could be kept (#98). */
 function shutDownDuringOpenError(): Error {
@@ -113,9 +118,8 @@ const TURN_RESPONSE_TEXT_CAP = 200_000;
  * adoption before it is treated as stale and dropped. The real-SDK handshake this covers
  * (`<task-notification>` UserPromptSubmit -> fresh `system/init` -> the woken turn's own first
  * assistant frame) is normally sub-second, but that first frame can legitimately miss the
- * `onFrame` adoption window entirely — e.g. arriving while a PRIOR turn's `afterResult` is still
- * blocked inside `guard.onTurnEnd()` (`awaitingTurnEnd`), a race the module's spontaneous-turn
- * branch has no way to hold the wake open for. Without a TTL, that miss leaves `pendingWake` set
+ * `onFrame` adoption window entirely — e.g. arriving while a host turn runs, which then takes the
+ * frame as its own. Without a TTL, that miss leaves `pendingWake` set
  * indefinitely, so the NEXT genuinely spontaneous notification turn — however much later —
  * misattributes its own reply to the original launch's channel/author. Generous enough (minutes,
  * not seconds) to tolerate real network/model-startup jitter in the legitimate handshake, while
@@ -152,19 +156,6 @@ const REOPEN_WAKE_SETTLE_MS = 5000;
  * own), so hitting it is a signal, not routine.
  */
 const PENDING_PEER_QUEUE_MAX = 8;
-
-/**
- * The id a bare (envelope-less) notification turn is known by, in BOTH the conductor's
- * `currentTurn` and the ledger's turn. One expression so the two can never drift: the ledger
- * matches every `turn_synopsis` against the LEDGER's id, and a mismatch is a silent drop —
- * `turnIdFor` reporting the literal `'notification'` while the ledger held `notification-<ms>`
- * is exactly how spontaneous turns lost their synopsis before.
- * @param at The instant the turn opened
- * @returns The turn id
- */
-function bareNotificationTurnId(at: Date): string {
-    return `notification-${at.getTime()}`;
-}
 
 /**
  * True only for an assistant frame emitted by the root session. The SDK sets
@@ -458,8 +449,8 @@ export interface Conductor {
      * runs the rebuilt prompt and current tool definitions, not the ones recorded in its transcript): the
      * host rebuilds the prompt (today, because the identity behind it changed) and calls this, and
      * the conductor closes the current handle and reopens it with `resume` and freshly built
-     * options. The reopen runs at the next idle point — no turn running, and no turn-end
-     * compaction check still outstanding — once the old session's background work is done (#97):
+     * options. The reopen runs at the next idle point — no turn running —
+     * once the old session's background work is done (#97):
      * no background task still running, no SDK-started wake or peer turn still pending adoption,
      * and no task finished within the last few seconds (its result may still be on its way; see
      * `REOPEN_WAKE_SETTLE_MS`). Closing the session would kill that work or lose its result. The
@@ -526,10 +517,10 @@ export interface Conductor {
     /**
      * Delivers `envelopeId`'s response, deduplicated against confirmed prior deliveries (P8): if
      * the delivery guard already knows this id, `send` is skipped entirely. A committed outcome
-     * is journaled and flushed before the delivery guard is marked; a skipped outcome is logged
+     * is journaled before the delivery guard is marked; a skipped outcome is logged
      * at info and intentionally leaves no durable delivery record so a later response can still
      * be delivered. This is at-least-once, not exactly-once: `send` runs before the journal
-     * append/flush that marks delivery, so a crash in that window can still cause a redelivery on
+     * append that marks delivery, so a crash in that window can still cause a redelivery on
      * the next restart (see "Session journal" in `docs/architecture.md`).
      */
     deliver:             (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
@@ -540,7 +531,7 @@ export interface Conductor {
     /**
      * Ends the conductor for good; a second call while one is running is a no-op. Rejects every
      * submit still queued, waits up to `turnWaitMs` for a running turn to finish and then
-     * interrupts it, joins accepted deliveries, journals `session_ended`/`shutdown` and flushes, and closes the session
+     * interrupts it, joins accepted deliveries, journals `session_ended`/`shutdown`, and closes the session
      * handle — all bounded by `deadlineMs`, after which it closes regardless. A turn still running
      * at the close resolves `status: 'interrupted'` with the source that first asked for an
      * interrupt, or `'shutdown'` (#120); frames the closed handle still forwards are ignored.
@@ -592,7 +583,7 @@ interface QueuedItem {
      * envelope that is merely "held" regardless of why it's held, but neither place has a queue
      * entry to remove it from, so the item's own `deferred` is resolved immediately here and this
      * flag tells {@link routeIncoming} (the retry timer's eventual callback) and
-     * `reopenReplacementSession` to drop the item instead of resubmitting a stale envelope whose
+     * {@link replaceSession} to drop the item instead of resubmitting a stale envelope whose
      * caller has already been told it was withdrawn.
      */
     withdrawnWhileWaiting?: boolean
@@ -678,6 +669,20 @@ interface ReopenHandshake {
     cutOffTurn?:     CutOffAdoptedTurn
 }
 
+/** What the start and both kinds of reopen each give to `openResumeElseFresh`. */
+interface OpenPlan {
+    cause:        SessionOpenCause
+    /** The session to resume; without one, or when that fails, a fresh session opens. */
+    resumeId:     string | undefined
+    /** Renders the opening message of one attempt, just before its query. */
+    handshakeFor: (resuming: boolean) => Promise<string>
+    /**
+     * Gives the new session the work that waited for it, in the same step that makes it current.
+     * `sameTranscript` is false for a fresh session and for a resume that came back with another id.
+     */
+    onOpened?:    (queue: InputQueue, sameTranscript: boolean) => void
+}
+
 /** A no-op {@link Deferred} for envelopes the conductor submits to itself (`/compact`, a continuation note). */
 function internalDeferred(): Deferred {
     return { resolve: () => undefined, reject: () => undefined };
@@ -746,7 +751,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     } = params;
     const classifyError = params.classifyError ?? classifyClaudeError;
 
-    let opened = false;
     let shuttingDown = false;
     const deliveries = new Set<Promise<DeliverResult>>();
     let deliveriesClosed = false;
@@ -757,13 +761,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * reported only while no session handle is current, and a successful open always leaves one.
      */
     let bootPhase: Extract<ConductorLifecycle, 'new' | 'opening' | 'failed'> = 'new';
-    /** True for the whole of an {@link open} call: gates {@link processQueue}, so no submitted turn runs on a session the open may still discard. */
-    let booting: boolean | undefined;
     /** True once {@link shutdown} has made its final close. */
     let closed = false;
     /** Populated once by {@link runBootRecovery} at the start of {@link open}; guards {@link deliver} against re-sending an envelope a prior process already delivered. */
     let deliveryGuard: DeliveryGuard | undefined;
-    /** True from the moment a mid-life close is observed until a replacement session (resumed or fresh) has opened — or reopening has been given up on entirely, or `shutdown()` overtook the reopen, in which case it is simply left set (every reader tests {@link shuttingDown} first). Gates {@link processQueue}, {@link submitCompact} and {@link appendWithoutTurn} so no envelope is ever pushed into the dead handle's orphaned {@link InputQueue} while a reopen is in flight. */
+    /** True from the moment a session goes away until a replacement (resumed or fresh) has opened, or the reopen has failed. Gates {@link processQueue} and {@link appendWithoutTurn}, because there is no session to push to meanwhile. */
     let reopening = false;
     /**
      * Monotonic count of `buildOptions()` calls — i.e. of queries this conductor has created. A
@@ -799,33 +801,26 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Only durable quiet notices have callbacks, indexed by the wire id of this particular push. */
     let quietReceipts = new Map<string, { message: SDKUserMessage, consume: () => void, acknowledged: boolean }>();
     /**
-     * The most recent reopen, so {@link shutdown} can await it instead of racing a replacement
-     * child into existence.
+     * The most recent reopen, so {@link shutdown} can await a boot bundle that it is building.
      *
      * Deliberately never cleared on completion, only overwritten by the next reopen: a completing
-     * reopen can START the next one before its own bookkeeping would run — `reopenReplacementSession`
-     * sets `reopening = false` and calls `processQueue()` (which starts a pending requested reopen)
-     * synchronously, and a replacement handle that dies immediately re-enters `handleMidLifeClosed`
-     * the same way — so clearing here would erase the NEWER reopen's promise and let `shutdown`
-     * finish without awaiting the session it is about to orphan. Awaiting an already-settled reopen
-     * is a no-op, so holding the last one costs nothing.
+     * reopen can START the next one before its own promise settles ({@link commitOpen} calls
+     * {@link processQueue}, which starts a pending requested reopen), so clearing here would erase
+     * the NEWER reopen's promise. Awaiting an already-settled reopen is a no-op, so holding the last one costs nothing.
      */
     let reopenInFlight: Promise<void> = Promise.resolve();
-    /** True once {@link trackReopen} has reported the session as lost. */
-    let lossReported = false;
     let currentSessionId: string | undefined;
+    /** The one live session and its input queue. Both are set by {@link attemptOpen} and cleared by {@link retireCurrentSession}, always together. */
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
-    /** The handle whose `finishOpen` has dispatched `session_opened`, after which its acknowledgements' cost totals go straight to the ledger (see {@link noteAcknowledgedCost}). */
-    let costBaselineHandle: SessionHandle | undefined;
-    /** An acknowledgement's cost total from the current handle that landed before its `finishOpen`, applied there after the `session_opened` reset. */
-    let earlyCostBaseline: number | undefined;
     let currentTurn: ActiveTurn | null = null;
-    /** True only for the span of {@link afterResult} between nulling `currentTurn` and `guard.onTurnEnd()` resolving — blocks {@link onFrame} from spontaneously opening a notification turn for a frame that arrives in that window, which `submitCompact`'s `beginTurn` (driven by that very `onTurnEnd` call) would otherwise silently clobber. */
-    let awaitingTurnEnd = false;
     const pendingQueue: QueuedItem[] = [];
     /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
     let pendingRetries: { item: QueuedItem, timer: TimerHandle }[] = [];
+    /** The host-pushed turn that a crash interrupted, while its replacement session opens. Also settled by {@link rejectAllHeld}. */
+    let interruptedItem: QueuedItem | undefined;
+    /** Fails the attempt that is opening a session, which ends its child process. Set by {@link attemptOpen} only while an attempt is pending. */
+    let cancelAttempt: (() => void) | undefined;
     const turnSubscribers = new Set<(turnId: string, frame: SDKMessage) => void>();
     const turnEndedWaiters: (() => void)[] = [];
     let previousTasks = new Map(ledgerStore.get().tasks.map(task => [task.id, task] as const));
@@ -988,7 +983,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * running set (a `background_tasks_changed` drop, or its `task_notification`) starts (or
      * restarts) the {@link REOPEN_WAKE_SETTLE_MS} window. A `task_notification` frame restarts the window too, but
      * {@link onFrame} sees to that directly, since a ledger subscriber never hears of a notification
-     * the ledger ignores. A `session_opened` reset also lands here, but {@link finishOpen} clears
+     * the ledger ignores. A `session_opened` reset also lands here, but {@link commitOpen} clears
      * the window straight after it.
      *
      * Any background task leaving also re-arms the recheck timer to fire at once, so the hold is
@@ -1024,20 +1019,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     });
 
-    function getContextUsage(opts?: { detail?: 'summary' | 'full' }): ReturnType<SessionHandle['getContextUsage']> {
-        const handle = currentHandleRef;
-        if(handle === undefined) {
-            return Promise.reject(new Error('Conductor has no active session'));
-        }
-        return handle.getContextUsage(opts);
-    }
-
     function submitCompact(): Promise<void> {
         if(shuttingDown) {
             return Promise.reject(new Error('Conductor is shutting down'));
         }
-        if(reopening) {
-            return Promise.reject(new Error('Conductor is reopening its session'));
+        // A ledger subscriber that hears the compaction start can start a requested reopen.
+        if(currentQueue === undefined) {
+            return Promise.reject(new Error('Conductor has no active session'));
         }
         try {
             const at = now();
@@ -1062,6 +1050,14 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function compactionFailed(reason: CompactionFailureReason): void {
         ledgerStore.dispatch({ type: 'compaction_failed', reason, at: now() });
+    }
+
+    function getContextUsage(opts?: { detail?: 'summary' | 'full' }): ReturnType<SessionHandle['getContextUsage']> {
+        // A ledger subscriber that hears of a turn's end can start a requested reopen at once.
+        if(currentHandleRef === undefined) {
+            return Promise.reject(new Error('Conductor has no active session'));
+        }
+        return currentHandleRef.getContextUsage(opts);
     }
 
     const guard: CompactionGuard = createCompactionGuard({
@@ -1095,10 +1091,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     function beginTurn(item: QueuedItem): void {
-        const queue = currentQueue;
-        if(queue === undefined) {
-            throw new InvariantViolationError('conductor.beginTurn', 'called before open() assigned currentQueue — every call site (processQueue, submitCompact) only runs once opened is true');
-        }
         const at = now();
         currentTurn = {
             id: item.envelope.id, item, kind: item.envelope.kind, channelId: item.envelope.channelId, authorId: item.envelope.authorId, origin: item.envelope.origin, tracker: new StreamTracker(), escalationArmed: false,
@@ -1111,7 +1103,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
             type: 'envelope_submitted', at, envelopeId: item.envelope.id, kind: item.envelope.kind, ...(item.envelope.channelId === undefined ? {} : { channelId: item.envelope.channelId }),
         });
         currentTurn.quietBefore = [...quietReceipts.keys()];
-        currentTurn.wireUuid = queue.push(toSdkUserMessage(item.envelope));
+        // Set: processQueue waits while a session is being replaced, nothing is queued without one, and submitCompact refuses.
+        currentTurn.wireUuid = currentQueue!.push(toSdkUserMessage(item.envelope));
     }
 
     function processQueue(): void {
@@ -1119,7 +1112,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // twice would narrow it to `false` for the rest of this function, hiding the fact that
         // `maybeStartRequestedReopen()` can flip it (TypeScript does not reset a `let`'s narrowing
         // across a call). `maybeStartRequestedReopen` is itself a no-op while `reopening`.
-        if(currentTurn !== null || shuttingDown || booting) {
+        if(currentTurn !== null || shuttingDown) {
             return;
         }
         // A controlled reopen the host is owed outranks starting anything new: the reopen is what
@@ -1128,8 +1121,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // indefinitely. A no-op when nothing is owed.
         maybeStartRequestedReopen();
         if(pendingReopen !== undefined || reopening) {
-            // Either still owed (waiting for the turn-end compaction check, for a handle to exist,
-            // or — bounded by config.reopenTaskWaitMs — for the old session's background work to
+            // Either still owed (waiting — bounded by config.reopenTaskWaitMs — for the old
+            // session's background work to
             // finish and reach the model, #97), already in flight when we got here, or just started
             // by the call above. The SDK's own wake turns still run during that wait; they open
             // through onFrame, not through this queue.
@@ -1323,7 +1316,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         });
     }
 
-    async function afterResult(frame: ResultFrame): Promise<void> {
+    function afterResult(frame: ResultFrame): void {
         const turn = currentTurn;
         currentTurn = null;
         if(turn?.escalationTimer !== undefined) {
@@ -1341,19 +1334,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
             settleTurn(turn, frame);
         }
         // Stryker restore llm
-        // Between here and guard.onTurnEnd() resolving, currentTurn is null but a `/compact` turn
-        // may be about to begin (submitCompact -> beginTurn, driven from inside onTurnEnd itself).
-        // awaitingTurnEnd blocks onFrame's spontaneous-notification-turn branch for exactly this
-        // span, so a frame arriving in the window is not clobbered when beginTurn overwrites
-        // currentTurn moments later (the one-turn invariant would otherwise be silently violated).
-        // A host turn CAN begin in the window (a submit, or a retry with no delay), so the guard
-        // reads idleness once its usage poll has resolved and leaves the compaction to that turn's end.
-        awaitingTurnEnd = true;
-        try {
-            await guard.onTurnEnd({ isIdle: () => currentTurn === null && pendingQueue.length === 0 });
-        } finally {
-            awaitingTurnEnd = false;
-        }
+        // Nothing waits for the usage query, which may never be answered. A turn can begin, or the
+        // session can be replaced, before the answer comes, so the guard asks about both then.
+        const handle = currentHandleRef;
+        void guard.onTurnEnd({
+            isCurrent: () => currentHandleRef === handle,
+            isIdle:    () => currentTurn === null && pendingQueue.length === 0,
+        });
         processQueue();
     }
 
@@ -1362,7 +1349,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * `interrupted` with the source that first asked for the interrupt — or `'shutdown'` when the
      * hard deadline closed the session before any interrupt was sent. A no-op when no turn is
      * running, including when the turn's own result frame already settled it through
-     * {@link afterResult} during shutdown's journal flush.
+     * {@link afterResult} during shutdown.
      *
      * Without this the turn never settles: on the real SDK, shutdown's interrupt is acknowledged
      * and the close runs ~2 ms later, before the interrupted turn's result frame arrives (#41
@@ -1556,7 +1543,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const next = pendingAdoptions.shift();
         if(next === undefined) {
             const at = now();
-            const turnId = bareNotificationTurnId(at);
+            // One id for `currentTurn` and the ledger's turn: the ledger drops a `turn_synopsis`
+            // whose id is not its own turn's.
+            const turnId = `notification-${at.getTime()}`;
             currentTurn = {
                 id: turnId, kind: 'notification', tracker: new StreamTracker(), escalationArmed: false,
             };
@@ -1591,13 +1580,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     function onFrame(frame: SDKMessage): void {
-        if(closed) {
-            // The session handle keeps forwarding frames until its stream ends, and a real SDK
-            // stream can still hold frames buffered behind shutdown's close. Shutdown has already
-            // settled the turn they belong to (#120), so any of them opening a spontaneous turn,
-            // consuming a pending adoption, or settling anything would misattribute it.
-            return;
-        }
         if(frame.type === 'result' && currentTurn !== null && resultBelongsElsewhere(currentTurn, frame)) {
             logger.warn({ echoed: echoedUserMessageUuids(frame), turnId: currentTurn.id }, 'Ignoring a result frame that answers a different message than the current turn');
             return;
@@ -1613,20 +1595,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return false;
         });
         if(currentTurn === null && isRootAssistantFrame(frame)) {
-            if(awaitingTurnEnd) {
-                // The conductor must NOT claim `currentTurn` here — a `/compact` turn may be
-                // moments from taking it (see afterResult). The LEDGER has no such constraint,
-                // and presence keys its synopsis handler off the ledger's turn, so open that
-                // turn NOW, before notifyTurnSubscribers, rather than a frame later via the
-                // sdk_frame dispatch below. Without this a turn whose only assistant frame lands
-                // in this window never gets a handler at all and stays generic for its whole
-                // life. `reduceSpontaneousTurnOpened` no-ops when a turn is already open, so the
-                // dispatch is safe even though this branch cannot see the ledger's state.
-                const at = now();
-                ledgerStore.dispatch({ type: 'spontaneous_turn_opened', turnId: bareNotificationTurnId(at), at });
-            } else {
-                beginSpontaneousTurn();
-            }
+            beginSpontaneousTurn();
         }
         currentTurn?.tracker.update(frame);
         notifyTurnSubscribers(frame);
@@ -1646,18 +1615,18 @@ export function createConductor(params: CreateConductorParams): Conductor {
             // own guard release is a no-op here.
             compactionCompleted();
         }
-        // Stryker disable llm: `void` is a compile-time-only marker here; dropping it does not change the runtime call or its fire-and-forget behavior
         if(frame.type === 'result') {
-            void afterResult(frame);
+            afterResult(frame);
         }
     }
-    // Stryker restore llm
 
     /**
-     * Opens exactly one fresh `queryFn` call, resolving once the session id is captured or
-     * rejecting on an immediate throw. Assigns `currentQueue`/`currentHandleRef` synchronously as
-     * part of settling, so a frame processed in the very same callback already sees the new
-     * handle as current.
+     * Makes one attempt to open a session: exactly one `queryFn` call. It either makes its session
+     * the current one, in the callback of the `system/init` frame, and resolves with the session id;
+     * or it ends its own child process and rejects — when the child fails or stops before that
+     * frame, when {@link OPEN_ATTEMPT_TIMEOUT_MS} runs out, or as soon as shutdown begins. A failed
+     * attempt leaves nothing behind: whatever its child still sends is dropped, like the late
+     * frames of a session that was replaced.
      *
      * `handshakeText` is pushed onto the new handle's queue as a `boot`-kind (`shouldQuery:false`)
      * envelope IMMEDIATELY, before any frame is awaited: with a streaming-input prompt the SDK CLI
@@ -1676,18 +1645,24 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * `session.ts`); its running cost total comes back through {@link noteAcknowledgedCost},
      * flagged as the restored baseline only when it echoes this handshake's wire uuid.
      *
-     * A `result` frame arriving before `system/init` settles this open is dropped: that is how a
+     * A `result` frame arriving before `system/init` is dropped: that is how a
      * failed resume reports itself (an `error_during_execution` result with no echo, then the
      * generator throws and `onClosed` rejects), and it is not the result of any turn.
      *
-     * `cause` is handed to {@link CreateConductorParams.buildOptions} with the resume id, so the
-     * query's own hooks know why it was opened (see that field's doc).
+     * The plan's `cause` is handed to {@link CreateConductorParams.buildOptions} with the resume
+     * id, so the query's own hooks know why it was opened (see that field's doc).
      */
-    async function openWithHandle(resumeId: string | undefined, handshakeText: string, cause: SessionOpenCause): Promise<{ handle: SessionHandle, sessionId: string }> {
+    function attemptOpen(plan: OpenPlan, outcome: SessionOpenOutcome, resumeId: string | undefined, handshakeText: string): Promise<string> {
         return new Promise((resolve, reject) => {
-            let settled = false;
+            // Also stops the fresh attempt whose start text was being built as shutdown began.
+            if(shuttingDown) {
+                reject(shutDownDuringOpenError());
+                return;
+            }
+            /** True until this attempt has started its session or failed. */
+            let pending = true;
             const queue = new InputQueue();
-            const options = buildOptions(resumeId, cause);
+            const options = buildOptions(resumeId, plan.cause);
             // Counted here, at the single point where a query's options are actually built, so
             // `maybeStartRequestedReopen` can tell "a query already captured the new prompt" from
             // "every live query predates the request" without comparing handle identities.
@@ -1700,83 +1675,125 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 options,
                 queue,
                 onFrame: (frame) => {
-                    if(!settled && frame.type === 'result') {
+                    if(!pending) {
+                        if(handle === currentHandleRef) {
+                            onFrame(frame);
+                        }
+                        return;
+                    }
+                    if(frame.type === 'result') {
                         logger.warn({ subtype: frame.subtype }, 'Session emitted a result before system/init; not a turn result');
                         return;
                     }
                     onFrame(frame);
-                    if(!settled) {
-                        const id = handle.sessionId();
-                        if(id !== undefined) {
-                            settled = true;
-                            currentQueue = queue;
-                            currentHandleRef = handle;
-                            resolve({ handle, sessionId: id });
-                        }
+                    const sessionId = handle.sessionId();
+                    // A subscriber that heard this frame can have begun the shutdown, which has
+                    // then ended this attempt.
+                    if(sessionId === undefined || shuttingDown) {
+                        return;
                     }
+                    settle();
+                    resolve(sessionId);
+                    currentQueue = queue;
+                    currentHandleRef = handle;
+                    commitOpen(plan, outcome, sessionId, queue);
                 },
                 onAcknowledgement: (frame) => {
                     if(handle === currentHandleRef) {
                         acknowledgeQuiet(frame);
+                        noteAcknowledgedCost(frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
                     }
-                    noteAcknowledgedCost(handle, frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
                 },
                 onClosed: (error) => {
-                    if(!settled) {
-                        // openSession calls onClosed once, after its terminal reader-loop exit;
-                        // rejecting this one-shot Promise needs no additional local state change.
-                        reject(toError(error, 'Session closed before it opened'));
-                        return;
-                    }
-                    if(handle === currentHandleRef) {
-                        void handleMidLifeClosed(error);
+                    if(pending) {
+                        fail(toError(error, 'Session closed before it opened'));
+                    } else if(handle === currentHandleRef) {
+                        handleMidLifeClosed(error);
                     }
                 },
             });
+            const timer = clock.setTimer(() => {
+                fail(new Error(`The session did not start within ${OPEN_ATTEMPT_TIMEOUT_MS} ms`));
+            }, OPEN_ATTEMPT_TIMEOUT_MS);
+            cancelAttempt = () => {
+                fail(shutDownDuringOpenError());
+            };
+
+            function settle(): void {
+                pending = false;
+                cancelAttempt = undefined;
+                clock.clearTimer(timer);
+            }
+
+            function fail(error: Error): void {
+                settle();
+                reject(error);
+                handle.close();
+            }
         });
     }
 
     /**
-     * Folds the running `total_cost_usd` a `shouldQuery:false` acknowledgement from `handle`
-     * carries into the ledger — never as a turn result. The handshake's acknowledgement
-     * (`restoresBaseline`) is a `cost_baseline`: the only way a resumed session's restored total
-     * (which `session_opened` zeroes) comes back before its first turn's result, so that turn is
-     * charged only its own delta and the daily cost ceiling does not re-book history. Any later
-     * acknowledgement is a `cost_update`: live spend (`total_cost_usd` includes background
-     * subagent work that can land between turns), which the ceiling books. Ignored unless
-     * `handle` is current (a discarded handle's late frames are not this session's). Held when it
-     * lands between this handle's `system/init` and its `finishOpen`, whose `session_opened` reset
-     * would otherwise wipe it; `finishOpen` applies it after that reset as a baseline, since no
-     * query has run on the handle by then.
+     * Makes the session that has just started the current one. All of it runs in one synchronous
+     * step, so nothing — a crash of the new session, a submit, a shutdown — can meet a session that
+     * is only partly recorded. A resume id that cannot be saved costs the next start its
+     * transcript, so it is logged and the live session stays.
      */
-    function noteAcknowledgedCost(handle: SessionHandle, cumulativeUsd: number, restoresBaseline: boolean): void {
-        if(handle !== currentHandleRef) {
-            return;
-        }
-        if(handle === costBaselineHandle) {
-            ledgerStore.dispatch({ type: restoresBaseline ? 'cost_baseline' : 'cost_update', cumulativeUsd, at: now() });
-            return;
-        }
-        earlyCostBaseline = cumulativeUsd;
-    }
-
-    async function finishOpen(sessionId: string, { outcome, cause }: { outcome: SessionOpenOutcome, cause: SessionOpenCause }): Promise<void> {
+    function commitOpen({ cause, onOpened }: OpenPlan, outcome: SessionOpenOutcome, sessionId: string, queue: InputQueue): void {
+        const sameTranscript = sessionId === currentSessionId;
         currentSessionId = sessionId;
-        opened = true;
         const at = now();
         journal.append({
             type: 'session_opened', at, role, sessionId, outcome, cause,
         });
         ledgerStore.dispatch({ type: 'session_opened', sessionId, at });
-        costBaselineHandle = currentHandleRef;
-        if(earlyCostBaseline !== undefined) {
-            ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: earlyCostBaseline, at });
-            earlyCostBaseline = undefined;
-        }
         // After the dispatch, which resets the task list and so would restart the window: the new
-        // session has no wake of the old one's left to wait for (#97).
+        // session has no wake of the old one's left to wait for (#97), and a turn that the old one
+        // announced will never start.
         wakeSettleFrom = undefined;
-        await resumeStore.save(role, sessionId);
+        pendingAdoptions = [];
+        try {
+            resumeStore.save(role, sessionId);
+        } catch (error) {
+            logger.error({ error }, 'Could not save the session id; the next start may resume an older session');
+        }
+        reopening = false;
+        onOpened?.(queue, sameTranscript);
+        // Also starts a reopen that was requested during this one.
+        processQueue();
+    }
+
+    /**
+     * Opens the session that `plan` describes: resumes `plan.resumeId` when there is one, and opens
+     * a fresh session when there is none or the resume fails. Rejects when the last attempt fails.
+     * Once shutdown has begun, no further attempt is made.
+     */
+    async function openResumeElseFresh(plan: OpenPlan): Promise<{ sessionId: string, resumed: boolean }> {
+        if(plan.resumeId !== undefined) {
+            try {
+                return { sessionId: await attemptOpen(plan, 'resumed', plan.resumeId, await plan.handshakeFor(true)), resumed: true };
+            } catch (error) {
+                if(shuttingDown) {
+                    throw error;
+                }
+                logger.warn({ error }, 'Resuming the stored session failed; opening a fresh session');
+            }
+        }
+        const sessionId = await attemptOpen(plan, plan.resumeId === undefined ? 'fresh' : 'resume_fallback', undefined, await plan.handshakeFor(false));
+        return { sessionId, resumed: false };
+    }
+
+    /**
+     * Folds the running `total_cost_usd` a `shouldQuery:false` acknowledgement of the current
+     * session carries into the ledger — never as a turn result. The handshake's acknowledgement
+     * (`restoresBaseline`) is a `cost_baseline`: the only way a resumed session's restored total
+     * (which `session_opened` zeroes) comes back before its first turn's result, so that turn is
+     * charged only its own delta and the daily cost ceiling does not re-book history. Any later
+     * acknowledgement is a `cost_update`: live spend (`total_cost_usd` includes background
+     * subagent work that can land between turns), which the ceiling books.
+     */
+    function noteAcknowledgedCost(cumulativeUsd: number, restoresBaseline: boolean): void {
+        ledgerStore.dispatch({ type: restoresBaseline ? 'cost_baseline' : 'cost_update', cumulativeUsd, at: now() });
     }
 
     /** The opening handshake for {@link open}: `bundle` (this attempt's {@link buildBoundedBundle}) when non-empty, else a bare open/resume marker. */
@@ -1791,7 +1808,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Descriptions of the BACKGROUND tasks the ledger shows running, in start order. Taken
      * synchronously where a reopen starts, before the old handle is discarded or anything is
-     * opened: the replacement's `finishOpen` dispatches `session_opened`, which clears the ledger's
+     * opened: {@link commitOpen} dispatches `session_opened`, which clears the ledger's
      * task list (journaling each as `task_lost`). Foreground tasks are left out — they belong to the
      * turn a crash interrupted, which is either re-queued and re-run (a host-pushed turn) or named
      * in the handshake as cut off (an adopted one, #99) — and a requested reopen only ever starts
@@ -1808,8 +1825,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * old session process was running, which were most likely terminated with it.
      *
      * The task wording is deliberately cautious ("do not wait for a result from them"): the list is a snapshot,
-     * and a task can still finish, and its notification still land, between the snapshot and the
-     * replacement's open (a discarded reader keeps delivering already-buffered frames).
+     * and a task can still finish between the snapshot and the end of its process. What the old
+     * session still reports is dropped, so such a task is journaled as lost.
      *
      * When a crash cut off an adopted turn (#99), one more paragraph, right after the continuity
      * one, says so and that it will not be sent again: a resumed transcript already holds its
@@ -1932,7 +1949,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(reopening) {
             // Held, not dropped, and reported as accepted: the caller burns its dedupe key on a
             // `true`, and a session being replaced is a transient state the envelope should
-            // survive. Flushed onto the replacement queue by `reopenReplacementSession`.
+            // survive. Flushed onto the replacement queue by {@link restoreQuietAppends}.
             bufferedAppends.push({ message: toSdkUserMessage(envelope), onConsumed });
             return true;
         }
@@ -1958,15 +1975,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * which would replace the recovery-seeded guard with an empty one and reopen the double-send
      * hole the guard exists to close.
      *
-     * Never rejects: a `journal.readSince` failure (the database unreadable) is logged and
+     * Never throws: a `journal.readSince` failure (the database unreadable) is logged and
      * degrades to an empty-seeded {@link deliveryGuard} and empty recovery lists — the
      * conductor still opens rather than never starting at all. The accepted risk is a possible
      * double-send for whatever the crashed process had already delivered; that is far preferable
-     * to `open()` never resolving.
+     * to Izzy not starting.
      */
-    async function runBootRecovery(): Promise<Pick<BootBundleRequest, 'lostTasks' | 'undelivered'>> {
+    function runBootRecovery(): Pick<BootBundleRequest, 'lostTasks' | 'undelivered'> {
         try {
-            const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
+            const entries = journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
             // Stryker disable next-line llm: computeRecovery is a pure readonly fold, so a shallow entries copy is unobservable
             const recovery = computeRecovery(entries);
 
@@ -2020,68 +2037,45 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /**
-     * {@link openWithHandle} for {@link open} (#98). Refuses to spawn once shutdown has begun (the
-     * bundle build before it is an await shutdown can overtake), and closes a handle that settles
-     * after shutdown began: `shutdown()` only closes the handle current when it finishes, and never
-     * waits for an initial open, so a child settling afterwards would outlive the process.
-     */
-    async function openForBoot(resumeId: string | undefined, handshakeText: string): Promise<{ handle: SessionHandle, sessionId: string }> {
-        if(shuttingDown) {
-            throw shutDownDuringOpenError();
-        }
-        const result = await openWithHandle(resumeId, handshakeText, 'boot');
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the await lets shutdown() set shuttingDown despite TypeScript retaining the narrowing from the check above
-        if(shuttingDown) {
-            discardHandle(result.handle);
-            throw shutDownDuringOpenError();
-        }
-        return result;
-    }
-
-    /** Rejects the turn a crash interrupted when its reopen is abandoned; a no-op on the controlled path, which has none. */
-    function rejectInFlightItem(inFlightItem: QueuedItem | undefined, error: Error): void {
-        if(inFlightItem !== undefined) {
-            clearAbortListener(inFlightItem);
-            inFlightItem.deferred.reject(error);
-        }
-    }
-
-    /** Rejects and drains every item no turn is running for: those in `pendingQueue`, in queue order, then those waiting out a retry backoff, whose timers it cancels so none fires with no session left to run on. */
+    /** Rejects every item no turn is running for: the turn a crash interrupted, then those in `pendingQueue`, in queue order, then those waiting out a retry backoff, whose timers it cancels so none fires with no session left to run on. */
     function rejectAllHeld(error: Error): void {
+        const interrupted = interruptedItem === undefined ? [] : [interruptedItem];
         const queued = pendingQueue.splice(0);
         const retries = pendingRetries;
         pendingRetries = [];
         for(const { timer } of retries) {
             clock.clearTimer(timer);
         }
-        for(const item of [...queued, ...retries.map(retry => retry.item)]) {
+        for(const item of [...interrupted, ...queued, ...retries.map(retry => retry.item)]) {
             clearAbortListener(item);
             item.deferred.reject(error);
         }
     }
 
     /**
-     * Discards a handle this conductor is about to replace with another one, closing it without
-     * letting its `onClosed` callback run {@link handleMidLifeClosed} again — that callback only
-     * reopens when the closed handle is still `currentHandleRef`, so clearing the reference first
-     * (when `handle` is in fact still current) makes the close a deliberate no-op from the
-     * reopen machinery's point of view.
+     * Takes the live session out of use and ends its child process — also after a crash, because a
+     * stream can end while its process still runs. The references go first, so the handle's own
+     * `onClosed` is not read as a crash, and its late frames and usage answers are dropped: a real
+     * SDK stream can still hold frames buffered behind the close.
+     * @returns what the session's queue had not delivered yet
      */
-    function discardHandle(handle: SessionHandle): void {
-        if(currentHandleRef === handle) {
-            currentHandleRef = undefined;
-            currentQueue = undefined;
-        }
+    function retireCurrentSession(): SDKUserMessage[] {
+        // Set: every caller has a live session.
+        const undelivered = currentQueue!.takePending();
+        const handle = currentHandleRef!;
+        currentHandleRef = undefined;
+        currentQueue = undefined;
         handle.close();
+        return undelivered;
     }
 
     /**
-     * Opens the replacement for a session that has gone away — resuming the old id, falling back
+     * Ends the live session and opens its replacement — resuming the old id, falling back
      * to a fresh session when the resume fails, and giving up (rejecting the in-flight, queued and
-     * retrying work) when both fail. Shared by the crash path ({@link handleMidLifeClosed}) and the
+     * retrying work, and reporting the loss, #282) when both fail. Shared by the crash path
+     * ({@link handleMidLifeClosed}) and the
      * controlled path ({@link startRequestedReopen}); the caller has already set `reopening` and
-     * cleared any running turn.
+     * cleared any running turn. Never rejects.
      *
      * Carries over whatever the dying queue never delivered: messages still sitting in the old
      * {@link InputQueue} were by construction never read by the SDK (the iterator only hands one
@@ -2098,83 +2092,48 @@ export function createConductor(params: CreateConductorParams): Conductor {
      *   Only the fresh fallback builds a boot bundle (#98), after the resume has failed, and
      *   appends it to its handshake; if shutdown began during that build, nothing is spawned.
      * @param inFlightItem The host-pushed turn a crash interrupted, re-queued ahead of
-     *   everything else on success, unless its caller withdrew it meanwhile, and rejected if the
-     *   reopen is abandoned or shutdown overtakes it (shutdown's own `rejectAllHeld` cannot reach
-     *   it); `undefined` for an adopted or spontaneous turn (the SDK started those itself, so they
-     *   are never re-sent — #99), for a turn its caller had already aborted, when nothing was
-     *   running, and on the controlled path, which only ever runs while idle.
-     * @param carryOver Messages the dying queue never delivered, taken by the CALLER: the
-     *   controlled path has to `discardHandle` the old handle first (so its `onClosed` is not read
-     *   as a crash), and `discardHandle` clears `currentQueue`, so by the time this function runs
-     *   there is no dying queue left to ask.
+     *   everything else on success, unless its caller withdrew it meanwhile, and rejected by
+     *   {@link rejectAllHeld} if the reopen is abandoned or shutdown overtakes it; `undefined` for an
+     *   adopted or spontaneous turn (the SDK started those itself, so they are never re-sent —
+     *   #99), for a turn its caller had already aborted, when nothing was running, and on the
+     *   controlled path, which only ever runs while idle.
      * @param cause Which of the two paths this is, journaled on the replacement's `session_opened`.
      */
-    async function reopenReplacementSession(handshake: ReopenHandshake, inFlightItem: QueuedItem | undefined, carryOver: SDKUserMessage[], cause: 'crash_reopen' | 'requested_reopen'): Promise<void> {
-        const previousSessionId = currentSessionId;
-        let resumedSameSession = false;
+    async function replaceSession(handshake: ReopenHandshake, inFlightItem: QueuedItem | undefined, cause: 'crash_reopen' | 'requested_reopen'): Promise<void> {
+        const carryOver = retireCurrentSession();
+        interruptedItem = inFlightItem;
         try {
-            try {
-                const { handle, sessionId } = await openWithHandle(currentSessionId, reopenHandshakeText(handshake, true), cause);
-                try {
-                    await finishOpen(sessionId, { outcome: 'resumed', cause });
-                    resumedSameSession = sessionId === previousSessionId;
-                } catch (finishError) {
-                    discardHandle(handle);
-                    throw finishError;
-                }
-            } catch{
-                // Built only now that the resume has failed: a resumed transcript needs no bundle.
-                // The reopen handshake already names what the reopen cut off, so no recovery.
-                const bundle = await buildBoundedBundle({ kind: 'fresh', cause, lostTasks: [], undelivered: [] });
-                // If shutdown() began during the build, spawning now would only create a child to
-                // close at once; the shutdown branch below abandons the reopen instead.
-                if(!shuttingDown) {
-                    const { sessionId } = await openWithHandle(undefined, reopenHandshakeText(handshake, false, bundle), cause);
-                    await finishOpen(sessionId, { outcome: 'resume_fallback', cause });
-                }
-            }
+            await openResumeElseFresh({
+                cause,
+                resumeId:     currentSessionId,
+                // Only the fresh fallback needs a bundle: a resumed transcript has its context. The
+                // reopen handshake already names what the reopen cut off, so no recovery.
+                handshakeFor: async resuming => (resuming
+                    ? reopenHandshakeText(handshake, true)
+                    : reopenHandshakeText(handshake, false, await buildBoundedBundle({ kind: 'fresh', cause, lostTasks: [], undelivered: [] }))),
+                onOpened: (queue, sameTranscript) => {
+                    restoreQuietAppends(queue, carryOver, cause === 'requested_reopen' && sameTranscript);
+                    interruptedItem = undefined;
+                    if(inFlightItem !== undefined && !inFlightItem.withdrawnWhileWaiting) {
+                        pendingQueue.unshift(inFlightItem);
+                    }
+                },
+            });
         } catch (reopenError) {
-            reopening = false;
-            opened = false;
-            bootPhase = 'failed';
-            // The fresh-open fallback may itself have opened a live handle before its own
-            // finishOpen rejected — close it rather than merely dropping the reference, which
-            // would otherwise leak the CLI subprocess.
-            if(currentHandleRef !== undefined) {
-                discardHandle(currentHandleRef);
+            if(shuttingDown) {
+                // shutdown() has already rejected the work that waited for this reopen.
+                return;
             }
+            reopening = false;
+            bootPhase = 'failed';
             const failure = toError(reopenError, 'Conductor failed to reopen the session');
             logger.error({ error: failure }, 'Conductor could not reopen the session after it closed unexpectedly; giving up');
-            rejectInFlightItem(inFlightItem, failure);
             rejectAllHeld(failure);
             logger.warn({ dropped: carryOver.length + bufferedAppends.length }, 'Giving up on a reopen; dropping input the dead session never delivered');
             bufferedAppends = [];
-            return;
+            // Last, because it can start a shutdown.
+            onSessionLost?.();
         }
-        if(shuttingDown) {
-            // shutdown() began while this open was in flight. discardHandle cleared
-            // currentHandleRef before the close, so shutdown's own final close would find nothing
-            // and this brand-new child would outlive the process it belongs to.
-            if(currentHandleRef !== undefined) {
-                discardHandle(currentHandleRef);
-            }
-            // The interrupted turn was taken out of currentTurn by the crash and is not in
-            // pendingQueue, so shutdown()'s rejectAllHeld never reached it: settle it here, or
-            // its submit() promise stays pending for the life of the process.
-            rejectInFlightItem(inFlightItem, new Error('Conductor is shutting down'));
-            // `reopening` is deliberately NOT cleared: `shuttingDown` is terminal, and every
-            // reader of `reopening` (submitCompact, processQueue, appendWithoutTurn,
-            // maybeStartRequestedReopen) tests `shuttingDown` first, so nothing consults it again.
-            bufferedAppends = [];
-            return;
-        }
-        reopening = false;
-        restoreQuietAppends(currentQueue!, carryOver, cause === 'requested_reopen' && resumedSameSession);
-        if(inFlightItem !== undefined && !inFlightItem.withdrawnWhileWaiting) {
-            pendingQueue.unshift(inFlightItem);
-        }
-        // Stryker disable next-line llm: processQueue is a local function declaration and is always defined at this call site.
-        processQueue();
     }
 
     /**
@@ -2199,7 +2158,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         // The abort itself asked for an interrupt, and a submitted turn only ever runs on a live
-        // session (`booting` and `reopening` hold it otherwise), so some source is always recorded.
+        // session (`reopening` holds it otherwise), so some source is always recorded.
         const cancellationSource = turn.interruptSource!;
         logger.info({ envelopeId: turn.item.envelope.id, kind: turn.kind, cancellationSource }, 'A session crash cut off a turn its caller had already aborted; settling it as interrupted instead of re-sending it');
         settleWithoutResult(turn, turn.item, cancellationSource);
@@ -2223,7 +2182,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return { description: describeAdoptedTurn(item.envelope), text: item.envelope.text };
     }
 
-    async function handleMidLifeClosed(error: unknown): Promise<void> {
+    function handleMidLifeClosed(error: unknown): void {
         if(shuttingDown) {
             return;
         }
@@ -2236,9 +2195,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         currentTurn = null;
         // Stryker disable next-line CallExpression: turnEndedWaiters is only ever populated by shutdown()'s waitForTurnEnd(), which only runs once shuttingDown is true — and the check above already returns before this line whenever shuttingDown is true, so the array this splices is always empty here
         resolveTurnEndedWaiters();
-        // Taken before any open: openWithHandle reassigns currentQueue as part of settling.
-        const carryOver = currentQueue?.takePending() ?? [];
-        // Also before any open: the replacement's finishOpen clears the ledger's task list. An
+        // Before any open: commitOpen clears the ledger's task list. An
         // adopted turn is settled here, before any reopen attempt, so neither an abandoned reopen
         // nor a shutdown can leave it pending (#99).
         const handshake: ReopenHandshake = {
@@ -2247,41 +2204,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
-        // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the reopenInFlight promise that trackReopen assigns.
-        await trackReopen(reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen'));
+        reopenInFlight = replaceSession(handshake, itemToResend(interrupted), 'crash_reopen');
     }
 
-    /**
-     * Makes `reopen` the one {@link shutdown} waits for, and reports the session as lost if it
-     * leaves none (#282). The report comes only after the reopen has settled, because it can start
-     * a shutdown. Overlapping reopens can each give up, but the loss is reported once.
-     */
-    async function trackReopen(reopen: Promise<void>): Promise<void> {
-        reopenInFlight = reopen;
-        await reopen;
-        if(currentLifecycle() === 'failed' && !lossReported) {
-            lossReported = true;
-            onSessionLost?.();
-        }
-    }
-
-    /**
-     * Runs a requested reopen against `handle`. `reopening` is set first so nothing is pushed into
-     * the dying handle's queue, and `discardHandle` clears `currentHandleRef` BEFORE closing, so
-     * the handle's own `onClosed` does not mistake this deliberate close for a crash.
-     */
-    async function startRequestedReopen(reason: string, handle: SessionHandle): Promise<void> {
+    /** Runs a requested reopen. `reopening` is set first so nothing is pushed into the dying session's queue. */
+    function startRequestedReopen(reason: string): void {
         reopening = true;
         logger.info({ reason }, 'Reopening the session on request');
-        // Both taken BEFORE discardHandle, which clears currentQueue along with currentHandleRef and
-        // closes the session process the background tasks were running in.
-        const carryOver = currentQueue?.takePending() ?? [];
-        const backgroundTasks = runningBackgroundTaskDescriptions();
-        discardHandle(handle);
-        await reopenReplacementSession(
-            { why: `the host deliberately closed the previous session process to apply ${reason}`, backgroundTasks },
+        reopenInFlight = replaceSession(
+            { why: `the host deliberately closed the previous session process to apply ${reason}`, backgroundTasks: runningBackgroundTaskDescriptions() },
             undefined,
-            carryOver,
             'requested_reopen'
         );
     }
@@ -2377,8 +2309,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /**
      * Starts a pending controlled reopen if the session is idle and still needs one. Called from
-     * {@link requestReopen}, from {@link processQueue} — which is where the end of {@link open},
-     * every turn end and every completed reopen land — and from the recheck timer.
+     * {@link requestReopen}, from {@link processQueue} — which is where every completed open
+     * and every turn end land — and from the recheck timer.
      *
      * An idle session can still hold the reopen for its background work (#97; see
      * {@link reopenHoldUntil}): the recheck timer is then armed for the next boundary, and no new
@@ -2389,7 +2321,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function maybeStartRequestedReopen(): void {
         const pending = pendingReopen;
-        if(pending === undefined || currentTurn !== null || awaitingTurnEnd || shuttingDown || reopening) {
+        if(pending === undefined || currentTurn !== null || shuttingDown || reopening) {
             return;
         }
         clearReopenRecheck();
@@ -2400,9 +2332,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
             logger.debug({ reason: pending.reason }, 'Dropping a requested reopen an intervening open already satisfied');
             return;
         }
-        const handle = currentHandleRef;
-        if(handle === undefined) {
-            // Not open yet (or between handles); the end of open() calls back here.
+        if(currentHandleRef === undefined) {
+            // Not open yet; commitOpen calls back here.
             return;
         }
         const holdUntil = reopenHoldUntil(pending);
@@ -2419,7 +2350,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         warnIfReopenCutsWorkShort(pending);
         pendingReopen = undefined;
-        void trackReopen(startRequestedReopen(pending.reason, handle));
+        startRequestedReopen(pending.reason);
     }
 
     function requestReopen(reason: string): void {
@@ -2437,62 +2368,22 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Boot open (#98): each attempt builds its own bundle just before its query — `restart_resume`
+     * The start (#98): each attempt builds its own bundle just before its query — `restart_resume`
      * for the stored session, `fresh` for a fresh open or the fallback after that resume failed, so
-     * a brand-new transcript is never handed a resume-only bundle. Shutdown during any of it rejects
-     * rather than falling back (see {@link openForBoot}). Wrapped by {@link open}, which only
-     * records {@link bootPhase} around it.
-     */
-    async function openBoot(): Promise<{ sessionId: string, resumed: boolean }> {
-        const recovery = await runBootRecovery();
-        const stored = await resumeStore.load(role);
-        if(stored !== undefined) {
-            try {
-                const bundle = await buildBoundedBundle({ kind: 'restart_resume', cause: 'boot', ...recovery });
-                const { handle, sessionId } = await openForBoot(stored, openHandshakeText(true, bundle));
-                try {
-                    await finishOpen(sessionId, { outcome: 'resumed', cause: 'boot' });
-                } catch (finishError) {
-                    discardHandle(handle);
-                    throw finishError;
-                }
-                return { sessionId, resumed: true };
-            } catch (error) {
-                if(shuttingDown) {
-                    throw error;
-                }
-                logger.warn({ error }, 'Resuming the stored session failed; opening a fresh session');
-            }
-        }
-        const bundle = await buildBoundedBundle({ kind: 'fresh', cause: 'boot', ...recovery });
-        const { sessionId } = await openForBoot(undefined, openHandshakeText(false, bundle));
-        await finishOpen(sessionId, stored === undefined ? { outcome: 'fresh', cause: 'boot' } : { outcome: 'resume_fallback', cause: 'boot' });
-        return { sessionId, resumed: false };
-    }
-
-    /**
-     * {@link openBoot}, bracketed by the {@link bootPhase} bookkeeping {@link currentLifecycle}
-     * reads and by {@link booting}. `submit()` accepts work once `finishOpen` sets `opened`, before
-     * the session id is saved, but if that save fails a resumed session is discarded for a fresh
-     * one. So nothing submitted starts until the open has settled: it then runs on whichever
-     * session is current, stays held for a crash reopen still in flight, or, when neither is
-     * left, is rejected with the open's error.
+     * a brand-new transcript is never handed a resume-only bundle.
      */
     async function open(): Promise<{ sessionId: string, resumed: boolean }> {
         bootPhase = 'opening';
-        booting = true;
         try {
-            return await openBoot();
+            const recovery = runBootRecovery();
+            return await openResumeElseFresh({
+                cause:        'boot',
+                resumeId:     resumeStore.load(role),
+                handshakeFor: async resuming => openHandshakeText(resuming, await buildBoundedBundle({ kind: resuming ? 'restart_resume' : 'fresh', cause: 'boot', ...recovery })),
+            });
         } catch (error) {
             bootPhase = 'failed';
-            if(currentLifecycle() === 'failed') {
-                rejectAllHeld(toError(error, 'Conductor failed to open a session'));
-            }
             throw error;
-        } finally {
-            booting = false;
-            // Also starts a reopen requested during the open.
-            processQueue();
         }
     }
 
@@ -2548,7 +2439,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(shuttingDown) {
             return Promise.reject(new Error('Conductor is shutting down'));
         }
-        if(!opened) {
+        if(!lifecycleAcceptsWork(currentLifecycle())) {
             return Promise.reject(new Error('Conductor is not open'));
         }
         return new Promise<TurnResult>((resolve, reject) => {
@@ -2614,7 +2505,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             type:        'response_delivered', at:          now(), envelopeId, channelId:   outcome.channelId,
             messageIds:  outcome.disposition === 'sent' ? outcome.messageIds : [], disposition: outcome.disposition,
         });
-        await journal.flush();
         deliveryGuard.markDelivered(envelopeId);
         return { outcome: 'committed', disposition: outcome.disposition };
     }
@@ -2645,13 +2535,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * 2. `'closing'` — {@link shutdown} has begun. It can overtake a reopen still in flight, so
      *    it outranks `'reopening'`.
      * 3. `'reopening'` — a replacement for a session that went away is being opened.
-     * 4. `'open'` — a session handle is current AND the `opened` flag {@link submit} gates on is
-     *    set, so work can be owned. Both are needed: the handle alone is current from `system/init`
-     *    on, a few continuations before `finishOpen` sets `opened`, and reporting `'open'` in that
-     *    window would let a caller (the notification bridge) burn a dedupe key on a submit that
-     *    rejects; the flag alone is left stale by a failed resume's discarded handle. A fresh open
-     *    whose handle stayed live still reports `'open'` even if {@link open} then rejected (its
-     *    `resumeStore.save` failed), since `finishOpen` set the flag before that save.
+     * 4. `'open'` — a session is live, so work can be owned. {@link submit} reads the same answer,
+     *    so a caller that sees `'open'` (the notification bridge) never burns a dedupe key on a
+     *    submit that rejects.
      * 5. {@link bootPhase} — `'new'`, `'opening'`, or `'failed'` (the last open rejected with no
      *    live handle, or a reopen gave up). `'failed'` is recoverable: calling {@link open}
      *    again moves it back through `'opening'`.
@@ -2666,7 +2552,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(reopening) {
             return 'reopening';
         }
-        if(currentHandleRef !== undefined && opened) {
+        if(currentHandleRef !== undefined) {
             return 'open';
         }
         return bootPhase;
@@ -2707,10 +2593,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // A requested reopen still waiting for background work (#97) never starts now; drop its
         // recheck so no timer outlives the conductor. Nothing re-arms it once shuttingDown is set.
         clearReopenRecheck();
-        // Nothing still waiting in pendingQueue or for a retry will ever run — processQueue() now
-        // early-returns on shuttingDown forever — so settle those submit() promises now rather
-        // than leaving them pending for the life of the process.
+        // Nothing still waiting in pendingQueue, for a retry or for a reopen will ever run —
+        // processQueue() now early-returns on shuttingDown forever — so settle those submit()
+        // promises now rather than leaving them pending for the life of the process.
         rejectAllHeld(new Error('Conductor is shutting down'));
+        // Nothing can use a session that is still opening either. Its child ends here, because it
+        // may never answer, and the host can exit as soon as this shutdown resolves.
+        cancelAttempt?.();
 
         let deadlineTimer!: TimerHandle;
         const deadline = new Promise<void>((resolve) => {
@@ -2722,9 +2611,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
         });
 
         const graceful = (async (): Promise<void> => {
-            // A replacement handle may be seconds from existing; awaiting the latest reopen
-            // (inside the deadline race below) is what lets the final close find and close it.
-            // Settled when no reopen ever ran, or when the last one is already done.
+            // The latest reopen may still be building a boot bundle, which reads the host's
+            // storage; it opens nothing any more. Settled when no reopen ever ran, or when the
+            // last one is already done.
             await reopenInFlight;
             if(currentTurn !== null) {
                 await raceAgainstTimeout(waitForTurnEnd(), options.turnWaitMs);
@@ -2746,21 +2635,18 @@ export function createConductor(params: CreateConductorParams): Conductor {
         })();
 
         // Only the winner owns the terminal entries. A late interrupt, reopen or delivery can
-        // finish the wait above but cannot re-enter this path. Flush uses the SAME deadline.
+        // finish the wait above but cannot re-enter this path.
         await Promise.race([graceful, deadline]);
         if(currentSessionId !== undefined) {
             journal.append({ type: 'session_ended', at: now(), sessionId: currentSessionId });
         }
         journal.append({ type: 'shutdown', at: now() });
-        try {
-            await Promise.race([journal.flush(), deadline]);
-        } catch (error) {
-            logger.error({ error }, 'Conductor shutdown: journal flush failed');
-        }
         clock.clearTimer(deadlineTimer);
-        currentHandleRef?.close();
-        // Set before settling, so no frame the closed handle still forwards (see onFrame) can open
-        // or settle a turn after this point.
+        // Before settling, so nothing the closed session still sends can open or settle a turn, or
+        // write to the ledger or the journal, after this point.
+        if(currentHandleRef !== undefined) {
+            retireCurrentSession();
+        }
         closed = true;
         settleTurnCutOffByShutdown();
     }

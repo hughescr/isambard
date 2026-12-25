@@ -6,11 +6,13 @@
  * supplies a replay/ingress-gate {@link BootRecoveryAdapter}.
  *
  * Policy, per role:
- *  - conversation — opened first, under {@link CONDUCTOR_OPEN_TIMEOUT_MS}. A rejected or timed-out
+ *  - conversation — opened first. A rejected
  *    open logs and calls the injected `exit(1)`: there is no fallback agent to degrade to. Nothing
  *    restarts the process; that is done by hand. Perch is not attempted.
- *  - perch — opened next, under the same timeout. A failure logs and leaves perch disabled for the
+ *  - perch — opened next. A failure logs and leaves perch disabled for the
  *    rest of the process, with no restart and no retry.
+ *
+ * `Conductor.open()` limits the time of each attempt itself, so a child that hangs rejects too.
  *
  * A session that opened, went away later and could not be reopened takes the same path
  * ({@link SessionSupervisor.sessionLost}, #282), and its owner is told in Discord. The application
@@ -42,15 +44,6 @@ import {
 } from '@/agent';
 
 /**
- * Bound on how long one conductor `open()` may take before it is treated as failed. `open()` only
- * rejects on an explicit session-closed error — a wedged CLI child (hung auth prompt, stalled
- * network, never emitting an init frame) leaves it pending forever. Racing against this timeout
- * turns a hang into the same failure a rejection takes: `exit(1)` for the conversation session,
- * perch disabled for the perch session.
- */
-export const CONDUCTOR_OPEN_TIMEOUT_MS = 30_000;
-
-/**
  * How far back boot-time crash recovery reads a session journal — matches `Conductor`'s own
  * internal recovery window (P8). `Conductor.open()` computes and consumes its own
  * `RecoveryResult` internally without exposing it, so the boot sequence recomputes it from a
@@ -70,15 +63,13 @@ export interface CreateSessionSupervisorParams {
     conversation?:  SupervisedSession
     /** The perch session, when built (perch enabled). */
     perch?:         SupervisedSession
-    /** Per-open bound; defaults to {@link CONDUCTOR_OPEN_TIMEOUT_MS}. */
-    openTimeoutMs?: number
     /** Forwarded to every opened session's `shutdown()` — `config.session.shutdownTurnWaitMs`. */
     turnWaitMs:     number
     /** Bounds the whole cross-session shutdown — `config.session.shutdownDeadlineMs`. */
     deadlineMs:     number
     /** Replay durable notices through the live bridge after the conversation handshake. */
     replayNotices?: () => void
-    /** Wait for the host's already-stopped producers before flushing the shared journal. */
+    /** Wait for the host's already-stopped producers once the sessions have shut down. */
     joinProducers?: () => Promise<void>
     /** Stops live ingress; the shutdown's first step. */
     stopIngress:    () => void | Promise<void>
@@ -110,7 +101,7 @@ export interface SessionSupervisor {
 
 /**
  * Stop host ingress and start the shutdown budget before the conductors drain, but keep
- * outbound tools alive until their turns have finished. The shared flush, host and app
+ * outbound tools alive until their turns have finished. The session shutdown, host and app
  * fallback join the same work. With no host, the fallback starts the budget itself. At the
  * deadline it stops waiting but cancels nothing: work left behind may write to a closed store and
  * lose that write, so the next start can repeat it.
@@ -169,13 +160,13 @@ async function runWithin(run: () => Promise<unknown>, ms: number, message: strin
  * would otherwise hide every event since the previous process's last turn.
  * @returns A {@link BootRecoveryRuntime} for a host's {@link BootRecoveryAdapter}.
  */
-export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince' | 'flush'>, clock: Clock, logger: Pick<Logger, 'info'>, openingAt: Date): BootRecoveryRuntime {
+export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince'>, clock: Clock, logger: Pick<Logger, 'info'>, openingAt: Date): BootRecoveryRuntime {
     return {
         loadRecovery: async () => {
-            const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
+            const entries = journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
             return { recovery: computeRecovery(entries), knownAt: lastKnownAt(entries.filter(entry => entry.at < openingAt)) };
         },
-        runBoot: params => runBootSequence({ ...params, journal, logger }),
+        runBoot: params => runBootSequence({ ...params, logger }),
     };
 }
 
@@ -185,7 +176,7 @@ export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSin
  * @returns A {@link SessionSupervisor}.
  */
 export function createSessionSupervisor(params: CreateSessionSupervisorParams): SessionSupervisor {
-    const { conversation, perch, openTimeoutMs = CONDUCTOR_OPEN_TIMEOUT_MS, turnWaitMs, deadlineMs, stopIngress, stopApp, tellOwner, exit, clock, logger } = params;
+    const { conversation, perch, turnWaitMs, deadlineMs, stopIngress, stopApp, tellOwner, exit, clock, logger } = params;
 
     let openPromise: Promise<SessionOpenOutcome> | undefined;
     let shutdown: Shutdown | undefined;
@@ -210,13 +201,8 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
             });
             shutdown = createShutdown({
                 sessions,
-                journal: {
-                    flush: async () => {
-                        await params.joinProducers?.();
-                        await Promise.allSettled(opened.map(({ session }) => session.journal.flush()));
-                    },
-                },
-                stopIngress: async () => {
+                joinProducers: params.joinProducers,
+                stopIngress:   async () => {
                     await stopIngress();
                     for(const session of sessions) {
                         session.start();
@@ -248,7 +234,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         if(conversation && !signal.aborted) {
             const openingAt = new Date(clock.now());
             try {
-                await runWithin(() => conversation.conductor.open(), openTimeoutMs, 'conductor.open() timed out', clock);
+                await conversation.conductor.open();
             } catch (err) {
                 logger.error({ error: errorText(err), msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
                 exit(1);
@@ -264,7 +250,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         let perchState: SessionOpenOutcome['perch'] = 'absent';
         if(perch && !signal.aborted) {
             try {
-                await runWithin(() => perch.conductor.open(), openTimeoutMs, 'perch conductor.open() timed out', clock);
+                await perch.conductor.open();
                 perchState = 'open';
                 opened.push({ name: 'perch', session: perch });
             } catch (err) {

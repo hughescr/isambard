@@ -88,7 +88,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
                 resetAll:               mock(() => undefined),
             },
             deliveryGuard:    { alreadyDelivered: mock(() => false), markDelivered: mock(() => undefined) },
-            journal:          { append: mock(() => undefined), flush: mock(() => Promise.resolve()), readSince: mock(() => Promise.resolve([])) },
+            journal:          { append: mock(() => undefined), readSince: mock(() => []) },
             inboxManager:     { recordHandled: mock(() => Promise.resolve()) },
             envelopeProvider: {
                 resolveNames:    mock(() => Promise.resolve({ channelName: 'general', authorName: 'craig', isDM: false })),

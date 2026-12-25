@@ -170,14 +170,12 @@ function turnPrompts(instance: FakeQuery): SDKUserMessage[] {
  * A {@link SessionQueryFn} whose query yields `system/init` and then, one microtask later, the
  * bare result acknowledging the handshake (echoing its wire uuid, carrying `totalCostUsd`) — the
  * tightest ordering the real CLI can produce when both lines land in one stdout read, and one
- * {@link FakeQuery}'s async-generator iterator is too slow to reproduce. `ackRead()` reports
- * whether the session has read the acknowledgement's echo yet (the queue's claim reads it first).
+ * {@link FakeQuery}'s async-generator iterator is too slow to reproduce.
  * Only the first query opened behaves this way; later ones go to `later` when given.
  */
-function initThenAckQueryFn(sessionId: string, totalCostUsd: number, later?: SessionQueryFn): { queryFn: SessionQueryFn, ackRead: () => boolean } {
-    let read = false;
+function initThenAckQueryFn(sessionId: string, totalCostUsd: number, later?: SessionQueryFn): SessionQueryFn {
     let calls = 0;
-    const queryFn: SessionQueryFn = (params) => {
+    return (params) => {
         calls += 1;
         if(calls > 1 && later !== undefined) {
             return later(params);
@@ -195,16 +193,7 @@ function initThenAckQueryFn(sessionId: string, totalCostUsd: number, later?: Ses
                     });
                 }
                 if(step === 2 && handshake !== undefined) {
-                    const echo = frames.echoOf(handshake);
-                    const ack = frames.bareResult({ total_cost_usd: totalCostUsd, user_message_uuid: echo.user_message_uuid });
-                    Object.defineProperty(ack, 'user_message_uuids', {
-                        enumerable: true,
-                        get:        () => {
-                            read = true;
-                            return echo.user_message_uuids;
-                        },
-                    });
-                    return Promise.resolve({ done: false, value: ack });
+                    return Promise.resolve({ done: false, value: frames.bareResult({ total_cost_usd: totalCostUsd, ...frames.echoOf(handshake) }) });
                 }
                 // Parks for good: this query simply stays open with nothing more to say.
                 return new Promise<IteratorResult<SDKMessage>>(() => {
@@ -221,7 +210,6 @@ function initThenAckQueryFn(sessionId: string, totalCostUsd: number, later?: Ses
             [Symbol.asyncIterator]: () => iterator,
         };
     };
-    return { queryFn, ackRead: () => read };
 }
 
 describe('createConductor', () => {
@@ -240,12 +228,12 @@ describe('createConductor', () => {
             expect(h.journal.byKind('session_opened')).toEqual([
                 { type: 'session_opened', at: expect.any(Date), role: 'conversation', sessionId: 'sess-fresh', outcome: 'fresh', cause: 'boot' },
             ]);
-            await expect(h.resumeStore.load('conversation')).resolves.toBe('sess-fresh');
+            expect(h.resumeStore.load('conversation')).toBe('sess-fresh');
         });
 
         it('with a stored resume id: passes it to buildOptions and journals outcome resumed with cause boot', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
             const buildOptions = jest.fn<CreateConductorParams['buildOptions']>().mockReturnValue({});
             const h2 = build({ buildOptions, resumeStore: h.resumeStore });
 
@@ -260,7 +248,7 @@ describe('createConductor', () => {
 
         it('resume attempt failing immediately falls back to a fresh open journaled as outcome resume_fallback with cause boot', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
             const resumeError = new Error('resume rejected by CLI');
 
             const openPromise = h.conductor.open();
@@ -278,31 +266,6 @@ describe('createConductor', () => {
             expect(h.logger.warn).toHaveBeenCalledWith(
                 { error: resumeError },
                 'Resuming the stored session failed; opening a fresh session'
-            );
-        });
-
-        it('a resume that opens a live handle but whose finishOpen rejects discards that handle before falling back to a fresh session — no leaked concurrent session', async () => {
-            const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
-
-            const openPromise = h.conductor.open();
-            await flush();
-            h.instances[0].emit(frames.init('sess-old')); // the resume "opens" (a live handle exists)...
-            await flush();
-
-            // ...but finishOpen's resumeStore.save() rejects, so the resumed handle must be
-            // closed rather than left running alongside the fresh fallback handle.
-            expect(h.instances[0].closeCalls).toBe(1);
-
-            h.resumeStore.scriptSaveRejection(undefined);
-            expect(h.instances).toHaveLength(2);
-            h.instances[1].emit(frames.init('sess-new'));
-            const result = await openPromise;
-
-            expect(result).toEqual({ sessionId: 'sess-new', resumed: false });
-            expect(h.journal.byKind('session_opened').at(-1)).toEqual(
-                { type: 'session_opened', at: expect.any(Date), role: 'conversation', sessionId: 'sess-new', outcome: 'resume_fallback', cause: 'boot' }
             );
         });
 
@@ -333,7 +296,7 @@ describe('createConductor', () => {
                     return 'while you were away';
                 }),
             });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             await expect(openWith(h, 'sess-old')).resolves.toEqual({ sessionId: 'sess-old', resumed: true });
 
@@ -357,7 +320,7 @@ describe('createConductor', () => {
 
         it('a boot open whose resume fails builds a FRESH bundle for the fallback, and the fallback handshake carries it rather than the restart_resume text', async () => {
             const h = build({ buildBootBundle: jest.fn(({ kind }: { kind: string }) => `bundle for ${kind}`) });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openPromise = h.conductor.open();
             await flush();
@@ -403,7 +366,7 @@ describe('createConductor', () => {
 
         it('an empty restart_resume bundle falls back to the bare resume marker', async () => {
             const h = build({ buildBootBundle: jest.fn(() => '') });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             await openWith(h, 'sess-old');
 
@@ -412,7 +375,7 @@ describe('createConductor', () => {
 
         it('a resumed open with no boot bundle says "Session resumed", and the fresh fallback after a failed resume says "Session opened"', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openPromise = h.conductor.open();
             await flush();
@@ -510,54 +473,35 @@ describe('createConductor', () => {
             await expect(openPromise).rejects.toThrow(new Error('Session closed before it opened'));
         });
 
-        it('a submit() after a failed resume\'s finishOpen discarded its handle and the fresh fallback failed too trips the beginTurn invariant', async () => {
+        it('rejects a submit() after the resume and the fresh fallback have both failed', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
-
+            h.resumeStore.save('conversation', 'sess-old');
             const openPromise = h.conductor.open();
             await flush();
-            h.instances[0].emit(frames.init('sess-old')); // the resume "opens" (a live handle exists)...
+            h.instances[0].fail(new Error('resume failed'));
             await flush();
-
-            // ...but finishOpen's resumeStore.save() rejects, discarding the resumed handle — opened
-            // is already true (set synchronously inside finishOpen before its rejecting await), so
-            // submit() no longer rejects with "not open", yet currentQueue/currentHandleRef stay
-            // undefined once the fresh fallback has failed as well.
-            expect(h.instances[0].closeCalls).toBe(1);
             h.instances[1].fail(new Error('fresh fallback failed'));
             await expect(openPromise).rejects.toThrow('fresh fallback failed');
 
-            await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow(
-                new Error('Invariant violated in conductor.beginTurn: called before open() assigned currentQueue — every call site (processQueue, submitCompact) only runs once opened is true')
-            );
+            await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow(new Error('Conductor is not open'));
         });
 
-        it('a result frame arriving on the discarded handle during the resume-fallback gap surfaces "Conductor has no active session" from getContextUsage via the compaction guard', async () => {
+        it('polls no usage when the frame that ends a turn has already replaced the session', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
+            await openWith(h);
+            const unsubscribe = h.ledgerStore.subscribe(() => {
+                unsubscribe();
+                h.conductor.requestReopen('an identity change');
+            });
 
-            const openPromise = h.conductor.open();
-            await flush();
-            h.instances[0].emit(frames.init('sess-old'));
-            await flush();
-            expect(h.instances[0].closeCalls).toBe(1); // resumed handle discarded; currentHandleRef/currentQueue are now undefined
-
-            // A frame from the now-discarded handle still flows through onFrame -> afterResult ->
-            // guard.onTurnEnd(), since openWithHandle's onFrame callback calls the conductor's frame
-            // handler unconditionally, regardless of whether this handle is still "current".
-            h.instances[0].emit(frames.resultSuccess());
+            h.instances[0].emit(frames.resultSuccess({ total_cost_usd: 1 }));
             await flush();
 
+            expect(h.instances).toHaveLength(2);
             expect(h.logger.warn).toHaveBeenCalledWith(
-                { error: expect.objectContaining({ message: 'Conductor has no active session' }) },
-                expect.any(String)
+                { error: new Error('Conductor has no active session') },
+                'Compaction guard: getContextUsage rejected'
             );
-
-            h.resumeStore.scriptSaveRejection(undefined);
-            h.instances[1].emit(frames.init('sess-new'));
-            await openPromise;
         });
 
         it('the compaction guard\'s usage poll asks the live session for the summary detail level', async () => {
@@ -1092,7 +1036,7 @@ describe('createConductor', () => {
 
             it('is not treated as a turn result: no ledger dispatch, no compaction poll, and the fresh fallback still opens', async () => {
                 const h = build();
-                await h.resumeStore.save('conversation', 'sess-old');
+                h.resumeStore.save('conversation', 'sess-old');
                 h.ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: 0.4, at: new Date(0) });
                 const dispatch = jest.spyOn(h.ledgerStore, 'dispatch');
 
@@ -1135,7 +1079,7 @@ describe('createConductor', () => {
         describe('the acknowledgement\'s running cost total', () => {
             it('restores a resumed session\'s cost baseline before its first turn', async () => {
                 const h = build();
-                await h.resumeStore.save('conversation', 'sess-old');
+                h.resumeStore.save('conversation', 'sess-old');
                 await openWith(h, 'sess-old');
                 expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0);
 
@@ -1152,7 +1096,7 @@ describe('createConductor', () => {
 
             it('restores the baseline even when the acknowledgement lands after a turn has begun', async () => {
                 const h = build();
-                await h.resumeStore.save('conversation', 'sess-old');
+                h.resumeStore.save('conversation', 'sess-old');
                 await openWith(h, 'sess-old');
                 const submitted = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
                 await flush();
@@ -1168,24 +1112,17 @@ describe('createConductor', () => {
                 expect(h.ledgerStore.get().cost).toEqual({ cumulativeUsd: 0.0320696 });
             });
 
-            it('an acknowledgement that lands before open() has journaled session_opened is applied after it, not wiped by its reset', async () => {
-                const burst = initThenAckQueryFn('sess-old', 0.030103);
-                const h = build({ queryFn: burst.queryFn });
-                await h.resumeStore.save('conversation', 'sess-old');
+            it('an acknowledgement in the same read as system/init is applied after session_opened, not wiped by its reset', async () => {
+                const h = build({ queryFn: initThenAckQueryFn('sess-old', 0.030103) });
+                h.resumeStore.save('conversation', 'sess-old');
                 const events: string[] = [];
-                const acknowledgedBeforeSessionOpened: boolean[] = [];
                 h.ledgerStore.subscribe((_ledger, event) => {
                     events.push(event.type);
-                    if(event.type === 'session_opened') {
-                        acknowledgedBeforeSessionOpened.push(burst.ackRead());
-                    }
                 });
 
                 await h.conductor.open();
                 await flush();
 
-                // The witness that this test exercises the ordering it names.
-                expect(acknowledgedBeforeSessionOpened).toEqual([true]);
                 expect(events.filter(type => type === 'session_opened' || type === 'cost_baseline')).toEqual(['session_opened', 'cost_baseline']);
                 expect(h.ledgerStore.get().cost.cumulativeUsd).toBeCloseTo(0.030103, 10);
             });
@@ -1225,7 +1162,7 @@ describe('createConductor', () => {
                 h.ledgerStore.subscribe((_ledger, event) => {
                     costEvents.push(event.type);
                 });
-                await h.resumeStore.save('conversation', 'sess-old');
+                h.resumeStore.save('conversation', 'sess-old');
                 await openWith(h, 'sess-old');
                 h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 0.1 });
                 await flush();
@@ -1253,9 +1190,8 @@ describe('createConductor', () => {
 
             it('an early acknowledgement is applied once: a later reopen does not re-apply it over the replacement\'s reset', async () => {
                 const fake = fakeQueryFn();
-                const burst = initThenAckQueryFn('sess-old', 0.030103, fake.queryFn);
-                const h = build({ queryFn: burst.queryFn });
-                await h.resumeStore.save('conversation', 'sess-old');
+                const h = build({ queryFn: initThenAckQueryFn('sess-old', 0.030103, fake.queryFn) });
+                h.resumeStore.save('conversation', 'sess-old');
                 await h.conductor.open();
                 await flush();
                 expect(h.ledgerStore.get().cost.cumulativeUsd).toBeCloseTo(0.030103, 10);
@@ -2189,7 +2125,7 @@ describe('createConductor', () => {
             expect(result.envelopeId).toBe(humanEnvelope.id);
         });
 
-        it('the continuation note keeps its place at the front when another human envelope arrives while the interrupted turn is still being checked for compaction', async () => {
+        it('the continuation note starts as soon as the interrupted turn ends, ahead of the human envelopes and without waiting for the compaction check', async () => {
             const h = build();
             await openWith(h);
             h.instances[0].emit(frames.assistantText('composing a reply'));
@@ -2201,7 +2137,7 @@ describe('createConductor', () => {
             const usage = h.instances[0].deferContextUsage();
             h.instances[0].emit(frames.resultInterrupted());
             await flush();
-            expect(h.journal.byKind('envelope_submitted')).toEqual([]);
+            expect(h.journal.byKind('envelope_submitted').map(entry => entry.kind)).toEqual(['continuation']);
 
             const second = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-2') });
             await flush();
@@ -2517,35 +2453,6 @@ describe('createConductor', () => {
             await shutdownPromise;
         });
 
-        it('submitCompact() rejects "Conductor is reopening its session" while a mid-life reopen is in flight, surfaced via the guard\'s submitCompact-rejected log', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            const pendingSave = deferred<undefined>();
-            jest.spyOn(h.resumeStore, 'save').mockReturnValue(pendingSave.promise);
-
-            h.instances[0].fail(new Error('worker crashed')); // handleMidLifeClosed sets reopening = true
-            await flush();
-            expect(h.instances).toHaveLength(2);
-
-            // The replacement settles on init, but its finishOpen is still awaiting the resume-store
-            // save, so `reopening` stays true. A result frame from it now (a pre-init one would be
-            // dropped as a failed resume's) drives afterResult() -> guard.onTurnEnd() ->
-            // submitCompact() while the reopen is still in flight.
-            h.instances[1].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.instances[1].emit(frames.resultSuccess());
-            await flush();
-
-            expect(h.logger.warn).toHaveBeenCalledWith(
-                { error: expect.objectContaining({ message: 'Conductor is reopening its session' }) },
-                expect.any(String)
-            );
-
-            pendingSave.resolve(undefined);
-            await flush();
-        });
-
         it('submitCompact() falls back to "submitCompact failed" when a non-Error is thrown while starting the /compact turn', async () => {
             const h = build();
             await openWith(h);
@@ -2786,7 +2693,7 @@ describe('createConductor', () => {
             expect(h.journal.byKind('compaction_completed')).toEqual([]);
         });
 
-        it('does not spuriously open a notification turn for a frame arriving while the compaction guard is still deciding (one-turn invariant)', async () => {
+        it('a spontaneous turn that starts while the turn-end usage poll is in flight keeps running, and the skipped compaction starts at its end (one-turn invariant)', async () => {
             const h = build();
             await openWith(h);
             const deferredUsage = h.instances[0].deferContextUsage();
@@ -2794,23 +2701,18 @@ describe('createConductor', () => {
             await flush();
 
             h.instances[0].emit(frames.resultSuccess());
-            await flush();
-            // afterResult() has nulled currentTurn and is now blocked inside guard.onTurnEnd(),
-            // awaiting a getContextUsage() call that will not resolve until we say so below.
+            await firstResult;
 
-            // A frame arriving in exactly this window must not be allowed to spontaneously open a
-            // 'notification' turn — beginTurn (driven from inside this very onTurnEnd call, once
-            // it resolves and decides to submit /compact) would silently clobber it, violating the
-            // one-turn invariant with nothing ever settling the clobbered turn's tracker.
             h.instances[0].emit(frames.assistantText('stray frame racing the compaction decision'));
             await flush();
-
-            expect(h.conductor.status().turn).toBeNull();
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'notification' });
 
             deferredUsage.resolve(frames.contextUsage({ percentage: 60 }));
             await flush();
-            await firstResult;
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'notification' });
 
+            h.instances[0].emit(frames.resultSuccess());
+            await flush();
             expect(h.conductor.status().turn).toMatchObject({ kind: 'compact' });
 
             h.instances[0].emit(frames.resultSuccess());
@@ -2843,7 +2745,7 @@ describe('createConductor', () => {
             expect(h.journal.byKind('compaction_started')).toHaveLength(1);
         });
 
-        it('an envelope held behind a requested reopen during the turn-end usage poll also defers the compaction', async () => {
+        it('a reopen requested during the turn-end usage poll starts at once and holds new envelopes, and the late usage answer starts no compaction', async () => {
             const h = build();
             await openWith(h);
             const usage = h.instances[0].deferContextUsage();
@@ -3196,174 +3098,385 @@ describe('createConductor', () => {
         });
     });
 
-    describe('work submitted while open() is still saving the session id', () => {
-        /** Resumes `sess-1` at boot as far as `system/init`, with the save of its id still pending. Later saves succeed. */
-        async function resumeWithSavePending(): Promise<{ h: Harness, opening: Promise<unknown>, save: ReturnType<typeof deferred<undefined>> }> {
-            const h = build();
-            await h.resumeStore.save('conversation', 'sess-1');
-            const save = deferred<undefined>();
-            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
-            const opening = h.conductor.open().catch((error: unknown) => error);
-            await flush();
-            h.instances[0].emit(frames.init('sess-1'));
-            await flush();
-            return { h, opening, save };
+    describe('one attempt to open a session (#303)', () => {
+        const LIMIT_MS = 30_000;
+        const TIMED_OUT = 'The session did not start within 30000 ms';
+
+        /** Settles into the outcome of `promise`, readable without waiting for it. */
+        function track(promise: Promise<unknown>): { outcome: unknown } {
+            const tracked: { outcome: unknown } = { outcome: 'pending' };
+            void (async () => {
+                try {
+                    tracked.outcome = await promise;
+                } catch (error) {
+                    tracked.outcome = error;
+                }
+            })();
+            return tracked;
         }
 
-        function submitText(h: Harness, text: string, signal?: AbortSignal): Promise<unknown> {
-            return h.conductor.submit(discordEnvelope({ text }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1'), signal })
-                .catch((error: unknown) => error);
+        function submitText(h: Harness, text = 'hello'): { outcome: unknown } {
+            return track(h.conductor.submit(discordEnvelope({ text }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }));
         }
 
         function promptTexts(instance: FakeQuery): unknown[] {
             return turnPrompts(instance).map(prompt => prompt.message.content);
         }
 
-        it('is held until the save succeeds, then runs on the opened session', async () => {
-            const { h, opening, save } = await resumeWithSavePending();
-            const outcome = submitText(h, 'message A');
-            await flush();
-            expect(promptTexts(h.instances[0])).toEqual([]);
-            expect(h.conductor.status()).toMatchObject({ lifecycle: 'open', turn: null, queueLength: 1 });
-
-            save.resolve(undefined);
-            await opening;
-            await flush();
-
-            expect(promptTexts(h.instances[0])).toEqual([[{ type: 'text', text: 'message A' }]]);
-            h.instances[0].emit(frames.resultSuccess({ result: 'answer A' }));
-            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer A' });
-        });
-
-        it('runs once each, in order, on the fresh session when the save fails and the resume is discarded', async () => {
-            const { h, opening, save } = await resumeWithSavePending();
-            const first = submitText(h, 'message A');
-            const second = submitText(h, 'message B');
-            await flush();
-            save.reject(new Error('database is locked'));
-            await flush();
-            h.instances[1].emit(frames.init('sess-2'));
-            expect(await opening).toEqual({ sessionId: 'sess-2', resumed: false });
-            await flush();
-
-            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message A' }]]);
-            h.instances[1].emit(frames.resultSuccess({ result: 'answer A' }));
-            expect(await first).toMatchObject({ status: 'completed', response: 'answer A', sessionId: 'sess-2' });
-            await flush();
-            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
-            expect(await second).toMatchObject({ status: 'completed', response: 'answer B' });
-
-            expect(promptTexts(h.instances[0])).toEqual([]);
-            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message A' }], [{ type: 'text', text: 'message B' }]]);
-        });
-
-        it('is withdrawn by an abort between the discarded resume and the fresh session, and later submits still run', async () => {
-            const { h, save } = await resumeWithSavePending();
-            const controller = new AbortController();
-            const withdrawn = submitText(h, 'message A', controller.signal);
-            await flush();
-            save.reject(new Error('database is locked'));
-            await flush();
-            controller.abort();
-            const later = submitText(h, 'message B');
-            h.instances[1].emit(frames.init('sess-2'));
-            await flush();
-
-            expect(await withdrawn).toMatchObject({ status: 'withdrawn', cancellationSource: 'caller_signal' });
-            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message B' }]]);
-            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
-            expect(await later).toMatchObject({ status: 'completed', response: 'answer B' });
-        });
-
-        it('is rejected with the open\'s own error, clearing its abort listener, when the fresh session cannot open either', async () => {
-            const { h, opening, save } = await resumeWithSavePending();
-            const controller = new AbortController();
-            const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
-            const outcome = submitText(h, 'message A', controller.signal);
-            save.reject(new Error('database is locked'));
-            await flush();
-            h.instances[1].fail(new Error('fresh open failed'));
-
-            expect(await opening).toEqual(new Error('fresh open failed'));
-            expect(await outcome).toEqual(new Error('fresh open failed'));
-            expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
-            expect(h.conductor.status()).toMatchObject({ lifecycle: 'failed', queueLength: 0 });
-        });
-
-        it('is rejected with a fallback error when the fresh open throws something that is not an Error', async () => {
-            const h = build({
-                buildOptions: (resume) => {
-                    if(resume === undefined) {
-                        throw { nonError: true };
-                    }
-                    return { resume };
-                },
-            });
-            await h.resumeStore.save('conversation', 'sess-1');
-            const save = deferred<undefined>();
-            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
-            const opening = h.conductor.open().catch((error: unknown) => error);
-            await flush();
-            h.instances[0].emit(frames.init('sess-1'));
-            await flush();
-            const outcome = submitText(h, 'message A');
-            save.reject(new Error('database is locked'));
-
-            expect(await opening).toEqual({ nonError: true });
-            expect(await outcome).toEqual(new Error('Conductor failed to open a session'));
-        });
-
-        it('runs on a fresh session that stayed live although saving its own id failed', async () => {
+        it('ends its child process and fails when the session does not start within 30 seconds', async () => {
             const h = build();
-            const save = deferred<undefined>();
-            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
-            const opening = h.conductor.open().catch((error: unknown) => error);
+            const opening = track(h.conductor.open());
             await flush();
-            h.instances[0].emit(frames.init('sess-1'));
+            h.clock.advance(LIMIT_MS - 1);
             await flush();
-            const outcome = submitText(h, 'message A');
-            save.reject(new Error('database is locked'));
-            expect(await opening).toEqual(new Error('database is locked'));
+            expect([opening.outcome, h.instances[0].closeCalls]).toEqual(['pending', 0]);
+
+            h.clock.advance(1);
             await flush();
 
-            h.instances[0].emit(frames.resultSuccess({ result: 'answer A' }));
-            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer A' });
+            expect(opening.outcome).toEqual(new Error(TIMED_OUT));
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1]);
+            expect(h.conductor.status().lifecycle).toBe('failed');
+            expect(h.clock.pending()).toBe(0);
         });
 
-        it('survives a crash of the resumed session followed by the failed save, and runs exactly once', async () => {
-            const { h, opening, save } = await resumeWithSavePending();
-            h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            const outcome = submitText(h, 'message B');
-            save.reject(new Error('database is locked'));
-            await flush();
-            // Both the crash's own resume (1) and open()'s fresh fallback (2) are now in flight.
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.instances[2].emit(frames.init('sess-2'));
-            await opening;
+        it('stops the time limit once the session has started', async () => {
+            const h = build();
+            await openWith(h);
+            expect(h.clock.pending()).toBe(0);
+            h.clock.advance(LIMIT_MS);
             await flush();
 
-            h.instances[2].emit(frames.resultSuccess({ result: 'answer B' }));
-            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer B' });
-            expect(h.instances.map(instance => promptTexts(instance))).toEqual([[], [], [[{ type: 'text', text: 'message B' }]]]);
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([0]);
+            expect(h.conductor.status().lifecycle).toBe('open');
         });
 
-        it('stays held for a crash reopen still in flight when the open itself gives up', async () => {
-            const { h, opening, save } = await resumeWithSavePending();
+        it('opens a fresh session after a resume that never starts, and ignores the late start of the resumed one', async () => {
+            const h = build();
+            h.resumeStore.save('conversation', 'sess-old');
+            const opening = track(h.conductor.open());
+            await flush();
+            h.clock.advance(LIMIT_MS);
+            await flush();
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 0]);
+
+            h.instances[0].emit(frames.init('sess-old'));
+            await flush();
+            expect(opening.outcome).toBe('pending');
+            // The fresh attempt has 30 seconds of its own.
+            h.clock.advance(LIMIT_MS - 1);
+            h.instances[1].emit(frames.init('sess-new'));
+            await flush();
+
+            expect(opening.outcome).toEqual({ sessionId: 'sess-new', resumed: false });
+            expect(h.journal.byKind('session_opened')).toEqual([
+                { type: 'session_opened', at: expect.any(Date), role: 'conversation', sessionId: 'sess-new', outcome: 'resume_fallback', cause: 'boot' },
+            ]);
+            expect(h.resumeStore.load('conversation')).toBe('sess-new');
+            expect(h.clock.pending()).toBe(0);
+        });
+
+        it('ends the child of an attempt whose stream stops before the session starts', async () => {
+            const h = build();
+            const opening = track(h.conductor.open());
+            await flush();
+            h.instances[0].end();
+            await flush();
+
+            expect(opening.outcome).toEqual(new Error('Session closed before it opened'));
+            expect(h.instances[0].closeCalls).toBe(1);
+            expect(h.clock.pending()).toBe(0);
+        });
+
+        it.each([
+            ['a crash', (h: Harness): void => { h.instances[0].fail(new Error('worker crashed')); }],
+            ['a requested reopen', (h: Harness): void => { h.conductor.requestReopen('an identity change'); }],
+        ])('gives up after %s when neither replacement starts, and rejects the work that waited', async (_name, takeAway) => {
+            const onSessionLost = jest.fn();
+            const h = build({ onSessionLost });
+            await openWith(h);
+            takeAway(h);
+            await flush();
+            const waiting = submitText(h);
+            h.clock.advance(LIMIT_MS);
+            await flush();
+            expect(waiting.outcome).toBe('pending');
+            h.clock.advance(LIMIT_MS);
+            await flush();
+
+            expect(waiting.outcome).toEqual(new Error(TIMED_OUT));
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1, 1]);
+            expect(onSessionLost).toHaveBeenCalledTimes(1);
+            expect(h.clock.pending()).toBe(0);
+        });
+
+        it('rejects the turn that a crash interrupted when neither replacement starts', async () => {
+            const h = build();
+            await openWith(h);
+            const running = submitText(h);
+            await flush();
             h.instances[0].fail(new Error('worker crashed'));
             await flush();
-            const outcome = submitText(h, 'message B');
-            save.reject(new Error('database is locked'));
+            h.clock.advance(LIMIT_MS);
+            await flush();
+            h.clock.advance(LIMIT_MS);
+            await flush();
+
+            expect(running.outcome).toEqual(new Error(TIMED_OUT));
+        });
+
+        it('starts no reopen after giving up, although one is requested', async () => {
+            const h = build();
+            await openWith(h);
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].fail(new Error('resume failed'));
             await flush();
             h.instances[2].fail(new Error('fresh open failed'));
-            expect(await opening).toEqual(new Error('fresh open failed'));
-            expect(h.conductor.status()).toMatchObject({ lifecycle: 'reopening', queueLength: 1 });
+            await flush();
+            h.conductor.requestReopen('an identity change');
+            await flush();
+
+            expect(h.instances).toHaveLength(3);
+            expect(h.conductor.status().lifecycle).toBe('failed');
+        });
+
+        it('keeps the session, and only logs, when its id cannot be saved at the start', async () => {
+            const h = build();
+            const failure = new Error('database is locked');
+            h.resumeStore.scriptSaveFailure(failure);
+
+            await expect(openWith(h, 'sess-1')).resolves.toEqual({ sessionId: 'sess-1', resumed: false });
+            const turn = submitText(h);
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+
+            expect(turn.outcome).toMatchObject({ status: 'completed', response: 'answer' });
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([0]);
+            expect(h.logger.error.mock.calls).toEqual([[{ error: failure }, 'Could not save the session id; the next start may resume an older session']]);
+        });
+
+        it('keeps the replacement when its id cannot be saved, and runs the turn that waited for it', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.resumeStore.scriptSaveFailure(new Error('database is locked'));
+            const turn = submitText(h);
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+
+            expect(turn.outcome).toMatchObject({ status: 'completed', response: 'answer' });
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 0]);
+        });
+
+        it('starts one replacement for a session that dies as it starts, and keeps what waited for it', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const turn = submitText(h, 'the interrupted turn');
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            const noticeRead = jest.fn();
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'the notice' }), noticeRead);
+            h.instances[1].emit(frames.init('sess-1'));
+            h.instances[1].fail(new Error('the replacement died at once'));
+            await flush();
+            expect(h.instances).toHaveLength(3);
+            expect(h.conductor.status().lifecycle).toBe('reopening');
+
+            h.instances[2].emit(frames.init('sess-1'));
+            await flush();
+            expect(promptTexts(h.instances[2])).toEqual([[{ type: 'text', text: 'the notice' }], [{ type: 'text', text: 'the interrupted turn' }]]);
+            h.instances[2].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+            expect(turn.outcome).toMatchObject({ status: 'completed', response: 'answer' });
+        });
+
+        it('drops what a session still sends after it was replaced', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.conductor.requestReopen('an identity change');
+            await flush();
+            h.instances[0].emit(frames.assistantText('too late'));
+            await flush();
+            expect(h.conductor.status().turn).toBeNull();
 
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
-            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
-            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer B' });
+            h.instances[0].emit(frames.assistantText('later still'));
+            await flush();
+            expect(h.conductor.status().turn).toBeNull();
+            expect(h.ledgerStore.get().turn).toBeNull();
+        });
+
+        it.each([
+            ['a wake', (h: Harness): void => { h.conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'photos done' }); }],
+            ['a peer message', (h: Harness): void => { h.conductor.adoptPeerTurn(peerEnvelope()); }],
+        ])('forgets %s that the replaced session announced and never started', async (_name, announce) => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            announce(h);
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[1].emit(frames.assistantText('something else'));
+            await flush();
+
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'notification', envelopeId: undefined });
+        });
+
+        it('starts a queued turn, and a requested reopen, while a usage query is unanswered', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.instances[0].deferContextUsage();
+            const first = submitText(h, 'one');
+            const second = track(h.conductor.submit(catchupEnvelope({ text: 'two' }), { priority: 'normal' }));
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer one' }));
+            await flush();
+            expect(first.outcome).toMatchObject({ status: 'completed', response: 'answer one' });
+            expect(promptTexts(h.instances[0])).toEqual([[{ type: 'text', text: 'one' }], [{ type: 'text', text: 'two' }]]);
+
+            h.conductor.requestReopen('an identity change');
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer two' }));
+            await flush();
+            expect(second.outcome).toMatchObject({ status: 'completed', response: 'answer two' });
+            expect(h.instances).toHaveLength(2);
+        });
+
+        it('ignores a usage answer that arrives after its session was replaced', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const usage = h.instances[0].deferContextUsage();
+            submitText(h);
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+            h.conductor.requestReopen('an identity change');
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            usage.resolve(frames.contextUsage({ percentage: 95 }));
+            await flush();
+
+            expect(h.ledgerStore.get().context.percentage).toBe(0);
+            expect(promptTexts(h.instances[1])).toEqual([]);
+        });
+
+        it.each([
+            ['the usage answer', 'context_usage_polled', []],
+            ['the start of a compaction', 'compaction_started', ['submit-rejected']],
+        ] as const)('starts no /compact turn when a listener to %s requests a reopen, and runs the next turn on the replacement', async (_name, eventType, failures) => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 95 }));
+            h.ledgerStore.subscribe((_ledger, event) => {
+                if(event.type === eventType) {
+                    h.conductor.requestReopen('an identity change');
+                }
+            });
+            submitText(h, 'one');
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+            expect(h.instances).toHaveLength(2);
+            expect(h.conductor.status().turn).toBeNull();
+            expect(h.journal.byKind('compaction_started')).toEqual([]);
+            expect(h.journal.byKind('compaction_failed').map(entry => entry.error)).toEqual([...failures]);
+            expect(h.logger.warn.mock.calls.map(([fields]) => (fields as { error: Error }).error.message)).toEqual(failures.map(() => 'Conductor has no active session'));
+
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            const next = submitText(h, 'two');
+            await flush();
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer two' }));
+            await flush();
+            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'two' }]]);
+            expect(next.outcome).toMatchObject({ status: 'completed', response: 'answer two' });
+        });
+
+        it('ignores a usage answer, a frame and an acknowledgement that arrive after shutdown', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const usage = h.instances[0].deferContextUsage();
+            submitText(h);
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer' }));
+            await flush();
+            await h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            const ledger = h.ledgerStore.get();
+            const entries = [...h.journal.entries()];
+            expect(entries.at(-1)?.type).toBe('shutdown');
+
+            usage.resolve(frames.contextUsage({ percentage: 95 }));
+            h.instances[0].emit(frames.assistantText('too late'));
+            h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 7 });
+            await flush();
+
+            expect(h.ledgerStore.get()).toBe(ledger);
+            expect(h.journal.entries()).toEqual(entries);
+            expect(h.instances[0].closeCalls).toBe(1);
+        });
+
+        it('ends the silent child of a crash reopen and rejects the interrupted turn as soon as shutdown begins', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const running = submitText(h);
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            expect(running.outcome).toBe('pending');
+
+            await h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+
+            expect(running.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1]);
+            expect(h.clock.pending()).toBe(0);
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1]);
+            expect(h.journal.byKind('session_opened')).toHaveLength(1);
+        });
+
+        it('lets a turn that a crash interrupted finish when it runs on the replacement as shutdown begins', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const running = submitText(h);
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            await flush();
+            expect(h.instances[1].closeCalls).toBe(0);
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer' }));
+            await stopping;
+
+            expect(running.outcome).toMatchObject({ status: 'completed', response: 'answer' });
+            expect(h.instances[1].closeCalls).toBe(1);
+        });
+
+        it('records no session when a listener to its first frame begins the shutdown', async () => {
+            const h = build();
+            h.conductor.subscribeTurn(() => {
+                void h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            });
+            const opening = track(h.conductor.open());
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await flush();
+
+            expect(opening.outcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(h.instances[0].closeCalls).toBe(1);
+            expect(h.journal.entries().map(entry => entry.type)).toEqual(['shutdown']);
+            expect(h.resumeStore.load('conversation')).toBeUndefined();
         });
     });
 
@@ -3395,11 +3508,11 @@ describe('createConductor', () => {
 
             h.instances[0].fail(new Error('worker crashed mid-notification'));
             await flush();
-
-            expect(h.clock.pending()).toBe(0);
+            expect(h.clock.pending()).toBe(1); // only the replacement's time limit
 
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
+            expect(h.clock.pending()).toBe(0);
             h.instances[1].emit(frames.resultSuccess());
         });
 
@@ -3539,26 +3652,25 @@ describe('createConductor', () => {
             }
         });
 
+        /** A conductor whose options builder throws `thrown` for the second and third query: both attempts of the first reopen. */
+        function buildWithFailingReopens(thrown: unknown): Harness {
+            let builds = 0;
+            return build({ buildOptions: () => {
+                builds += 1;
+                if(builds === 2 || builds === 3) {
+                    throw thrown;
+                }
+                return {};
+            } });
+        }
+
         it('normalises a non-Error final reopen failure and can be opened and used again after giving up', async () => {
-            let saveCalls = 0;
-            const resumeStore = {
-                load: () => Promise.resolve(undefined),
-                save: () => {
-                    saveCalls += 1;
-                    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- exercises toError's deliberate non-Error fallback branch
-                    return saveCalls === 2 || saveCalls === 3 ? Promise.reject(undefined) : Promise.resolve();
-                },
-            };
-            const h = build({ resumeStore });
+            const h = buildWithFailingReopens(undefined);
             await openWith(h, 'sess-1');
             const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
 
             h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.instances[2].emit(frames.init('sess-fresh'));
             await expect(inFlight).rejects.toThrow('Conductor failed to reopen the session');
             expect(h.logger.error).toHaveBeenCalledWith(
                 { error: expect.objectContaining({ message: 'Conductor failed to reopen the session' }) },
@@ -3567,12 +3679,12 @@ describe('createConductor', () => {
 
             const reopened = h.conductor.open();
             await flush();
-            h.instances[3].emit(frames.init('sess-recovered'));
-            await expect(reopened).resolves.toEqual({ sessionId: 'sess-recovered', resumed: false });
+            h.instances[1].emit(frames.init('sess-1'));
+            await expect(reopened).resolves.toEqual({ sessionId: 'sess-1', resumed: true });
             const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
-            h.instances[3].emit(frames.resultSuccess());
-            await expect(resultPromise).resolves.toMatchObject({ status: 'completed', sessionId: 'sess-recovered' });
+            h.instances[1].emit(frames.resultSuccess());
+            await expect(resultPromise).resolves.toMatchObject({ status: 'completed', sessionId: 'sess-1' });
         });
 
         it.each([
@@ -3581,112 +3693,16 @@ describe('createConductor', () => {
             ['a whitespace-only string', '   ', '   '],
             ['a non-empty string', 'store exploded', 'store exploded'],
         ])('turns a non-Error final reopen failure of %s into a plain Error with the right message', async (_name, rejection, message) => {
-            let saveCalls = 0;
-            const resumeStore = {
-                load: () => Promise.resolve(undefined),
-                save: () => {
-                    saveCalls += 1;
-                    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- exercises toError's deliberate non-Error handling
-                    return saveCalls === 2 || saveCalls === 3 ? Promise.reject(rejection) : Promise.resolve();
-                },
-            };
-            const h = build({ resumeStore });
+            const h = buildWithFailingReopens(rejection);
             await openWith(h, 'sess-1');
             const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
 
             h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.instances[2].emit(frames.init('sess-fresh'));
             const failure = await inFlight.catch((error: unknown) => error);
 
             expect(Object.getPrototypeOf(failure)).toBe(Error.prototype);
             expect(failure).toHaveProperty('message', message);
-        });
-
-        it('closes a fresh fallback handle when its own finishOpen fails before giving up', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            h.resumeStore.scriptSaveRejection(new Error('resume store unavailable'));
-            const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            expect(h.instances[1].closeCalls).toBe(1);
-            h.instances[2].emit(frames.init('sess-fresh'));
-            await expect(inFlight).rejects.toThrow('resume store unavailable');
-
-            expect(h.instances[2].closeCalls).toBe(1);
-        });
-
-        it('a resume that opens successfully but whose finishOpen rejects discards that handle before falling back to a fresh session — no leaked concurrent session', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            expect(h.instances).toHaveLength(2);
-            h.instances[1].emit(frames.init('sess-1')); // resume "succeeds" (a handle opens)...
-            await flush();
-
-            // ...but finishOpen's resumeStore.save() rejects, so the resumed handle must be
-            // discarded (closed) rather than left running alongside a second, fresh one.
-            expect(h.instances[1].closeCalls).toBe(1);
-
-            h.resumeStore.scriptSaveRejection(undefined);
-            expect(h.instances).toHaveLength(3);
-            h.instances[2].emit(frames.init('sess-2'));
-            await flush();
-
-            expect(h.journal.byKind('session_opened').at(-1)).toMatchObject({ sessionId: 'sess-2', outcome: 'resume_fallback', cause: 'crash_reopen' });
-        });
-
-        it('discarding an older handle never clears a newer concurrently-opened handle', async () => {
-            let saveCalls = 0;
-            let rejectOlderSave!: (error: Error) => void;
-            const resumeStore = {
-                load: () => Promise.resolve(undefined),
-                save: () => {
-                    saveCalls += 1;
-                    if(saveCalls === 2) {
-                        return new Promise<void>((_resolve, reject) => {
-                            rejectOlderSave = reject;
-                        });
-                    }
-                    return Promise.resolve();
-                },
-            };
-            const h = build({ resumeStore });
-            await openWith(h, 'sess-1');
-
-            h.instances[0].fail(new Error('first handle crashed'));
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-
-            // The resumed handle closes while its finishOpen save is still pending. That begins a
-            // newer reopen, whose handle becomes current before the older save rejects.
-            h.instances[1].fail(new Error('resumed handle crashed during save'));
-            await flush();
-            h.instances[2].emit(frames.init('sess-newer'));
-            await flush();
-            rejectOlderSave(new Error('older resume-store save failed'));
-            await flush();
-            expect(h.instances).toHaveLength(4); // the older reopen also starts its fresh fallback
-
-            // Closing the newer handle must still be recognized as a mid-life close. An older
-            // discard that unconditionally cleared currentHandleRef would suppress this reopen.
-            h.instances[2].fail(new Error('newer current handle crashed'));
-            await flush();
-            expect(h.instances).toHaveLength(5);
         });
     });
 
@@ -3773,35 +3789,20 @@ describe('createConductor', () => {
             expect(onSessionLost).not.toHaveBeenCalled();
         });
 
-        it('reports once when a replacement dies before it is saved, and both reopens then fail', async () => {
+        it('reports once when a replacement dies as it starts, and its own replacement then fails', async () => {
             const onSessionLost = jest.fn();
-            const save = deferred<void>();
-            let saves = 0;
-            const resumeStore = {
-                load: () => Promise.resolve(undefined),
-                save: () => {
-                    saves += 1;
-                    return saves === 2 ? save.promise : Promise.resolve();
-                },
-            };
-            const h = build({ onSessionLost, resumeStore });
+            const h = build({ onSessionLost });
             await openWith(h, 'sess-1');
             h.instances[0].fail(new Error('worker crashed'));
             await flush();
             h.instances[1].emit(frames.init('sess-1'));
-            await flush();
             h.instances[1].fail(new Error('the replacement crashed too'));
-            await flush();
-            save.reject(new Error('database busy'));
-            await flush();
-            expect(h.instances).toHaveLength(4);
-
-            h.instances[3].fail(new Error('the fresh open of the first reopen failed'));
             await flush();
             h.instances[2].fail(new Error('the resume of the second reopen failed'));
             await flush();
-            h.instances[4].fail(new Error('the fresh open of the second reopen failed'));
+            h.instances[3].fail(new Error('the fresh open of the second reopen failed'));
             await flush();
+            expect(h.instances).toHaveLength(4);
 
             expect(h.conductor.status().lifecycle).toBe('failed');
             expect(onSessionLost).toHaveBeenCalledTimes(1);
@@ -4265,17 +4266,14 @@ describe('createConductor', () => {
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'failed' });
         });
 
-        it('lifecycle: a failed resume whose handle was discarded is opening (not open) while the fresh fallback is in flight, and failed once that fallback fails too', async () => {
+        it('lifecycle: a failed resume is opening (not open) while the fresh fallback is in flight, and failed once that fallback fails too', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
+            h.resumeStore.save('conversation', 'sess-old');
             const openPromise = h.conductor.open();
             await flush();
-            h.instances[0].emit(frames.init('sess-old'));
+            h.instances[0].fail(new Error('No conversation found'));
             await flush();
 
-            // finishOpen set the internal opened flag before its save rejected and the resumed
-            // handle was discarded; no handle is current, so the projection is not 'open'.
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'opening' });
 
@@ -4283,18 +4281,6 @@ describe('createConductor', () => {
             await expect(openPromise).rejects.toThrow('fresh fallback failed');
 
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'failed' });
-        });
-
-        it('lifecycle: a fresh open whose handle stayed live is open even though open() rejected on its resume-store save', async () => {
-            const h = build();
-            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
-            const openPromise = h.conductor.open();
-            await flush();
-            h.instances[0].emit(frames.init('sess-fresh'));
-            await expect(openPromise).rejects.toThrow('database throttled');
-
-            expect(h.instances[0].closeCalls).toBe(0);
-            expect(h.conductor.status()).toMatchObject({ lifecycle: 'open' });
         });
 
         it('lifecycle: shutdown() after open is closing at once and closed after it resolves', async () => {
@@ -4308,18 +4294,15 @@ describe('createConductor', () => {
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'closed' });
         });
 
-        it('lifecycle: shutdown() during a crash reopen is closing while the reopen is still in flight, then closed', async () => {
+        it('lifecycle: shutdown() during a crash reopen is closing at once, then closed', async () => {
             const h = build();
             await openWith(h, 'sess-1');
             h.instances[0].fail(new Error('worker crashed'));
             await flush();
 
             const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
-            await flush();
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'closing' });
 
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
             await shutdownPromise;
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'closed' });
         });
@@ -4377,18 +4360,18 @@ describe('createConductor', () => {
             await flush();
         }
 
-        it('with no running turn: flushes the journal and closes immediately', async () => {
+        it('with no running turn: journals the shutdown and closes immediately', async () => {
             const h = build();
             await openWith(h);
 
             await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
 
-            expect(h.journal.flushCount).toBe(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.clock.pending()).toBe(0);
         });
 
-        it('with a running turn: waits turnWaitMs, then interrupts, then flushes and closes', async () => {
+        it('with a running turn: waits turnWaitMs, then interrupts, then journals the shutdown and closes', async () => {
             const h = build();
             await openWith(h);
             const submitted = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
@@ -4414,7 +4397,7 @@ describe('createConductor', () => {
             await expect(submitted).resolves.toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
             await flush();
 
-            expect(h.journal.flushCount).toBe(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
             expect(h.instances[0].closeCalls).toBe(1);
             // Whichever settles the turn first — its in-time result frame or shutdown's close (#120) — exactly one row.
             expect(h.journal.byKind('turn_completed')).toHaveLength(1);
@@ -4460,7 +4443,7 @@ describe('createConductor', () => {
             expect(h.clock.pending()).toBe(0);
         });
 
-        it('a naturally-ended turn reaches journal flush without an extra no-op interrupt await before the hard deadline', async () => {
+        it('a naturally-ended turn reaches the terminal journal entries without an extra no-op interrupt await before the hard deadline', async () => {
             const h = build();
             await openWith(h);
             void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
@@ -4470,12 +4453,11 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess());
 
             // Drain the reader, turn waiter, delivery join and winning shutdown race through
-            // the flush call. Awaiting an unnecessary interrupt adds one more microtask.
+            // the terminal append. Awaiting an unnecessary interrupt adds one more microtask.
             for(let step = 0; step < 7; step += 1) {
                 // eslint-disable-next-line no-await-in-loop -- each turn is the behavior asserted
                 await Promise.resolve();
             }
-            expect(h.journal.flushCount).toBe(1);
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
 
             h.clock.advance(1);
@@ -4512,7 +4494,6 @@ describe('createConductor', () => {
             await flush();
             // The live set passed to the drain now holds only the pending delivery.
             expect([...drains.mock.calls[0][0]]).toHaveLength(1);
-            expect(h.journal.flushCount).toBe(0);
             expect(h.instances[0].closeCalls).toBe(0);
             expect(h.journal.byKind('shutdown')).toHaveLength(0);
             const secondGate = deferred<void>();
@@ -4528,13 +4509,12 @@ describe('createConductor', () => {
             await stopping;
             await expect(second).resolves.toEqual({ outcome: 'committed', disposition: 'sent' });
             expect(h.journal.entries().slice(-4).map(entry => entry.type)).toEqual(['response_delivered', 'response_delivered', 'session_ended', 'shutdown']);
-            expect(h.journal.flushCount).toBe(3);
             await expect(h.conductor.deliver('late', send)).resolves.toEqual({ outcome: 'skipped' });
             expect(send).toHaveBeenCalledTimes(1);
             expect(h.logger.warn).toHaveBeenCalledWith({ envelopeId: 'late' }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
         });
 
-        it('a delivery that outlives the deadline cannot append after the terminal flush', async () => {
+        it('a delivery that outlives the deadline cannot append after the terminal entries', async () => {
             const h = build();
             await openWith(h);
             const gate = deferred<void>();
@@ -4544,7 +4524,7 @@ describe('createConductor', () => {
             });
             const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
             await flush();
-            expect(h.journal.flushCount).toBe(0);
+            expect(h.journal.byKind('shutdown')).toHaveLength(0);
             h.clock.advance(5000);
             await stopping;
             expect(h.journal.byKind('session_ended')).toHaveLength(1);
@@ -4555,7 +4535,6 @@ describe('createConductor', () => {
             await flush();
             expect(h.journal.byKind('response_delivered')).toHaveLength(0);
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
-            expect(h.journal.flushCount).toBe(1);
         });
 
         it('a hard deadline forces close even if the turn never ends and interrupt never resolves', async () => {
@@ -4581,7 +4560,6 @@ describe('createConductor', () => {
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
             h.instances[0].resolveInterrupt();
             await flush();
-            expect(h.journal.flushCount).toBe(1);
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
             expect(outcome.value).toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
         });
@@ -4606,7 +4584,7 @@ describe('createConductor', () => {
             await shutdownPromise;
         });
 
-        it('calling shutdown() a second time while already shutting down is a no-op — exactly one flush, one close', async () => {
+        it('calling shutdown() a second time while already shutting down is a no-op — exactly one shutdown entry, one close', async () => {
             const h = build();
             await openWith(h);
             void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
@@ -4615,9 +4593,9 @@ describe('createConductor', () => {
             const firstShutdown = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
             await flush();
             const secondShutdown = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 2000 });
-            await secondShutdown; // the second call must resolve immediately, without its own flush/close
+            await secondShutdown; // the second call must resolve immediately, without its own entry or close
 
-            expect(h.journal.flushCount).toBe(0); // first shutdown is still waiting on the running turn
+            expect(h.journal.byKind('shutdown')).toHaveLength(0); // first shutdown is still waiting on the running turn
 
             h.clock.advance(60_000);
             await flush();
@@ -4625,40 +4603,11 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultInterrupted());
             await firstShutdown;
 
-            expect(h.journal.flushCount).toBe(1);
-            expect(h.instances[0].closeCalls).toBe(1);
-        });
-
-        it('a stuck terminal flush cannot postpone close beyond the original deadline', async () => {
-            const h = build();
-            await openWith(h);
-            const blocked = deferred<void>();
-            const journalFlush = jest.spyOn(h.journal, 'flush').mockReturnValue(blocked.promise);
-            const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
-            await flush();
-            expect(journalFlush).toHaveBeenCalledTimes(1);
-            expect(h.instances[0].closeCalls).toBe(0);
-            h.clock.advance(5000);
-            await flush();
-            expect(h.instances[0].closeCalls).toBe(1);
-            blocked.resolve();
-            await stopping;
             expect(h.journal.byKind('shutdown')).toHaveLength(1);
-        });
-
-        it('a rejecting journal.flush() still closes the handle and lets shutdown() resolve', async () => {
-            const h = build();
-            await openWith(h);
-            h.journal.scriptFlushRejection(new Error('journal store unavailable'));
-
-            await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
-
-            expect(h.journal.flushCount).toBe(1);
             expect(h.instances[0].closeCalls).toBe(1);
-            expect(h.logger.error).toHaveBeenCalledWith(expect.objectContaining({ error: expect.any(Error) }), expect.stringContaining('flush'));
         });
 
-        it('journals session_ended then shutdown, before flush()', async () => {
+        it('journals session_ended then shutdown', async () => {
             const h = build();
             await openWith(h, 'sess-1');
 
@@ -4669,8 +4618,6 @@ describe('createConductor', () => {
             expect(kinds.indexOf('session_ended')).toBeLessThan(kinds.indexOf('shutdown'));
             expect(h.journal.byKind('session_ended')).toEqual([{ type: 'session_ended', at: expect.any(Date), sessionId: 'sess-1' }]);
             expect(h.journal.byKind('shutdown')).toEqual([{ type: 'shutdown', at: expect.any(Date) }]);
-            // Both entries were appended before shutdown() resolved, which is exactly when flush() was awaited.
-            expect(h.journal.flushCount).toBe(1);
         });
 
         it('does not journal session_ended when shutdown() is called before the session ever opened', async () => {
@@ -4680,32 +4627,6 @@ describe('createConductor', () => {
 
             expect(h.journal.byKind('session_ended')).toEqual([]);
             expect(h.journal.byKind('shutdown')).toEqual([{ type: 'shutdown', at: expect.any(Date) }]);
-        });
-
-        it('called while a mid-life crash reopen is in flight awaits it before flushing/closing, and the reopen discards its brand-new replacement rather than leaking it', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-
-            h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-            expect(h.instances).toHaveLength(2);
-
-            const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
-            await flush();
-
-            // The reopen has not resolved yet (instances[1] has not emitted its init frame), so
-            // shutdown() must still be waiting on it rather than having already flushed/closed.
-            expect(h.instances[1].closeCalls).toBe(0);
-            expect(h.journal.flushCount).toBe(0);
-
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            await shutdownPromise;
-
-            // reopenReplacementSession's own shuttingDown branch closes the brand-new handle
-            // itself (it would otherwise outlive the process), before shutdown()'s final close.
-            expect(h.instances[1].closeCalls).toBe(1);
-            expect(h.journal.flushCount).toBe(1);
         });
 
         describe('a turn still in flight when shutdown closes the session (#120)', () => {
@@ -4753,7 +4674,6 @@ describe('createConductor', () => {
                 expect(h.journal.byKind('session_ended')).toHaveLength(1);
                 expect(h.journal.byKind('shutdown')).toHaveLength(1);
                 expect(h.journal.byKind('turn_completed').filter(entry => entry.envelopeId === envelope.id)).toHaveLength(1);
-                expect(h.journal.flushCount).toBe(1);
             });
 
             it('a turn another source already interrupted keeps that source when shutdown settles it', async () => {
@@ -4901,30 +4821,22 @@ describe('createConductor', () => {
                 .rejects.toThrow('Invariant violated in conductor.deliver: called before open() completed its boot recovery, which initialises the delivery guard');
         });
 
-        it('sends, journals response_delivered, and awaits flush() before resolving, then marks the envelope delivered', async () => {
+        it('sends, then journals response_delivered, then resolves', async () => {
             const h = build();
             await openWith(h);
-            const order: string[] = [];
+            const deliveredAtSend: number[] = [];
             const send = jest.fn(async () => {
-                order.push('send');
+                deliveredAtSend.push(h.journal.byKind('response_delivered').length);
                 return { kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'] };
-            });
-            const originalFlush = h.journal.flush.bind(h.journal);
-            const flushSpy = jest.spyOn(h.journal, 'flush').mockImplementation(async () => {
-                order.push('flush');
-                return originalFlush();
             });
 
             const result = await h.conductor.deliver('env-1', send);
-            order.push('resolved');
 
-            expect(send).toHaveBeenCalledTimes(1);
-            expect(flushSpy).toHaveBeenCalledTimes(1);
+            expect(deliveredAtSend).toEqual([0]);
             expect(result).toEqual({ outcome: 'committed', disposition: 'sent' });
             expect(h.journal.byKind('response_delivered')).toEqual([
                 { type: 'response_delivered', at: expect.any(Date), envelopeId: 'env-1', channelId: createChannelId('chan-1'), messageIds: ['msg-1'], disposition: 'sent' },
             ]);
-            expect(order).toEqual(['send', 'flush', 'resolved']);
         });
 
         it('journals queued commitments with queued disposition and no message ids', async () => {
@@ -4941,7 +4853,7 @@ describe('createConductor', () => {
             ]);
         });
 
-        it('returns skipped without journaling, flushing, or marking the delivery guard', async () => {
+        it('returns skipped without journaling or marking the delivery guard', async () => {
             const h = build();
             await openWith(h);
             const send = jest.fn(() => Promise.resolve({ kind: 'skipped' as const, reason: 'no-response' }));
@@ -4950,7 +4862,6 @@ describe('createConductor', () => {
 
             expect(result).toEqual({ outcome: 'skipped' });
             expect(h.journal.byKind('response_delivered')).toHaveLength(0);
-            expect(h.journal.flushCount).toBe(0);
             expect(h.logger.info).toHaveBeenCalledWith(
                 { envelopeId: 'env-skipped', reason: 'no-response' },
                 'Conductor.deliver: response skipped; not committing delivery'
@@ -4961,7 +4872,7 @@ describe('createConductor', () => {
             expect(send).toHaveBeenCalledTimes(2);
         });
 
-        it('a thrown ResponseUnavailableError does not journal, flush, or mark delivery', async () => {
+        it('a thrown ResponseUnavailableError does not journal or mark delivery', async () => {
             const h = build();
             await openWith(h);
             const send = jest.fn(() => Promise.reject(new ResponseUnavailableError()));
@@ -4969,7 +4880,6 @@ describe('createConductor', () => {
             await expect(h.conductor.deliver('env-unavailable', send)).rejects.toThrow(ResponseUnavailableError);
 
             expect(h.journal.byKind('response_delivered')).toHaveLength(0);
-            expect(h.journal.flushCount).toBe(0);
             const retried = await h.conductor.deliver('env-unavailable', () => Promise.resolve({
                 kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'],
             }));
@@ -5007,7 +4917,7 @@ describe('createConductor', () => {
         it('a readSince() rejection is logged and degrades to an empty-seeded delivery guard rather than rejecting open()', async () => {
             const h = build();
             const recoveryError = new Error('database throttled');
-            h.journal.scriptReadSinceRejection(recoveryError);
+            h.journal.scriptReadSinceFailure(recoveryError);
 
             await expect(openWith(h)).resolves.toEqual({ sessionId: 'sess-1', resumed: false });
 
@@ -5023,7 +4933,7 @@ describe('createConductor', () => {
         it('a readSince() rejection hands the bundle builder empty recovery lists', async () => {
             const buildBootBundle = jest.fn((_request: BootBundleRequest) => '');
             const h = build({ buildBootBundle });
-            h.journal.scriptReadSinceRejection(new Error('database throttled'));
+            h.journal.scriptReadSinceFailure(new Error('database throttled'));
 
             await openWith(h);
 
@@ -5208,9 +5118,9 @@ describe('createConductor', () => {
             const openPromise = h.conductor.open();
             await flush();
             expect(h.instances).toHaveLength(1);
-            expect(h.clock.pending()).toBe(0);
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
+            expect(h.clock.pending()).toBe(0);
         });
 
         it('a builder that rejects clears its timeout timer too', async () => {
@@ -5219,9 +5129,9 @@ describe('createConductor', () => {
             const openPromise = h.conductor.open();
             await flush();
             expect(h.instances).toHaveLength(1);
-            expect(h.clock.pending()).toBe(0);
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
+            expect(h.clock.pending()).toBe(0);
         });
 
         it('on a rejection the recovery-only fallback renderer gets the same request, and its text becomes the handshake', async () => {
@@ -5242,7 +5152,7 @@ describe('createConductor', () => {
         it('on a timeout the recovery-only fallback renderer supplies the handshake as well', async () => {
             const renderBootBundleFallback = jest.fn((_request: BootBundleRequest) => 'recovery only');
             const h = build({ buildBootBundle: jest.fn(() => deferred<string>().promise), renderBootBundleFallback });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openPromise = h.conductor.open();
             await flush();
@@ -5424,101 +5334,9 @@ describe('createConductor', () => {
             expect(h.ledgerStore.get().turn?.seed).toBe('Izzy-main: take a look');
         });
 
-        it('a frame inside the awaitingTurnEnd window opens the ledger turn BEFORE subscribers are notified, so a presence handler keyed on the ledger never misses that frame', async () => {
+        it('dispatches spontaneous_turn_opened with the SAME captured `at` used to mint the turn id — not a second, independent clock read', async () => {
             const h = build();
             await openWith(h);
-            const deferredUsage = h.instances[0].deferContextUsage();
-            const priorResult = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
-
-            // Subscribers run BEFORE the sdk_frame dispatch, so a ledger turn opened only by
-            // `reduceAssistantFrame`'s null-turn fallback would still be absent right here — and
-            // the presence handler, which is created from the ledger turn, would miss this frame
-            // entirely. For the common one-assistant-frame-then-result shape that means no
-            // synopsis is ever generated and Discord stays generic for the turn's whole life.
-            const ledgerTurnAtNotify: (string | undefined)[] = [];
-            h.conductor.subscribeTurn(() => {
-                ledgerTurnAtNotify.push(h.ledgerStore.get().turn?.id);
-            });
-            h.instances[0].emit(frames.assistantText('racing the compaction decision'));
-            await flush();
-
-            expect(ledgerTurnAtNotify[0]).toMatch(/^notification-\d+$/);
-            // Still exactly one turn, with the frame's own phase applied to it by the sdk_frame
-            // dispatch that follows — not a second turn, and not a phaseless one.
-            expect(h.ledgerStore.get().turn?.id).toBe(ledgerTurnAtNotify[0]);
-            expect(h.ledgerStore.get().turn?.phase).not.toBeNull();
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-            await priorResult;
-        });
-
-        it('a child assistant frame inside the awaitingTurnEnd window opens neither conductor nor ledger turn', async () => {
-            const h = build();
-            await openWith(h);
-            const deferredUsage = h.instances[0].deferContextUsage();
-            const priorResult = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
-
-            h.instances[0].emit(frames.assistantText('child result racing the compaction decision', { parent_tool_use_id: 'toolu-parent' }));
-            await flush();
-
-            expect(h.conductor.status().turn).toBeNull();
-            expect(h.ledgerStore.get().turn).toBeNull();
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-            await priorResult;
-        });
-
-        it('the awaitingTurnEnd window: the ledger keeps the turn its own frame opened, while turnIdFor reports the newer minted id', async () => {
-            const h = build();
-            await openWith(h);
-            const deferredUsage = h.instances[0].deferContextUsage();
-            const priorResult = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
-
-            // A frame inside the awaitingTurnEnd window: the conductor declines to open a turn,
-            // so the ledger's own null-turn fallback opens one instead.
-            h.instances[0].emit(frames.assistantText('racing the compaction decision'));
-            await flush();
-            const ledgerOpenedId = h.ledgerStore.get().turn?.id;
-            expect(ledgerOpenedId).toMatch(/^notification-\d+$/);
-            expect(h.conductor.status().turn).toBeNull();
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-            await priorResult;
-
-            const observed: string[] = [];
-            h.conductor.subscribeTurn((turnId) => {
-                observed.push(turnId);
-            });
-            h.clock.advance(5000);
-            h.instances[0].emit(frames.assistantText('a later musing'));
-            await flush();
-
-            // The conductor minted a fresher id; the ledger kept the turn it already had, and
-            // presence reads the LEDGER's id — so the skew is inert, not a dropped synopsis.
-            expect(observed[0]).not.toBe(ledgerOpenedId);
-            expect(h.ledgerStore.get().turn?.id).toBe(ledgerOpenedId);
-        });
-
-        it('the awaitingTurnEnd window dispatches spontaneous_turn_opened with the SAME captured `at` used to mint the turn id — not a second, independent clock read', async () => {
-            const h = build();
-            await openWith(h);
-            const deferredUsage = h.instances[0].deferContextUsage();
-            const priorResult = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
 
             // If the dispatched `at` were a fresh `now()` call instead of the one captured for
             // the turn id, a clock that returns a different value on the second read would
@@ -5529,15 +5347,11 @@ describe('createConductor', () => {
                 return call === 1 ? 1000 : 2000;
             });
 
-            h.instances[0].emit(frames.assistantText('racing the compaction decision'));
+            h.instances[0].emit(frames.assistantText('an unsolicited musing'));
             await flush();
 
             expect(h.ledgerStore.get().turn?.id).toBe('notification-1000');
             expect(h.ledgerStore.get().turn?.startedAt.getTime()).toBe(1000);
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-            await priorResult;
         });
     });
 
@@ -5883,32 +5697,30 @@ describe('createConductor', () => {
             ]);
         });
 
-        it('a pendingWake that misses its own woken turn (e.g. raced by the awaitingTurnEnd window) expires after PENDING_WAKE_TTL_MS — a much LATER, unrelated spontaneous turn is not misattributed to it', async () => {
+        it('adopts the wake whose first frame arrives while the previous turn\'s usage check is still running', async () => {
             const h = build();
             await openWith(h);
-
-            // Reproduces the missed-adoption race the module doc for `pendingWake` describes:
-            // adoptWakeTurn() fires while a PRIOR turn's own afterResult() is blocked inside
-            // guard.onTurnEnd() (awaitingTurnEnd), so the wake's own first assistant frame is
-            // dropped rather than adopted — exactly the pre-R2 behaviour for a racing frame.
-            const deferredUsage = h.instances[0].deferContextUsage();
-            const priorEnvelope = discordEnvelope();
-            const priorResult = h.conductor.submit(priorEnvelope, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            const usage = h.instances[0].deferContextUsage();
+            const prior = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
             h.instances[0].emit(frames.resultSuccess());
-            await flush();
+            await prior;
 
             h.conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'from the launch' });
-            h.instances[0].emit(frames.assistantText('the wake\'s own first frame, racing the compaction decision'));
+            h.instances[0].emit(frames.assistantText('the wake\'s own first frame'));
             await flush();
-            expect(h.conductor.status().turn).toBeNull();
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'task' });
 
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
+            usage.resolve(frames.contextUsage({ percentage: 60 }));
             await flush();
-            await priorResult;
-            // Nothing else was queued — the guard decided against auto-compaction (10% < the
-            // default 60% threshold) and the queue is otherwise empty, so the session is idle here.
-            expect(h.conductor.status().turn).toBeNull();
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'task' });
+            expect(h.journal.byKind('compaction_started')).toEqual([]);
+        });
+
+        it('a pendingWake that misses its own woken turn expires after PENDING_WAKE_TTL_MS — a much LATER, unrelated spontaneous turn is not misattributed to it', async () => {
+            const h = build();
+            await openWith(h);
+            h.conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'from the launch' });
 
             // Long afterward (well past PENDING_WAKE_TTL_MS), an entirely unrelated spontaneous
             // notification turn opens.
@@ -6480,7 +6292,7 @@ describe('createConductor', () => {
 
         it('a request made while a RESUME open() is in flight, after its options were built, reopens once that resume completes', async () => {
             const h = build();
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
             const openPromise = h.conductor.open();
             await flush();
             // buildOptions has already run for instance 0 (the resume attempt) — this request
@@ -6588,57 +6400,6 @@ describe('createConductor', () => {
             await expect(queued).resolves.toEqual(expect.objectContaining({ status: 'completed' }));
         });
 
-        it('holds the reopen while the turn-end compaction check is still outstanding', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            const deferredUsage = h.instances[0].deferContextUsage();
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
-            h.conductor.requestReopen('an identity change');
-            await flush();
-
-            // currentTurn is already null, but guard.onTurnEnd() has not resolved — a /compact
-            // turn can still be born in this window, so the reopen must wait it out.
-            expect(h.instances).toHaveLength(1);
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-
-            expect(h.instances).toHaveLength(2);
-        });
-
-        it('starts no turn for an envelope submitted while the reopen is owed but still deferred', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            const deferredUsage = h.instances[0].deferContextUsage();
-            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
-            await flush();
-
-            h.instances[0].emit(frames.resultSuccess());
-            await flush();
-            h.conductor.requestReopen('an identity change');
-            // currentTurn is null and the reopen has not started (guard.onTurnEnd is still
-            // outstanding), so this submit reaches processQueue with the reopen merely owed.
-            const queued = h.conductor.submit(discordEnvelope(), { priority: 'normal' });
-            await flush();
-
-            expect(turnPrompts(h.instances[0])).toHaveLength(1);
-
-            deferredUsage.resolve(frames.contextUsage({ percentage: 10 }));
-            await flush();
-            expect(h.instances).toHaveLength(2);
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-
-            // Held through the whole window, then played on the replacement session.
-            expect(turnPrompts(h.instances[1])).toHaveLength(1);
-            h.instances[1].emit(frames.resultSuccess());
-            await expect(queued).resolves.toEqual(expect.objectContaining({ status: 'completed' }));
-        });
-
         it('an envelope submitted while the requested reopen is in flight is held, not routed into the orphaned queue', async () => {
             const h = build();
             await openWith(h, 'sess-1');
@@ -6719,9 +6480,6 @@ describe('createConductor', () => {
             await flush();
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
-            // A second drain pass: the carried messages are pushed only after finishOpen's own
-            // await chain settles, and each one costs the capture loop a couple of ticks.
-            await flush();
 
             expect(JSON.stringify(h.instances[1].consumedPrompts)).toContain('carry me over');
         });
@@ -6755,27 +6513,7 @@ describe('createConductor', () => {
             expect(JSON.stringify(h.instances[1].consumedPrompts)).toContain('crash carry-over');
         });
 
-        it('shutting down during an in-flight requested reopen closes the replacement rather than leaking it', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-
-            h.conductor.requestReopen('an identity change');
-            await flush();
-            expect(h.instances).toHaveLength(2);
-
-            const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await flush();
-            h.clock.runAll();
-            await shutdownPromise;
-
-            expect(h.instances[1].closeCalls).toBeGreaterThanOrEqual(1);
-            expect(turnPrompts(h.instances[1])).toHaveLength(0);
-            expect(h.instances).toHaveLength(2);
-        });
-
-        it('shutdown awaits the reopen a completing reopen started, not the one it replaced', async () => {
+        it('shutdown ends the child of the reopen that a completing reopen started', async () => {
             const h = build();
             await openWith(h, 'sess-1');
 
@@ -6792,27 +6530,12 @@ describe('createConductor', () => {
             expect(h.instances).toHaveLength(3);
             expect(h.instances[2].closeCalls).toBe(0);
 
-            let finished = false;
-            const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 }).then(() => {
-                finished = true;
-                return undefined;
-            });
-            await flush();
+            await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
 
-            // A's completion must not have erased B's tracking promise: shutdown has to wait for
-            // the replacement child B is spawning, or it exits leaving it orphaned.
-            expect(finished).toBe(false);
-
-            h.instances[2].emit(frames.init('sess-1'));
-            await flush();
-            h.clock.runAll();
-            await shutdownPromise;
-
-            expect(finished).toBe(true);
-            expect(h.instances[2].closeCalls).toBeGreaterThanOrEqual(1);
+            expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1, 1]);
         });
 
-        it('a replacement that lands after shutdown gave up at its deadline is closed by the reopen itself, and its buffered input dropped', async () => {
+        it('shutdown ends the silent child of a requested reopen, and drops the input that waited for it', async () => {
             const h = build();
             await openWith(h, 'sess-1');
 
@@ -6824,17 +6547,11 @@ describe('createConductor', () => {
             // about to be thrown away, so it must never be pushed into a session nobody reads.
             expect(h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'buffered during reopen' }))).toBe(true);
 
-            const shutdownPromise = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
-            await flush();
-            // The deadline wins the race while the replacement is still opening, so shutdown's
-            // own final close runs against a cleared currentHandleRef and closes nothing: the
-            // freshly opened child is the reopen's to dispose of, or it outlives the process.
-            h.clock.advance(120_000);
-            await shutdownPromise;
-            expect(h.instances[1].closeCalls).toBe(0);
+            // The child never answers, and the clock does not move.
+            await h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            expect(h.instances[1].closeCalls).toBe(1);
 
             h.instances[1].emit(frames.init('sess-1'));
-            await flush();
             await flush();
 
             expect(h.instances[1].closeCalls).toBe(1);
@@ -7135,35 +6852,6 @@ describe('createConductor', () => {
             expect(turnPrompts(h.instances[1]).map(prompt => prompt.message.content)).toEqual([[{ type: 'text', text: 'message A' }]]);
         });
 
-        it('keeps open pending until the fresh session id is persisted and propagates persistence failure', async () => {
-            const saveGate = deferred<void>();
-            void saveGate.promise.catch(() => {});
-            const resumeStore = {
-                load: () => Promise.resolve(undefined),
-                save: () => saveGate.promise,
-            };
-            const h = build({ resumeStore });
-            let settled = false;
-            const opening = h.conductor.open().finally(() => {
-                settled = true;
-            });
-            await flush();
-            h.instances[0].emit(frames.init('sess-1'));
-            await flush();
-            expect(settled).toBe(false);
-            saveGate.resolve();
-            await opening;
-
-            const rejection = deferred<void>();
-            void rejection.promise.catch(() => {});
-            const failed = build({ resumeStore: { load: () => Promise.resolve(undefined), save: () => rejection.promise } });
-            const failedOpen = failed.conductor.open();
-            await flush();
-            failed.instances[0].emit(frames.init('sess-2'));
-            rejection.reject(new Error('save failed'));
-            await expect(failedOpen).rejects.toThrow('save failed');
-        });
-
         it('withdrawing one queued submit leaves the following submit runnable', async () => {
             const h = build();
             await openWith(h);
@@ -7182,26 +6870,6 @@ describe('createConductor', () => {
             await following;
         });
 
-        it('does not resolve delivery or mark it delivered before journal flush settles', async () => {
-            const h = build();
-            await openWith(h);
-            const flushGate = deferred<void>();
-            const flushSpy = jest.spyOn(h.journal, 'flush').mockImplementation(() => flushGate.promise);
-            let settled = false;
-            const firstSend = jest.fn(() => Promise.resolve({ kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'] }));
-            const delivery = h.conductor.deliver('deferred-env', firstSend).finally(() => {
-                settled = true;
-            });
-            await flush();
-            expect(flushSpy).toHaveBeenCalledTimes(1);
-            expect(settled).toBe(false);
-            flushGate.resolve();
-            await expect(delivery).resolves.toEqual({ outcome: 'committed', disposition: 'sent' });
-            const secondSend = jest.fn(() => Promise.resolve({ kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-2'] }));
-            await expect(h.conductor.deliver('deferred-env', secondSend)).resolves.toEqual({ outcome: 'already-committed' });
-            expect(secondSend).not.toHaveBeenCalled();
-        });
-
         it('waits for the real interrupt call after shutdown turn-wait elapses', async () => {
             const h = build();
             await openWith(h);
@@ -7215,12 +6883,12 @@ describe('createConductor', () => {
             h.clock.advance(1);
             await flush();
             expect(h.instances[0].interruptCalls).toBe(1);
-            expect(h.journal.flushCount).toBe(0);
+            expect(h.journal.byKind('shutdown')).toHaveLength(0);
             expect(h.instances[0].closeCalls).toBe(0);
             expect(settled).toBe(false);
             h.instances[0].resolveInterrupt();
             await shutdown;
-            expect(h.journal.flushCount).toBe(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
         });
     });
 
@@ -7274,7 +6942,7 @@ describe('createConductor', () => {
 
         it('a boot open whose resume fails builds both attempts with cause boot', async () => {
             const h = buildWithOptionsSpy();
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openPromise = h.conductor.open();
             await flush();
@@ -7415,7 +7083,7 @@ describe('createConductor', () => {
             ].join('\n\n'));
         });
 
-        it('a task that finishes between the snapshot and the replacement open is journaled finished, while the cautious handshake still lists it', async () => {
+        it('a task that finishes between the snapshot and the replacement open is journaled lost, as the handshake lists it', async () => {
             const h = build();
             await openWith(h, 'sess-1');
             await startTasksInTurn(h);
@@ -7431,16 +7099,15 @@ describe('createConductor', () => {
             // A notification the discarded reader had already buffered lands after the snapshot.
             h.instances[0].emit(frames.taskNotification('completed', { task_id: 'task-bg-1', tool_use_id: 'tool-bg-1' }));
             await flush();
-            // The request was consumed when the reopen started, so the late finish arms no recheck.
-            expect(h.clock.pending()).toBe(0);
+            // The late finish of a session that is no longer current arms no recheck.
+            expect(h.clock.pending()).toBe(1); // only the replacement's time limit
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
+            expect(h.clock.pending()).toBe(0);
 
             expect(handshakeTextOf(h.instances[1])).toContain(`${TASKS_INTRO}\n- index the archive\n- summarise the inbox\n${TASKS_ADVICE}`);
-            expect(h.journal.byKind('task_lost').map(entry => entry.taskId)).toEqual(['task-bg-2']);
-            expect(h.journal.byKind('task_finished').filter(entry => entry.taskId === 'task-bg-1')).toEqual([
-                { type: 'task_finished', at: expect.any(Date), taskId: 'task-bg-1', description: 'index the archive', outcome: 'completed' },
-            ]);
+            expect(h.journal.byKind('task_lost').map(entry => entry.taskId)).toEqual(['task-bg-1', 'task-bg-2']);
+            expect(h.journal.byKind('task_finished').filter(entry => entry.taskId === 'task-bg-1')).toEqual([]);
         });
 
         describe('a requested reopen waits, bounded, for background work (#97)', () => {
@@ -7497,7 +7164,6 @@ describe('createConductor', () => {
 
                 expect(h.instances).toHaveLength(2);
                 expect(h.instances[0].closeCalls).toBe(1);
-                expect(h.clock.pending()).toBe(0);
                 expect(handshakeTextOf(h.instances[1])).toBe([
                     `[BOOT] Session reopened at 1970-01-01T00:02:00.000Z ${REQUESTED_OPENING}`,
                     RESUMED_CONTINUITY,
@@ -7512,6 +7178,7 @@ describe('createConductor', () => {
 
                 h.instances[1].emit(frames.init('sess-1'));
                 await flush();
+                expect(h.clock.pending()).toBe(0);
                 expect(h.journal.byKind('task_lost').map(entry => entry.taskId)).toEqual(['task-bg-1']);
             });
 
@@ -7549,7 +7216,6 @@ describe('createConductor', () => {
                 await advance(h, 1);
 
                 expect(h.instances).toHaveLength(2);
-                expect(h.clock.pending()).toBe(0);
                 expect(handshakeTextOf(h.instances[1])).toBe([
                     `[BOOT] Session reopened at 1970-01-01T00:00:15.000Z ${REQUESTED_OPENING}`,
                     RESUMED_CONTINUITY,
@@ -7561,6 +7227,7 @@ describe('createConductor', () => {
 
                 h.instances[1].emit(frames.init('sess-1'));
                 await flush();
+                expect(h.clock.pending()).toBe(0);
                 expect(h.journal.byKind('task_lost')).toEqual([]);
                 expect(h.journal.byKind('task_finished').filter(entry => entry.taskId === 'task-bg-1')).toEqual([
                     { type: 'task_finished', at: expect.any(Date), taskId: 'task-bg-1', description: 'index the archive', outcome: 'completed' },
@@ -7995,6 +7662,8 @@ describe('createConductor', () => {
                 await flush();
 
                 expect(h.instances).toHaveLength(2);
+                h.instances[1].emit(frames.init('sess-1'));
+                await flush();
                 expect(h.clock.pending()).toBe(0);
             });
 
@@ -8448,7 +8117,7 @@ describe('createConductor', () => {
         it('shutdown while the restart_resume bundle is building: no query is spawned, and no fresh fallback is attempted', async () => {
             const bundle = deferred<string>();
             const h = build({ buildBootBundle: jest.fn(() => bundle.promise) });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openOutcome = h.conductor.open().catch((error: unknown) => error);
             await flush();
@@ -8469,7 +8138,7 @@ describe('createConductor', () => {
                     .mockImplementationOnce(() => 'resume bundle')
                     .mockImplementationOnce(() => fallbackBundle.promise),
             });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openOutcome = h.conductor.open().catch((error: unknown) => error);
             await flush();
@@ -8484,14 +8153,14 @@ describe('createConductor', () => {
             expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
         });
 
-        it('a boot handle that settles after shutdown finished is closed, not left running, and open() rejects', async () => {
+        it('shutdown ends a boot child that is still starting, ignores its late start, and open() rejects', async () => {
             const h = build({ buildBootBundle: jest.fn(() => 'bundle') });
 
             const openOutcome = h.conductor.open().catch((error: unknown) => error);
             await flush();
             expect(h.instances).toHaveLength(1);
             await h.conductor.shutdown(SHUTDOWN_OPTIONS);
-            expect(h.instances[0].closeCalls).toBe(0);
+            expect(h.instances[0].closeCalls).toBe(1);
 
             h.instances[0].emit(frames.init('sess-late'));
             await flush();
@@ -8502,22 +8171,25 @@ describe('createConductor', () => {
             expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
         });
 
-        it('a restart_resume handle that settles after shutdown is closed without falling back to a fresh open', async () => {
+        it('shutdown ends a resume that is still starting without falling back to a fresh open', async () => {
             const h = build({ buildBootBundle: jest.fn(() => 'bundle') });
-            await h.resumeStore.save('conversation', 'sess-old');
+            h.resumeStore.save('conversation', 'sess-old');
 
             const openOutcome = h.conductor.open().catch((error: unknown) => error);
             await flush();
             await h.conductor.shutdown(SHUTDOWN_OPTIONS);
-            h.instances[0].emit(frames.init('sess-old'));
             await flush();
 
             expect(h.instances).toHaveLength(1);
+            expect(h.logger.warn).not.toHaveBeenCalled();
             expect(h.instances[0].closeCalls).toBe(1);
             expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
         });
 
-        it('shutdown while a reopen\'s fallback bundle is building: no replacement query is spawned', async () => {
+        it.each([
+            ['crash', (h: Harness): void => { h.instances[0].fail(new Error('worker crashed')); }],
+            ['requested', (h: Harness): void => { h.conductor.requestReopen('an identity change'); }],
+        ])('shutdown while the fallback bundle of a %s reopen is building waits for the build and spawns no replacement query', async (_name, takeAway) => {
             const fallbackBundle = deferred<string>();
             const h = build({
                 buildBootBundle: jest.fn()
@@ -8525,7 +8197,7 @@ describe('createConductor', () => {
                     .mockImplementationOnce(() => fallbackBundle.promise),
             });
             await openWith(h, 'sess-1');
-            h.instances[0].fail(new Error('worker crashed'));
+            takeAway(h);
             await flush();
             h.instances[1].fail(new Error('resume also failed'));
             await flush();
@@ -8533,6 +8205,7 @@ describe('createConductor', () => {
 
             const shutdownPromise = h.conductor.shutdown(SHUTDOWN_OPTIONS);
             await flush();
+            expect(h.conductor.status().lifecycle).toBe('closing');
             fallbackBundle.resolve('late bundle');
             await shutdownPromise;
             await flush();
@@ -8560,33 +8233,14 @@ describe('createConductor', () => {
             await flush();
 
             const shutdownPromise = h.conductor.shutdown(SHUTDOWN_OPTIONS);
-            await flush();
+            // Before the build has ended: the deadline can come first.
+            expect(await inFlightOutcome).toEqual(new Error('Conductor is shutting down'));
             fallbackBundle.resolve('late bundle');
             await shutdownPromise;
             await flush();
 
             expect(h.instances).toHaveLength(2);
-            expect(await inFlightOutcome).toEqual(new Error('Conductor is shutting down'));
             expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
-        });
-
-        it('shutdown while a crash reopen\'s resume is in flight rejects the interrupted turn instead of re-queueing it', async () => {
-            const h = build();
-            await openWith(h, 'sess-1');
-            const inFlightOutcome = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }).catch((error: unknown) => error);
-            await flush();
-            h.instances[0].fail(new Error('worker crashed'));
-            await flush();
-
-            const shutdownPromise = h.conductor.shutdown(SHUTDOWN_OPTIONS);
-            await flush();
-            h.instances[1].emit(frames.init('sess-1'));
-            await shutdownPromise;
-            await flush();
-
-            expect(h.instances[1].closeCalls).toBe(1);
-            expect(turnPrompts(h.instances[1])).toHaveLength(0);
-            expect(await inFlightOutcome).toEqual(new Error('Conductor is shutting down'));
         });
     });
 });
