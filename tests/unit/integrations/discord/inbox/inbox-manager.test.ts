@@ -76,7 +76,8 @@ describe('InboxManager', () => {
         } as unknown as MessageSearchService;
 
         mockChannelRegistry = {
-            getUnmutedChannels: mock(async () => []),  // Empty by default, tests will populate as needed
+            getUnmutedChannels:        mock(async () => []),  // Empty by default, tests will populate as needed
+            processesOrdinaryMessages: mock(async () => true),
         } as unknown as ChannelRegistryManager;
 
         manager = new InboxManager({
@@ -1806,7 +1807,13 @@ describe('InboxManager', () => {
     });
 
     describe('recordActivity', () => {
-        test('should update checkpoint, with a first handled watermark just before the message', async () => {
+        const receipt = {
+            justBefore:    { messageId: '110', at: '2025-01-25T11:59:59.999Z' },
+            unreadPending: true,
+            oldestAt:      '2025-01-18T12:00:00.000Z',
+        };
+
+        test('should update checkpoint, with the place just before the message', async () => {
             await manager.recordActivity(channelId, guildId, '111', nowIso);
 
             expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
@@ -1814,7 +1821,7 @@ describe('InboxManager', () => {
                 guildId,
                 nowIso,
                 '111',
-                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
+                receipt
             );
             expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({
                 channelId,
@@ -1831,9 +1838,52 @@ describe('InboxManager', () => {
                 'DM',
                 nowIso,
                 '111',
-                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
+                receipt
             );
         });
+
+        test('says that Izzy knows of the unread mail once it is reported, also when the note of that fails', async () => {
+            const failure = new Error('database is locked');
+            mockCheckpointManager.listAll = mock(async () => {
+                throw failure;
+            });
+            await expect(manager.recordUnreadReported()).rejects.toBe(failure);
+
+            await manager.recordActivity(channelId, guildId, '111', nowIso);
+
+            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(channelId, guildId, nowIso, '111', { ...receipt, unreadPending: false });
+        });
+    });
+
+    describe('recordUnreadReported', () => {
+        const unrecovered = [{ kind: 'unread', after: { at: nowIso }, through: { at: nowIso } }];
+        const failure = new Error('database is locked');
+
+        test('takes the unread mail out of every checkpoint that holds some, and rejects when that fails', async () => {
+            const recordUnreadReported = mock(async (id: string) => {
+                if(id === '2') {
+                    throw failure;
+                }
+            });
+            Object.assign(mockCheckpointManager, {
+                listAll: mock(async () => [{ channelId: '1' }, { channelId: '2', unrecovered }, { channelId: '3', unrecovered }]),
+                recordUnreadReported,
+            });
+
+            await expect(manager.recordUnreadReported()).rejects.toBe(failure);
+            expect(recordUnreadReported.mock.calls).toEqual([['2'], ['3']]);
+        });
+    });
+
+    test('recordReplayed records the message in the checkpoint, and rejects when that fails', async () => {
+        const failure = new Error('database is locked');
+        const recordReplayed = mock(async () => {
+            throw failure;
+        });
+        Object.assign(mockCheckpointManager, { recordReplayed });
+
+        await expect(manager.recordReplayed(channelId, '111', nowIso)).rejects.toBe(failure);
+        expect(recordReplayed).toHaveBeenCalledWith(channelId, '111', nowIso);
     });
 
     describe('totalUnread getter', () => {

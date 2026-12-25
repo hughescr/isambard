@@ -20,7 +20,7 @@ import { createMessageSearchService } from '@/integrations/discord/message-histo
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { runConductorInboxInit } from '@/integrations/discord/setup/catchup-setup';
-import { createChannelId, createGuildId, type ChannelId } from '@/integrations/discord/types';
+import { createChannelId, createGuildId, DM_SCOPE, type ChannelId } from '@/integrations/discord/types';
 
 const IZZY = '900000000000000001';
 const CRAIG = '100000000000000001';
@@ -39,8 +39,8 @@ interface PostedMessage {
 }
 
 /** A message created `offsetMs` after {@link T0}; `sequence` orders messages within one millisecond. */
-function post(offsetMs: number, options: { sequence?: number, channelId?: ChannelId, authorId?: string } = {}): PostedMessage {
-    const { sequence = 1, channelId = general, authorId = CRAIG } = options;
+function post(offsetMs: number, options: { sequence?: number, channelId?: ChannelId, authorId?: string, content?: string, replyTo?: string } = {}): PostedMessage {
+    const { sequence = 1, channelId = general, authorId = CRAIG, content, replyTo } = options;
     const createdAt = new Date(T0 + offsetMs);
     const id = (BigInt(timestampToSnowflake(createdAt)) + BigInt(sequence)).toString();
     const message = {
@@ -49,11 +49,11 @@ function post(offsetMs: number, options: { sequence?: number, channelId?: Channe
         guildId,
         createdAt,
         author:      { id: authorId, username: 'craig', displayName: 'Craig' },
-        content:     `text of ${id}`,
+        content:     content ?? `text of ${id}`,
         attachments: new Map(),
         embeds:      [],
         reactions:   { cache: new Map() },
-        reference:   null,
+        reference:   replyTo === undefined ? null : { messageId: replyTo },
     } as unknown as Message;
     return { id, channelId, createdAt, message };
 }
@@ -64,6 +64,9 @@ describe('messages found again after a restart', () => {
     let inaccessible: Set<string>;
     /** What a channel's message fetch rejects with. */
     let messageErrors: Map<string, Error>;
+    /** The channels whose message fetch gets no answer. */
+    let hanging: Set<string>;
+    let muted: Set<string>;
     let channelRequests: string[];
 
     beforeEach(() => {
@@ -73,6 +76,8 @@ describe('messages found again after a restart', () => {
         discord = [];
         inaccessible = new Set();
         messageErrors = new Map();
+        hanging = new Set();
+        muted = new Set();
         channelRequests = [];
         mockLogger.warn.mockClear();
     });
@@ -92,11 +97,22 @@ describe('messages found again after a restart', () => {
                         : {
                             isTextBased: () => true,
                             messages:    {
-                                fetch: async ({ before, limit }: { before: string, limit: number }) => {
+                                fetch: async (request: string | { before: string, limit: number }) => {
                                     const error = messageErrors.get(channelId);
                                     if(error) {
                                         throw error;
                                     }
+                                    if(hanging.has(channelId)) {
+                                        return Promise.withResolvers<never>().promise;
+                                    }
+                                    if(typeof request === 'string') {
+                                        const found = discord.find(posted => posted.channelId === channelId && posted.id === request);
+                                        if(!found) {
+                                            throw new Error('Unknown Message');
+                                        }
+                                        return found.message;
+                                    }
+                                    const { before, limit } = request;
                                     return new Map(
                                         discord
                                             .filter(posted => posted.channelId === channelId && BigInt(posted.id) < BigInt(before))
@@ -121,7 +137,8 @@ describe('messages found again after a restart', () => {
                 summarizer: { summarizeMessageBatch: async () => [] },
             }),
             channelRegistry: {
-                getUnmutedChannels: async () => [{ channelId: general, channelName: '#general', guildId, isMuted: false }],
+                getUnmutedChannels:        async () => [{ channelId: general, channelName: '#general', guildId, isMuted: false }],
+                processesOrdinaryMessages: async (channelId: ChannelId, isDM: boolean) => isDM || !muted.has(channelId),
             } as unknown as ChannelRegistryManager,
         });
         inbox.setBotUserId(IZZY);
@@ -144,6 +161,13 @@ describe('messages found again after a restart', () => {
     async function replayedIds(inbox: InboxManager = start()): Promise<string[]> {
         const replayed = await inbox.replayUnhandled();
         return replayed.map(message => message.id);
+    }
+
+    async function settle(): Promise<void> {
+        for(let i = 0; i < 50; i++) {
+            // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
+            await Promise.resolve();
+        }
     }
 
     test('the newest received message is found in a channel with history', async () => {
@@ -257,6 +281,279 @@ describe('messages found again after a restart', () => {
         expect(await replayedIds()).toEqual([interrupted.id]);
     });
 
+    test('a channel whose search gets no answer is skipped after 15 seconds, and stays unhandled', async () => {
+        const [stuck, interrupted] = [post(0), post(0, { channelId: other })];
+        await receive(start(), stuck, interrupted);
+        hanging.add(general);
+        let result: string[] | undefined;
+        const replay = replayedIds().then((ids) => {
+            result = ids;
+            return undefined;
+        });
+
+        await settle();
+        jest.advanceTimersByTime(14_999);
+        await settle();
+        expect(result).toBeUndefined();
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        await replay;
+
+        expect(result).toEqual([interrupted.id]);
+        expect(mockLogger.warn.mock.calls).toEqual([
+            [{ channelId: general, msg: expect.stringMatching(/^Cannot replay unanswered messages: .*no answer within 15 seconds$/) }],
+        ]);
+
+        hanging.clear();
+        expect(await replayedIds()).toEqual([stuck.id, interrupted.id]);
+    });
+
+    describe('in a muted channel', () => {
+        beforeEach(() => {
+            muted.add(general);
+        });
+
+        test('only mentions of Izzy and replies to Izzy are replayed', async () => {
+            const [own, craigs] = [post(0, { authorId: IZZY }), post(1000)];
+            const ordinary = post(2000);
+            const mention = post(3000, { content: `<@${IZZY}> hello` });
+            const reply = post(4000, { replyTo: own.id });
+            const replyToOther = post(5000, { replyTo: craigs.id });
+            const replyToDeleted = post(6000, { replyTo: '123' });
+            const last = post(7000, { content: `<@!${IZZY}> hello again` });
+            discord.push(own);
+            await receive(start(), craigs);
+            await answer(start(), craigs);
+            discord.push(ordinary);
+            await receive(start(), mention, reply);
+            discord.push(replyToOther, replyToDeleted);
+            await receive(start(), last);
+
+            expect(await replayedIds()).toEqual([mention.id, reply.id, last.id]);
+        });
+
+        test('direct messages are replayed', async () => {
+            const message = post(0);
+            discord.push(message);
+            await start().recordActivity(general, DM_SCOPE, message.id, message.createdAt.toISOString());
+
+            expect(await replayedIds()).toEqual([message.id]);
+        });
+    });
+
+    describe('messages that arrive live during a start', () => {
+        /** What a start lists as unread mail of the channel. */
+        async function unreadIds(inbox: InboxManager = start()): Promise<string[]> {
+            await inbox.loadUnread({ atStart: true });
+            return inbox.getChannelMessages(general).map(message => message.id);
+        }
+
+        /** Notes and records messages, as the message handler does. */
+        async function receiveLive(inbox: InboxManager, ...messages: PostedMessage[]): Promise<void> {
+            for(const posted of messages) {
+                inbox.noteSeen(posted.channelId, posted.id);
+            }
+            await receive(inbox, ...messages);
+        }
+
+        test('do not move the start of the unread mail', async () => {
+            await start().loadUnread();
+            const [missed, live] = [post(HOUR_MS + 1000), post(HOUR_MS + 2000)];
+            jest.setSystemTime(live.createdAt);
+            discord.push(missed);
+            const inbox = start();
+            await receiveLive(inbox, live);
+
+            expect(await unreadIds(inbox)).toEqual([missed.id]);
+        });
+
+        test('do not lose the unread mail when its search failed: the next start lists it, but not the live ones', async () => {
+            const [answered, missed, live, second] = [post(0), post(5000), post(9000), post(9500)];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            discord.push(missed);
+            messageErrors.set(general, new Error('read ECONNRESET'));
+            const failed = start();
+            expect(await unreadIds(failed)).toEqual([]);
+            await failed.recordUnreadReported();
+            await receiveLive(failed, live, second);
+            await answer(failed, second);
+
+            messageErrors.clear();
+            const next = start();
+            expect(await unreadIds(next)).toEqual([missed.id]);
+            expect(await replayedIds(next)).toEqual([]);
+            await next.recordUnreadReported();
+
+            expect(await unreadIds()).toEqual([]);
+        });
+
+        test('do not lose the unread mail when the process stops before Izzy knows of it', async () => {
+            const [answered, missed, live] = [post(0), post(5000), post(9000)];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            discord.push(missed);
+            const stopped = start();
+            await receiveLive(stopped, live);
+            await answer(stopped, live);
+            expect(await unreadIds(stopped)).toEqual([missed.id]);
+
+            expect(await unreadIds()).toEqual([missed.id]);
+        });
+
+        test('keep the unread mail of two failed starts', async () => {
+            const [answered, first, firstLive, second, secondLive] = [post(0), post(5000), post(9000), post(12_000), post(15_000)];
+            await receive(start(), answered);
+            discord.push(first);
+            await receiveLive(start(), firstLive);
+            discord.push(second);
+            await receiveLive(start(), secondLive);
+
+            expect(await unreadIds()).toEqual([first.id, second.id]);
+        });
+
+        test('are not listed as unread mail when they come after Izzy knows of it', async () => {
+            const [answered, live] = [post(0), post(9000)];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            const inbox = start();
+            expect(await unreadIds(inbox)).toEqual([]);
+            await inbox.recordUnreadReported();
+            await receiveLive(inbox, live);
+
+            expect(await unreadIds()).toEqual([]);
+            expect(await replayedIds()).toEqual([live.id]);
+        });
+
+        test('do not hide a missed message that shares its millisecond with the last one before the stop', async () => {
+            const [answered, missed, missedToo, live] = [post(0, { sequence: 1 }), post(0, { sequence: 2 }), post(9000, { sequence: 1 }), post(9000, { sequence: 2 })];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            discord.push(missed, missedToo);
+
+            expect(await unreadIds()).toEqual([missed.id, missedToo.id]);
+
+            const inbox = start();
+            await receiveLive(inbox, live);
+            expect(await unreadIds(inbox)).toEqual([missed.id, missedToo.id]);
+        });
+
+        test('leave no gap to search, as a new position does; the smallest gap before the start is searched', async () => {
+            expect(await unreadIds()).toEqual([]);
+            expect(channelRequests).toEqual([]);
+
+            jest.setSystemTime(new Date(T0 + HOUR_MS + 1));
+            await unreadIds();
+            expect(channelRequests).toEqual([general]);
+
+            const inbox = start();
+            await inbox.recordUnreadReported();
+            await receiveLive(inbox, post(HOUR_MS));
+            await unreadIds(inbox);
+            expect(channelRequests).toEqual([general]);
+        });
+
+        test('are where a later catch-up of the same process begins, unless the gap is short; the older unread mail is searched in any case', async () => {
+            const [answered, missed, live, dropped] = [post(0), post(5000), post(HOUR_MS), post(HOUR_MS + 5000)];
+            await receive(start(), answered);
+            discord.push(missed);
+            const inbox = start();
+            await receiveLive(inbox, live);
+            discord.push(dropped);
+
+            jest.setSystemTime(new Date(T0 + HOUR_MS + 9999));
+            expect(await inbox.loadUnread()).toBe(1);
+            jest.setSystemTime(new Date(T0 + HOUR_MS + 10_000));
+            expect(await inbox.loadUnread()).toBe(2);
+            expect(inbox.getChannelMessages(general).map(message => message.id)).toEqual([missed.id, dropped.id]);
+        });
+
+        test('leave a position without a message id after the whole of its millisecond', async () => {
+            await start().loadUnread();
+            const [before, missed] = [post(HOUR_MS), post(HOUR_MS + 1)];
+            jest.setSystemTime(new Date(T0 + (2 * HOUR_MS)));
+            discord.push(before, missed);
+
+            expect(await unreadIds()).toEqual([missed.id]);
+        });
+
+        test('do not end the repetition of a replay whose search got no answer, and are not repeated by it', async () => {
+            const [answered, unanswered, live] = [post(0), post(5000), post(9000)];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            await receive(start(), unanswered);
+            hanging.add(general);
+            const inbox = start();
+            const replay = replayedIds(inbox);
+            await settle();
+            jest.advanceTimersByTime(15_000);
+            expect(await replay).toEqual([]);
+            await receiveLive(inbox, live);
+            await answer(inbox, live);
+            hanging.clear();
+
+            const next = start();
+            expect(await replayedIds(next)).toEqual([unanswered.id]);
+            await next.recordReplayed(general, unanswered.id, unanswered.createdAt.toISOString());
+
+            expect(await replayedIds()).toEqual([]);
+        });
+
+        test('are left to the ingress gate: only older messages are replayed', async () => {
+            const [unanswered, live] = [post(0), post(5000)];
+            await receive(start(), unanswered);
+            const inbox = start();
+            await receiveLive(inbox, live);
+
+            expect(await replayedIds(inbox)).toEqual([unanswered.id]);
+            // This process stopped before it answered either.
+            expect(await replayedIds()).toEqual([unanswered.id, live.id]);
+        });
+
+        test('do not bring back what is older than the 7 days of maxCatchUpAgeDays', async () => {
+            const [answered, unanswered, live] = [post(0), post(5000), post(9000)];
+            await receive(start(), answered);
+            await answer(start(), answered);
+            await receive(start(), unanswered);
+            await receiveLive(start(), live);
+            jest.setSystemTime(new Date(unanswered.createdAt.getTime() + (7 * DAY_MS)));
+            expect(await replayedIds()).toEqual([unanswered.id, live.id]);
+
+            jest.setSystemTime(new Date(unanswered.createdAt.getTime() + (7 * DAY_MS) + 1));
+            expect(await replayedIds()).toEqual([live.id]);
+        });
+
+        test('leave the unread mail when they are noted after its load', async () => {
+            await start().loadUnread();
+            const [first, second] = [post(HOUR_MS + 1000), post(HOUR_MS + 2000)];
+            jest.setSystemTime(new Date(T0 + (2 * HOUR_MS)));
+            discord.push(first, second);
+            const inbox = start();
+            expect(await inbox.loadUnread()).toBe(2);
+
+            inbox.noteSeen(general, first.id);
+            inbox.noteSeen(other, second.id);
+
+            expect(inbox.getChannelMessages(general).map(message => message.id)).toEqual([second.id]);
+        });
+
+        test('are remembered up to a limit of 1000, the newest ones', async () => {
+            await start().loadUnread();
+            const [first, second] = [post(HOUR_MS + 1000), post(HOUR_MS + 2000)];
+            jest.setSystemTime(new Date(T0 + (2 * HOUR_MS)));
+            discord.push(first, second);
+            const inbox = start();
+            inbox.noteSeen(general, first.id);
+            inbox.noteSeen(general, second.id);
+            for(let i = 1; i < 1000; i++) {
+                inbox.noteSeen(other, String(i));
+            }
+
+            expect(await inbox.loadUnread()).toBe(1);
+            expect(inbox.getChannelMessages(general).map(message => message.id)).toEqual([first.id]);
+        });
+    });
+
     test('a network failure ends the replay and is not taken for a channel without access', async () => {
         await receive(start(), post(0), post(0, { channelId: other }));
         const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
@@ -318,13 +615,13 @@ describe('messages found again after a restart', () => {
             expect(await replayedIds()).toEqual([interrupted.id]);
         });
 
-        test('do not hide a live message that arrived before Izzy marked them; they come back with it', async () => {
-            const { inbox, first, second } = await offlineMail();
+        test('do not hide a live message that arrived before Izzy marked them, and do not come back with it', async () => {
+            const { inbox, second } = await offlineMail();
             const interrupted = post(9000);
             await receive(inbox, interrupted);
             await inbox.markAsRead(general, [second.id]);
 
-            expect(await replayedIds()).toEqual([first.id, second.id, interrupted.id]);
+            expect(await replayedIds()).toEqual([interrupted.id]);
         });
 
         test.each([
@@ -365,12 +662,15 @@ describe('messages found again after a restart', () => {
             duringReplay?: PostedMessage[]
         }
 
-        /** Runs one start's recovery; every replay turn ends with `end` and no reply. */
-        async function boot(end: TurnEnd, { beforeLoad = [], afterLoad = [], duringReplay = [] }: Arrivals = {}) {
+        /** Runs one start's recovery; every replay turn ends with `end` and the report of the unread mail with `reportEnd`, both without a reply. */
+        async function boot(end: TurnEnd, { beforeLoad = [], afterLoad = [], duringReplay = [] }: Arrivals = {}, reportEnd: TurnEnd = 'completed') {
             const inbox = start();
             const live: string[] = [];
             const gate = createIngressGate<Message>({ onDrain: message => live.push(message.id) });
             const arrive = async (messages: PostedMessage[]): Promise<void> => {
+                for(const posted of messages) {
+                    inbox.noteSeen(posted.channelId, posted.id);
+                }
                 await receive(inbox, ...messages);
                 for(const posted of messages) {
                     gate.admit(posted.message);
@@ -380,7 +680,7 @@ describe('messages found again after a restart', () => {
             const prompts: string[] = [];
             const submit = mock(async (envelope: { id: string, kind: string, text: string }) => {
                 if(envelope.kind !== 'discord') {
-                    return { status: 'completed', envelopeId: envelope.id, response: '' };
+                    return { status: reportEnd, envelopeId: envelope.id, response: '' };
                 }
                 prompts.push(envelope.text);
                 await arrive(duringReplay);
@@ -428,22 +728,20 @@ describe('messages found again after a restart', () => {
             expect(starts.map(({ prompts }) => prompts.length)).toEqual([1, 1, 1, 0]);
         });
 
-        test('messages that arrive during start-up are answered once, by the replay or by the gate', async () => {
-            const [early, late] = [post(0), post(5000)];
-
-            const { live, prompts } = await boot('completed', { beforeLoad: [early], duringReplay: [late] });
-
-            expect(prompts).toEqual([expect.stringContaining(`messageIds=[${early.id}]`)]);
-            expect(live).toEqual([late.id]);
-        });
-
-        test.each(['failed', 'interrupted', 'withdrawn', 'rejected'] as const)('a message that arrived before a %s replay is answered live', async (end) => {
-            const [early, late] = [post(0), post(5000)];
+        test.each([
+            ['completed', 0], ['failed', 1], ['interrupted', 1], ['withdrawn', 1], ['rejected', 1],
+        ] as const)('messages that arrive before and during a %s replay are only answered live, and do not end its repetition', async (end, nextPrompts) => {
+            const [unanswered, early, late] = [post(0), post(5000), post(9000)];
+            await receive(start(), unanswered);
 
             const { live, prompts } = await boot(end, { beforeLoad: [early], duringReplay: [late] });
 
-            expect(prompts).toEqual([expect.stringContaining(`messageIds=[${early.id}]`)]);
+            expect(prompts).toEqual([expect.stringContaining(`messageIds=[${unanswered.id}]`)]);
             expect(live).toEqual([early.id, late.id]);
+
+            await answer(start(), late);
+            const next = await boot('completed');
+            expect(next.prompts).toEqual(Array.from({ length: nextPrompts }, () => expect.stringContaining(`messageIds=[${unanswered.id}]`)));
         });
 
         /** An answered message, then two that arrived while Izzy was stopped. */
@@ -455,22 +753,42 @@ describe('messages found again after a restart', () => {
             return [first, second];
         }
 
-        test('a replayed message is not reported as unread mail as well; other mail of the channel is', async () => {
+        test('a message that the load finds and that then arrives live is answered live, and is not unread mail as well', async () => {
             const [first, second] = await offlineMail();
 
-            // loadUnread lists both; only the first one's receipt lands before the replay.
-            const { prompts, unread } = await boot('completed', { afterLoad: [first] });
+            const { live, prompts, unread } = await boot('completed', { afterLoad: [first] });
 
-            expect(prompts).toEqual([expect.stringContaining(`messageIds=[${first.id}]`)]);
+            expect(prompts).toEqual([]);
+            expect(live).toEqual([first.id]);
             expect(unread).toEqual([second.id]);
         });
 
-        test('a message whose replay failed stays unread mail', async () => {
+        test('unread mail is listed again, also after a live message, until the turn that reports it completes', async () => {
             const [first, second] = await offlineMail();
+            const live = post(12_000);
 
-            const { unread } = await boot('failed', { afterLoad: [first] });
+            const starts = [
+                await boot('completed', { beforeLoad: [live] }, 'failed'),
+                await boot('completed', {}, 'failed'),
+                await boot('completed'),
+                await boot('completed'),
+            ];
 
-            expect(unread).toEqual([first.id, second.id]);
+            expect(starts.map(({ unread }) => unread)).toEqual([[first.id, second.id], [first.id, second.id], [first.id, second.id], []]);
+        });
+
+        test('a message that was missed before the first live one of a channel becomes unread mail', async () => {
+            // The channel has a reading position, but nothing in it was ever answered.
+            await start().loadUnread();
+            const [missed, live] = [post(HOUR_MS + 5000), post(HOUR_MS + 9000)];
+            jest.setSystemTime(new Date(T0 + (2 * HOUR_MS)));
+            discord.push(missed);
+
+            const { live: answeredLive, prompts, unread } = await boot('completed', { beforeLoad: [live] });
+
+            expect(prompts).toEqual([]);
+            expect(answeredLive).toEqual([live.id]);
+            expect(unread).toEqual([missed.id]);
         });
     });
 });

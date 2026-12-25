@@ -65,6 +65,31 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         expect(await manager.getChannel(channelId)).toEqual(metadata({ updatedAt: '2026-03-04T00:00:00.000Z' }));
     });
 
+    it.each([
+        ['an unknown channel in the home guild', undefined, homeGuildId],
+        ['a guild channel in the home guild', { isDMBased: () => false }, homeGuildId],
+        ['a direct-message channel in the DM scope', { isDMBased: () => true }, DM_SCOPE],
+    ])('ensureMuted mutes %s at once, before discovery has stored it, and discovery keeps it muted', async (_name, channel, guildId) => {
+        if(channel) {
+            client.channels.cache.set(channelId, channel as unknown as Channel);
+        }
+
+        manager.ensureMuted(channelId);
+
+        expect(backend.readChannel(channelId)).toMatchObject({ guildId, isMuted: true });
+        expect(await manager.shouldProcess(channelId, false, false, false)).toBe(false);
+        await manager.upsertChannel(metadata());
+        expect(await manager.shouldProcess(channelId, false, false, false)).toBe(false);
+    });
+
+    it('ensureMuted also mutes a channel that is in the cache', async () => {
+        await manager.upsertChannel(metadata());
+
+        manager.ensureMuted(channelId);
+
+        expect(await manager.getChannel(channelId)).toMatchObject({ isMuted: true });
+    });
+
     it('stores a channel without a role when the cached copy carries one, and keeps the role set by markAsWellKnown', async () => {
         await manager.upsertChannel(metadata());
         await manager.markAsWellKnown(channelId, 'general');
@@ -121,6 +146,11 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         return { started: started.promise, release: end.resolve };
     };
 
+    const unmutedIds = async (): Promise<ChannelId[]> => {
+        const unmuted = await manager.getUnmutedChannels();
+        return unmuted.map(({ channelId: id }) => id);
+    };
+
     describe('mute setting', () => {
         it('survives a direct message in the muted channel', async () => {
             const tracker = new DMTracker(manager, client);
@@ -146,13 +176,73 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             await manager.muteChannel(mutedId);
             release();
             await warm;
+
+            const settings = () => manager.getAllChannels().map(({ channelId: id, isMuted }) => [id, isMuted]);
+            const expected = [[channelId, mutedId === channelId], [otherId, mutedId === otherId]];
+            expect(settings()).toEqual(expected);
+            expect(await unmutedIds()).toEqual([channelId, otherId].filter(id => id !== mutedId));
+
+            // Discovery refreshes the names of the channels, and changes no setting.
             const channel = { id: mutedId, name: 'general', send: () => undefined };
             const guild = { id: homeGuildId, channels: { fetch: async () => new Map([[mutedId, channel]]) } };
             await discoverAllChannels({ guilds: { cache: new Map([[homeGuildId, guild]]) } } as unknown as Client, manager);
-
+            expect(settings()).toEqual(expected);
             expect(await backend.isChannelMuted(mutedId)).toBe(true);
-            const unmuted = await manager.getUnmutedChannels();
-            expect(unmuted.map(({ channelId: id }) => id)).toEqual([channelId, otherId].filter(id => id !== mutedId));
+        });
+
+        it('is right for a channel at once, while the load still looks up a later one', async () => {
+            for(const id of [channelId, otherId]) {
+                // eslint-disable-next-line no-await-in-loop -- two writes to an in-memory database
+                await backend.refreshChannelMetadata({ channelId: id, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            }
+            const first = holdLookup(channelId);
+            const second = holdLookup(otherId);
+            const warm = manager.warmCache();
+            await first.started;
+            await manager.muteChannel(channelId);
+            first.release();
+            await second.started;
+
+            expect(manager.getAllChannels().map(({ channelId: id, isMuted }) => [id, isMuted])).toEqual([[channelId, true]]);
+            expect(await unmutedIds()).toEqual([otherId]);
+            second.release();
+            await warm;
+        });
+
+        it.each([
+            ['getChannel', () => manager.getChannel(channelId)],
+            ['getWellKnownChannel', () => manager.getWellKnownChannel('general')],
+        ])('is right when it changes during the lookup of %s', async (_name, lookUp) => {
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, isWellKnown: 'general', createdAt: AT, updatedAt: AT });
+            const { started, release } = holdLookup(channelId);
+            const lookup = lookUp();
+            await started;
+            await manager.muteChannel(channelId);
+            release();
+
+            expect(await lookup).toMatchObject({ channelId, isMuted: true });
+            expect(manager.getAllChannels().map(({ isMuted }) => isMuted)).toEqual([true]);
+        });
+
+        it('comes from the record before the lookup when the channel is deleted meanwhile', async () => {
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
+            const { started, release } = holdLookup(channelId);
+            const lookup = manager.getChannel(channelId);
+            await started;
+            await backend.deleteChannel(channelId);
+            release();
+
+            expect(await lookup).toMatchObject({ channelId, isMuted: true });
+        });
+
+        it('follows the database at the next load, also for a channel whose lookup then fails', async () => {
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            await manager.warmCache();
+            await backend.muteChannel(channelId);
+            held.set(channelId, () => Promise.reject(new Error('Unknown Channel')));
+            await manager.warmCache();
+
+            expect(manager.getAllChannels().map(({ isMuted }) => isMuted)).toEqual([true]);
         });
 
         it('keeps the cached setting of a channel that is no longer stored', async () => {
@@ -200,6 +290,48 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             expect(await ask()).toBe(false);
             expect(mockLogger.error.mock.calls).toEqual([[{ err, channelId, msg: 'Cannot read the mute setting: skipping an ordinary channel message' }]]);
         });
+    });
+
+    describe('processesOrdinaryMessages', () => {
+        const parentId = otherId;
+        const thread = { isThread: () => true, parentId };
+
+        it.each([
+            ['an unmuted channel', {}, true],
+            ['a muted channel', { muted: [channelId] }, false],
+            ['a channel that Discord knows, next to a muted one', { channel: { isThread: () => false, parentId }, muted: [parentId] }, true],
+            ['a thread of an unmuted channel', { channel: thread }, true],
+            ['a thread of a muted channel', { channel: thread, muted: [parentId] }, false],
+            ['a muted thread of an unmuted channel', { channel: thread, muted: [channelId] }, false],
+            ['a thread without a parent', { channel: { isThread: () => true, parentId: null } }, true],
+            ['a muted direct channel', { muted: [channelId], isDM: true }, true],
+        ] as [string, { channel?: object, muted?: ChannelId[], isDM?: boolean }, boolean][])('%s', async (_label, { channel, muted = [], isDM = false }, expected) => {
+            for(const id of [channelId, parentId]) {
+                // eslint-disable-next-line no-await-in-loop -- two writes to an in-memory database
+                await backend.upsertChannel({ channelId: id, guildId: homeGuildId, isMuted: muted.includes(id), createdAt: AT, updatedAt: AT });
+            }
+            if(channel) {
+                client.channels.cache.set(channelId, channel as unknown as Channel);
+            }
+
+            expect(await manager.processesOrdinaryMessages(channelId, isDM)).toBe(expected);
+        });
+
+        it('is false when the setting cannot be read', async () => {
+            spyOn(backend, 'isChannelMuted').mockRejectedValue(new Error('disk gone'));
+            expect(await manager.processesOrdinaryMessages(channelId, false)).toBe(false);
+        });
+    });
+
+    it('gives the id of the channel that holds a role, without a Discord lookup', async () => {
+        await backend.assignWellKnownChannel(channelId, homeGuildId, 'perch-time');
+        await backend.assignWellKnownChannel(otherId, homeGuildId, 'general');
+        const fetch = spyOn(client.channels, 'fetch');
+
+        expect(manager.wellKnownChannelId('perch-time')).toBe(channelId);
+        expect(manager.wellKnownChannelId('general')).toBe(otherId);
+        expect(manager.wellKnownChannelId('fallback')).toBeUndefined();
+        expect(fetch).not.toHaveBeenCalled();
     });
 
     describe('while the lookup of one channel hangs', () => {

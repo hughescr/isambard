@@ -2,6 +2,14 @@ import { z } from 'zod';
 import { discordSnowflakeSchema } from '@/config';
 import { channelIdSchema, channelScopeSchema } from '@/integrations/discord/types';
 
+/** A place in a channel's history. Without a message ID it is the end of its millisecond. */
+const channelPositionSchema = z.object({
+    messageId: discordSnowflakeSchema.optional(),
+    at:        z.iso.datetime(),
+});
+
+export type ChannelPosition = z.infer<typeof channelPositionSchema>;
+
 /**
  * Discord channel checkpoint schema.
  * Stores the last-seen state for a channel to track unread messages.
@@ -36,10 +44,28 @@ export const discordChannelCheckpointSchema = z
                 at:        z.iso.datetime(),
             })
             .optional(),
+        /**
+         * What Izzy still has to get from before the first live message of a process, oldest first.
+         * That message moves the two positions above past these messages, so they are kept here until
+         * a start has given them to Izzy. The stretches do not overlap.
+         */
+        unrecovered: z
+            .array(z.object({
+                /** `unanswered`: a former process received them and did not answer. `unread`: they were sent while no process was there. */
+                kind:    z.enum(['unanswered', 'unread']),
+                /** The place after which the stretch begins. */
+                after:   channelPositionSchema,
+                /** The last place that belongs to it. */
+                through: channelPositionSchema,
+            }))
+            .optional(),
     })
     .describe('Last-seen checkpoint for a Discord channel');
 
 export type DiscordChannelCheckpoint = z.infer<typeof discordChannelCheckpointSchema>;
+
+/** A stretch of a channel's history that Izzy still has to get. */
+export type UnrecoveredStretch = NonNullable<DiscordChannelCheckpoint['unrecovered']>[number];
 
 /**
  * Unread message schema.

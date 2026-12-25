@@ -189,7 +189,7 @@ describe('createDiscordBot', () => {
         getUnmutedChannels: mock(() => Promise.resolve([])),
         upsertChannel:      mock(() => Promise.resolve()),
         getAllChannels:     mock(() => []),
-        muteChannel:        mock(async () => undefined),
+        ensureMuted:        mock(() => undefined),
     } as unknown as ChannelRegistryManager;
 
     const mockLogger: Logger = {
@@ -542,8 +542,7 @@ describe('createDiscordBot', () => {
                 spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
             );
 
-            // A fully-opened conductor is required to enable coordinator creation (required for
-            // the messageCreate handler).
+            // The bot takes messages only when it has a conversation conductor.
             stubCoordinator();
             const deps = conductorDeps();
 
@@ -574,7 +573,7 @@ describe('createDiscordBot', () => {
             }
             await startHarnessedSessions(mockClient);
 
-            // After first clientReady (and the sessions attaching), messageCreate handler should be registered
+            // After first clientReady, messageCreate handler should be registered
             expect(messageCreateHandlerCount).toBe(1);
 
             // Fire clientReady again (simulating reconnect)
@@ -621,8 +620,7 @@ describe('createDiscordBot', () => {
                 spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
             );
 
-            // A fully-opened conductor is required to enable coordinator creation (required for
-            // the messageCreate handler).
+            // The bot takes messages only when it has a conversation conductor.
             stubCoordinator();
             const deps = conductorDeps();
 
@@ -647,14 +645,9 @@ describe('createDiscordBot', () => {
 
             expect(clientReadyHandler).toBeDefined();
 
-            if(clientReadyHandler) {
-                await Promise.resolve(clientReadyHandler(mockClient));
-            }
-            // clientReady alone only signals readiness: messageCreate waits for the sessions.
-            expect(messageCreateRegistered).toBe(false);
-            await startHarnessedSessions(mockClient);
-
-            // After clientReady fires and the sessions attach, messageCreate SHOULD be registered
+            // Before the handler first waits, and before the sessions open: discord.js sends the
+            // messages that it kept back right after clientReady.
+            void clientReadyHandler?.(mockClient);
             expect(messageCreateRegistered).toBe(true);
         });
     });
@@ -1401,7 +1394,7 @@ describe('createDiscordBot', () => {
                 // eslint-disable-next-line promise/no-callback-in-promise -- intentional: cb is a registered lifecycle callback, not a Node-style errback
                 onReady:             mock((cb: () => void | Promise<void>) => { void readyPromise.then(() => cb()); }),
                 getAllChannels:      mock(() => []),
-                muteChannel:         mock(async (): Promise<void> => undefined),
+                ensureMuted:         mock(() => undefined),
                 // createDiscordBot() always constructs a real ResponseRouter over this manager
                 // (bot.ts's own responseRouter, independent of anything a test mocks). Without
                 // this, a discovery-failure test's fire-and-forget notification path throws
@@ -2040,7 +2033,7 @@ describe('createDiscordBot', () => {
             expect(gateStop).toHaveBeenCalledTimes(2);
         });
 
-        test('onDrain serialises a drained batch: a later message never dispatches before an earlier one settles', async () => {
+        test('a drained batch is dispatched at once and in order, so that no live message can overtake it', async () => {
             const client = makeMockClientForConductor();
             spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
             stubCoordinator();
@@ -2054,15 +2047,9 @@ describe('createDiscordBot', () => {
             }));
 
             const invokedOrder: string[] = [];
-            const settledOrder: string[] = [];
-            const deferreds = new Map<string, { resolve: () => void }>();
-            spies.push(spyOn(handlersModule, 'dispatchAdmittedMessage').mockImplementation(async (message) => {
-                const id = (message as { id: string }).id;
-                invokedOrder.push(id);
-                await new Promise<void>((resolve) => {
-                    deferreds.set(id, { resolve });
-                });
-                settledOrder.push(id);
+            spies.push(spyOn(handlersModule, 'dispatchAdmittedMessage').mockImplementation((message) => {
+                invokedOrder.push((message as { id: string }).id);
+                return Promise.withResolvers<void>().promise;
             }));
 
             const deps = conductorDeps();
@@ -2079,23 +2066,8 @@ describe('createDiscordBot', () => {
             capturedOnDrain?.({ id: 'msg-1' });
             capturedOnDrain?.({ id: 'msg-2' });
             capturedOnDrain?.({ id: 'msg-3' });
-            await flushMicrotasks();
 
-            // Only the FIRST message's dispatch has started — the chain has not raced ahead to
-            // msg-2/msg-3 while msg-1 is still awaiting its own async work.
-            expect(invokedOrder).toEqual(['msg-1']);
-
-            deferreds.get('msg-1')?.resolve();
-            await flushMicrotasks();
-            expect(invokedOrder).toEqual(['msg-1', 'msg-2']);
-
-            deferreds.get('msg-2')?.resolve();
-            await flushMicrotasks();
             expect(invokedOrder).toEqual(['msg-1', 'msg-2', 'msg-3']);
-
-            deferreds.get('msg-3')?.resolve();
-            await flushMicrotasks();
-            expect(settledOrder).toEqual(['msg-1', 'msg-2', 'msg-3']);
         });
 
         test('a failed gate-drained message is logged and does not block the next message', async () => {
@@ -3193,12 +3165,9 @@ describe('createDiscordBot', () => {
                 const setupInboxAndCatchUpSpy = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockResolvedValue(undefined);
                 spies.push(setupInboxAndCatchUpSpy);
 
-                const perchTimeChannel = {
-                    channelId: 'perch-time-channel-id', channelName: 'perch-time', guildId: 'guild-1', isMuted: false, isWellKnown: 'perch-time' as const, discoveredAt: '2025-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z',
-                };
                 const channelRegistryWithPerch = {
                     ...mockChannelRegistry,
-                    getWellKnownChannel: mock(async () => perchTimeChannel),
+                    wellKnownChannelId: mock((type: string) => (type === 'perch-time' ? 'perch-time-channel-id' : undefined)),
                 } as unknown as ChannelRegistryManager;
 
                 const perchConductor = makeFakeConductor();
@@ -3227,18 +3196,18 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 const setupInboxAndCatchUpSpy = spyOn(catchupSetupModule, 'setupInboxAndCatchUp').mockResolvedValue(undefined);
                 spies.push(setupInboxAndCatchUpSpy);
-                const getWellKnownChannel = mock(async () => ({ channelId: 'perch-time-channel-id' }));
+                const wellKnownChannelId = mock(() => 'perch-time-channel-id');
                 const deps = conductorDeps();
 
                 createDiscordBot({
                     config:          mockConfig,
-                    channelRegistry: { ...mockChannelRegistry, getWellKnownChannel } as unknown as ChannelRegistryManager,
+                    channelRegistry: { ...mockChannelRegistry, wellKnownChannelId } as unknown as ChannelRegistryManager,
                     inboxManager:    { getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
                     ...deps,
                 });
                 await triggerReady(client);
 
-                expect(getWellKnownChannel).not.toHaveBeenCalledWith('perch-time');
+                expect(wellKnownChannelId).not.toHaveBeenCalled();
                 expect(setupInboxAndCatchUpSpy).toHaveBeenCalledTimes(1);
                 const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { excludeChannelIds?: ReadonlySet<string> } | undefined;
                 expect(call?.excludeChannelIds).toBeUndefined();
@@ -3272,7 +3241,7 @@ describe('createDiscordBot', () => {
                 expect(call?.bootEventsWindowMs).toBe(12_345);
             });
 
-            test('a rejected well-known perch-time channel lookup does not abort the rest of clientReady — setupInboxAndCatchUp still runs and the gate still opens', async () => {
+            test('a failed read of the perch-time channel id does not abort the rest of clientReady — setupInboxAndCatchUp still runs and the gate still opens', async () => {
                 const errorSpy = spyOn(loggerModule.logger, 'error');
                 spies.push(errorSpy);
                 const client = makeMockClientForConductor();
@@ -3285,7 +3254,7 @@ describe('createDiscordBot', () => {
 
                 const channelRegistryRejecting = {
                     ...mockChannelRegistry,
-                    getWellKnownChannel: mock(() => Promise.reject(new Error('database throttled'))),
+                    wellKnownChannelId: mock(() => { throw new Error('database throttled'); }),
                 } as unknown as ChannelRegistryManager;
 
                 const perchConductor = makeFakeConductor();
@@ -3798,7 +3767,7 @@ describe('createDiscordBot', () => {
             await expect(attaching).rejects.toThrow('Invariant violated in bot.attachSessions: the conversation session opened, but the bot was built without its conductor, ledger store or context policy');
         });
 
-        test('attachSessions runs the post-open steps in order: presence, task board, perch, mute, coordinator, message processing, cleanup', async () => {
+        test('before ready, the admin review channel is muted, and then the channel registry and the message processing start; attachSessions runs the post-open steps in order: presence, task board, perch, coordinator, cleanup', async () => {
             const client = makeMockClientForConductor();
             const order: string[] = [];
             const push = (step: string) => (): void => {
@@ -3824,9 +3793,7 @@ describe('createDiscordBot', () => {
                 spyOn(eventHandlerSetupModule, 'setupMessageProcessing').mockImplementation(push('messageProcessing')),
                 spyOn(eventHandlerSetupModule, 'setupChannelCleanupHandlers').mockImplementation(push('cleanup'))
             );
-            const channelRegistry = { ...mockChannelRegistry, muteChannel: mock(async () => {
-                order.push('mute');
-            }) } as unknown as ChannelRegistryManager;
+            const channelRegistry = { ...mockChannelRegistry, ensureMuted: mock(push('mute')), startHydration: mock(push('registry')) } as unknown as ChannelRegistryManager;
             const bot = createRealDiscordBot({
                 config:               { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                 client,
@@ -3837,24 +3804,63 @@ describe('createDiscordBot', () => {
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
             });
             await fireReady(client, bot);
+            expect(order).toEqual(['mute', 'registry', 'messageProcessing']);
+            order.length = 0;
 
             await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
 
-            expect(order).toEqual(['presence', 'taskBoard', 'perch', 'mute', 'coordinator', 'messageProcessing', 'cleanup']);
+            expect(order).toEqual(['presence', 'taskBoard', 'perch', 'coordinator', 'cleanup']);
         });
 
-        test('a failed conversation outcome wires no coordinator and no ingress gate', async () => {
+        test('the message handler gets the coordinator and the perch routing that attachSessions made', async () => {
+            const client = makeMockClientForConductor();
+            const coordinator = { setProcessor: mock(() => undefined), stop: mock(() => undefined) } as unknown as MessageCoordinator;
+            const perchConductor = makeFakeConductor();
+            const processing = spyOn(eventHandlerSetupModule, 'setupMessageProcessing').mockImplementation(() => undefined);
+            spies.push(
+                processing,
+                spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockReturnValue(coordinator)
+            );
+            const bot = createRealDiscordBot({
+                config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch') }),
+            });
+            await fireReady(client, bot);
+            const params = processing.mock.calls[0][0];
+            expect(params.coordinator).toBeUndefined();
+            expect(params.perch).toBeUndefined();
+
+            await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
+
+            expect(params.coordinator).toBe(coordinator);
+            expect(params.perch?.conductor).toBe(perchConductor);
+            expect(processing).toHaveBeenCalledTimes(1);
+        });
+
+        test('a bot without a conversation conductor takes no messages', async () => {
+            const client = makeMockClientForConductor();
+            const gateSpy = spyOn(ingressGateModule, 'createIngressGate');
+            const processing = spyOn(eventHandlerSetupModule, 'setupMessageProcessing');
+            spies.push(gateSpy, processing);
+            const bot = createRealDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry });
+
+            await fireReady(client, bot);
+
+            expect(gateSpy).not.toHaveBeenCalled();
+            expect(processing).not.toHaveBeenCalled();
+        });
+
+        test('a failed conversation outcome wires no coordinator, and the ingress gate stays closed', async () => {
             const client = makeMockClientForConductor();
             const coordinatorSpy = spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration');
-            const gateSpy = spyOn(ingressGateModule, 'createIngressGate');
-            spies.push(coordinatorSpy, gateSpy);
+            const gate = fakeGate();
+            spies.push(coordinatorSpy, spyOn(ingressGateModule, 'createIngressGate').mockReturnValue(gate as unknown as ReturnType<typeof ingressGateModule.createIngressGate>));
             const bot = createRealDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
 
             await bot.attachSessions({ conversation: 'failed', perch: 'absent' }, undefined);
 
             expect(coordinatorSpy).not.toHaveBeenCalled();
-            expect(gateSpy).not.toHaveBeenCalled();
+            expect(gate.open).not.toHaveBeenCalled();
         });
 
         test('a disabled perch outcome wires no perch driver even with a perch conductor and perch enabled', async () => {
@@ -5049,7 +5055,7 @@ describe('createDiscordBot', () => {
             }));
         });
 
-        test('muteChannel is called with adminReviewChannelId on clientReady with no email setup', async () => {
+        test('ensureMuted is called with adminReviewChannelId on clientReady with no email setup', async () => {
             const infoSpy = spyOn(loggerModule.logger, 'info');
             spies.push(infoSpy);
             const mockClient = {
@@ -5066,10 +5072,10 @@ describe('createDiscordBot', () => {
 
             const adminReviewChannelId = createChannelId('admin-channel-123');
 
-            const muteChannelMock = mock(async () => undefined);
+            const ensureMutedMock = mock(() => undefined);
             const channelRegistryWithMute = {
                 ...mockChannelRegistry,
-                muteChannel: muteChannelMock,
+                ensureMuted: ensureMutedMock,
             } as unknown as ChannelRegistryManager;
 
             // No emailSetup: the admin review channel mute no longer depends on email being enabled
@@ -5079,8 +5085,8 @@ describe('createDiscordBot', () => {
                 adminReviewChannelId,
             });
 
-            // muteChannel must NOT be called before clientReady fires
-            expect(muteChannelMock).not.toHaveBeenCalled();
+            // ensureMuted must NOT be called before clientReady fires
+            expect(ensureMutedMock).not.toHaveBeenCalled();
 
             // Fire clientReady handler
             const onceCalls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
@@ -5090,15 +5096,15 @@ describe('createDiscordBot', () => {
             }
             await startHarnessedSessions(mockClient);
 
-            // muteChannel must be called once with the admin review channel
-            expect(muteChannelMock).toHaveBeenCalledTimes(1);
-            expect(muteChannelMock).toHaveBeenCalledWith(adminReviewChannelId);
+            // ensureMuted must be called once with the admin review channel
+            expect(ensureMutedMock).toHaveBeenCalledTimes(1);
+            expect(ensureMutedMock).toHaveBeenCalledWith(adminReviewChannelId);
             expect(infoSpy).toHaveBeenCalledWith({
                 msg: 'Admin review channel muted in channel registry',
             });
         });
 
-        test('muteChannel failure is non-fatal: clientReady completes and bot is stoppable', async () => {
+        test('ensureMuted failure is non-fatal: clientReady completes and bot is stoppable', async () => {
             const warnSpy = spyOn(loggerModule.logger, 'warn');
             spies.push(warnSpy);
             const mockClient = {
@@ -5113,12 +5119,12 @@ describe('createDiscordBot', () => {
 
             spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(mockClient));
 
-            const muteChannelMock = mock(async () => {
+            const ensureMutedMock = mock(() => {
                 throw new Error('database unreachable');
             });
             const channelRegistryWithMute = {
                 ...mockChannelRegistry,
-                muteChannel: muteChannelMock,
+                ensureMuted: ensureMutedMock,
             } as unknown as ChannelRegistryManager;
 
             const bot = createDiscordBot({
@@ -5127,11 +5133,11 @@ describe('createDiscordBot', () => {
                 adminReviewChannelId: createChannelId('admin-channel-456'),
             });
 
-            // Fire clientReady — muteChannel will throw, but clientReady must not throw
+            // Fire clientReady — ensureMuted will throw, but clientReady must not throw
             const onceCalls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
             const clientReadyHandler = onceCalls.find(([event]) => event === 'clientReady')?.[1];
             if(clientReadyHandler) {
-                // Must not throw even though muteChannel throws
+                // Must not throw even though ensureMuted throws
                 await Promise.resolve(clientReadyHandler(mockClient));
             }
             await startHarnessedSessions(mockClient);
@@ -5145,14 +5151,16 @@ describe('createDiscordBot', () => {
             });
         });
 
-        test('logs a muteChannel failure that is not an Error by its text', async () => {
+        test('logs an ensureMuted failure that is not an Error by its text', async () => {
             const warnSpy = spyOn(loggerModule.logger, 'warn');
             spies.push(warnSpy);
             const client = makeMockClientForConductor();
             spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
             const channelRegistryWithMute = {
                 ...mockChannelRegistry,
-                muteChannel: mock(async () => undefined).mockRejectedValue('database unreachable as text'),
+                ensureMuted: mock(() => {
+                    throw 'database unreachable as text';
+                }),
             } as unknown as ChannelRegistryManager;
             createDiscordBot({ config: mockConfig, channelRegistry: channelRegistryWithMute, adminReviewChannelId: createChannelId('admin-channel-456') });
 
@@ -5164,7 +5172,7 @@ describe('createDiscordBot', () => {
             });
         });
 
-        test('muteChannel is NOT called when adminReviewChannelId is omitted', async () => {
+        test('ensureMuted is NOT called when adminReviewChannelId is omitted', async () => {
             const mockClient = {
                 on:                 mock(() => mockClient),
                 once:               mock(() => mockClient),
@@ -5186,10 +5194,10 @@ describe('createDiscordBot', () => {
                 counters:         {},
             } as unknown as EmailSetupResult;
 
-            const muteChannelMock = mock(async () => undefined);
+            const ensureMutedMock = mock(() => undefined);
             const channelRegistryWithMute = {
                 ...mockChannelRegistry,
-                muteChannel: muteChannelMock,
+                ensureMuted: ensureMutedMock,
             } as unknown as ChannelRegistryManager;
 
             createDiscordBot({
@@ -5206,8 +5214,8 @@ describe('createDiscordBot', () => {
             await Promise.resolve(clientReadyHandler!(mockClient));
             await startHarnessedSessions(mockClient);
 
-            // muteChannel must NOT be called when adminReviewChannelId is absent (even with email enabled)
-            expect(muteChannelMock).not.toHaveBeenCalled();
+            // ensureMuted must NOT be called when adminReviewChannelId is absent (even with email enabled)
+            expect(ensureMutedMock).not.toHaveBeenCalled();
         });
     });
 
@@ -5680,66 +5688,6 @@ describe('createDiscordBot', () => {
                 release.resolve();
             }
             await Promise.all(sends);
-        });
-
-        test('clientReady waits for admin review channel muting to finish', async () => {
-            const client = makeMockClientForConductor();
-            const started = Promise.withResolvers<void>();
-            const completion = Promise.withResolvers<void>();
-            const channelRegistry = {
-                ...mockChannelRegistry,
-                muteChannel: mock(() => {
-                    started.resolve();
-                    return completion.promise;
-                }),
-            } as unknown as ChannelRegistryManager;
-            createDiscordBot({ config: mockConfig, client, channelRegistry, adminReviewChannelId: createChannelId('admin-review') });
-
-            const ready = triggerReady(client);
-            await started.promise;
-            try {
-                await expectPromiseToRemainPending(ready);
-            } finally {
-                completion.resolve();
-            }
-            await ready;
-            expect(channelRegistry.muteChannel).toHaveBeenCalledWith('admin-review');
-        });
-
-        test('clientReady waits for the perch replay-exclusion lookup before completing inbox initialization', async () => {
-            const client = makeMockClientForConductor();
-            stubCoordinator();
-            const started = Promise.withResolvers<void>();
-            const completion = Promise.withResolvers<null>();
-            const channelRegistry = {
-                ...mockChannelRegistry,
-                getWellKnownChannel: mock(() => {
-                    started.resolve();
-                    return completion.promise;
-                }),
-            } as unknown as ChannelRegistryManager;
-            spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
-                driver:    { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) },
-                scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
-            }));
-            createDiscordBot({
-                config:       mockConfig,
-                client,
-                channelRegistry,
-                inboxManager: { loadUnread: mock(async () => undefined), getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
-                perchConfig:  { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5 },
-                ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch'), perchJournal: { append: mock(() => undefined), flush: mock(async () => undefined), readSince: mock(async () => []) } }),
-            });
-
-            const ready = triggerReady(client);
-            await started.promise;
-            try {
-                await expectPromiseToRemainPending(ready);
-            } finally {
-                completion.resolve(null);
-            }
-            await ready;
-            expect(channelRegistry.getWellKnownChannel).toHaveBeenCalledWith('perch-time');
         });
     });
 });

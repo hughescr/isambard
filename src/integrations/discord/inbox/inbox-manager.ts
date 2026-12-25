@@ -15,14 +15,16 @@
  */
 
 import { logger } from '@hughescr/logger';
-import { hasUnhandled, type CheckpointManager } from './checkpoint-manager';
+import { lastSeenPosition, unansweredStretch, type CheckpointManager } from './checkpoint-manager';
 import { type InboxConfig, DEFAULT_INBOX_CONFIG  } from './config';
-import type { DiscordChannelCheckpoint, UnreadMessage, UnreadOverview } from './types';
+import type { ChannelPosition, DiscordChannelCheckpoint, UnreadMessage, UnreadOverview, UnrecoveredStretch } from './types';
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { mapBounded } from '@/integrations/discord/map-bounded';
+import { mentionsUser } from '@/integrations/discord/mentions';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
-import type { ChannelId, ChannelScope } from '@/integrations/discord/types';
+import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
+import { isDmScope, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
 
 /**
  * Channel metadata cache entry.
@@ -51,17 +53,36 @@ interface InboxManagerOptions {
     config?:              Partial<InboxConfig>
 }
 
-/** A checkpoint that has a HANDLED watermark. */
-type WatermarkedCheckpoint = DiscordChannelCheckpoint & { handled: NonNullable<DiscordChannelCheckpoint['handled']> };
+/** The messages to search for: those after one place, up to and including another one, or up to now without it. */
+interface SearchedStretch {
+    after:    ChannelPosition
+    through?: ChannelPosition
+}
 
-/** The time limit of one channel's search in {@link InboxManager.loadUnread}: as long as discord.js waits for one request. */
+/** Whether a message is in a stretch. The search goes by milliseconds, and these can hold more messages than the stretch. */
+function isWithin(messageId: string, { after, through }: SearchedStretch): boolean {
+    return (after.messageId === undefined || BigInt(messageId) > BigInt(after.messageId))
+      && (through?.messageId === undefined || BigInt(messageId) <= BigInt(through.messageId));
+}
+
+/** The time limit of one channel's search at a start: as long as discord.js waits for one request. */
 const UNREAD_SEARCH_LIMIT_SECONDS = 15;
 
-/** Settles as `search` does, but rejects at the time limit: at a start, every new message waits until the unread mail is loaded. */
+/** How many message ids {@link InboxManager.noteSeen} keeps: more than arrive while a catch-up waits and searches. */
+const SEEN_LIMIT = 1000;
+
+/** The failure of a search that did not end within its time limit. */
+class SearchLimitError extends MessageFetchError {
+    constructor(channelId: ChannelId) {
+        super(channelId, `no answer within ${UNREAD_SEARCH_LIMIT_SECONDS} seconds`);
+    }
+}
+
+/** Settles as `search` does, but rejects at the time limit: at a start, every new message waits until the searches have ended. */
 async function withinSearchLimit<T>(channelId: ChannelId, search: Promise<T>): Promise<T> {
     const limit = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
-        limit.reject(new MessageFetchError(channelId, `no answer within ${UNREAD_SEARCH_LIMIT_SECONDS} seconds`));
+        limit.reject(new SearchLimitError(channelId));
     }, UNREAD_SEARCH_LIMIT_SECONDS * 1000);
     try {
         return await Promise.race([search, limit.promise]);
@@ -130,6 +151,15 @@ export class InboxManager {
     /** Optional channel metadata cache for name lookups (populated from Discord events) */
     private readonly channelMetadata = new Map<ChannelId, ChannelMetadata>();
 
+    /** The newest messages that Izzy gets by another way than the unread mail: see {@link noteSeen}. */
+    private readonly seen = new Set<string>();
+
+    /** Whether Izzy knows of the unread mail from before this process: see {@link recordUnreadReported}. */
+    private unreadReported = false;
+
+    /** The channels whose search failed in the last {@link loadUnread}. */
+    private unsearched: ReadonlySet<ChannelId> = new Set();
+
     constructor(options: InboxManagerOptions) {
         this.checkpointManager = options.checkpointManager;
         this.messageSearchService = options.messageSearchService;
@@ -189,6 +219,24 @@ export class InboxManager {
     }
 
     /**
+     * Records a message that Izzy gets by another way than the unread mail (live, or in a replay),
+     * so that no search lists it too, and takes it out of the unread mail if one already did.
+     * In memory only, for the newest {@link SEEN_LIMIT} messages.
+     */
+    noteSeen(channelId: ChannelId, messageId: string): void {
+        this.seen.add(messageId);
+        if(this.seen.size > SEEN_LIMIT) {
+            const [oldest] = this.seen;
+            // A set above its limit has a first element.
+            this.seen.delete(oldest!);
+        }
+        const listed = this.getMessage(channelId, messageId);
+        if(listed) {
+            listed.isRead = true;
+        }
+    }
+
+    /**
      * Loads unread messages for all monitored channels since their last checkpoint.
      * Call this on bot startup after clientReady to populate the inbox with messages
      * that arrived while the bot was offline.
@@ -196,13 +244,16 @@ export class InboxManager {
      * Algorithm:
      * 1. Get unmuted channels from ChannelRegistryManager
      * 2. Load or initialize checkpoint for each channel (sets lastSeenAt to now if missing)
-     * 3. Calculate time gap since lastSeenAt
-     * 4. Skip channels with gaps smaller than minGapDurationMs (avoid noise)
+     * 3. Search from the last-seen message on, and in the unread stretches that an earlier start
+     *    could not finish
+     * 4. Skip gaps smaller than minGapDurationMs (avoid noise), but not at a start: a message that
+     *    was missed in a short gap counts too
      * 5. Limit catch-up to maxCatchUpAgeDays to avoid overwhelming the inbox
      * 6. Fetch messages using MessageSearchService, for at most 15 seconds per channel
-     * 7. Store messages in memory as UnreadMessage objects
+     * 7. Store messages in memory as UnreadMessage objects, without those of {@link noteSeen}
      * 8. Log errors but continue processing other channels (resilient to failures)
      *
+     * @param options.atStart - Whether this is the search for the messages from before this process
      * @returns Total number of unread messages loaded across all channels
      *
      * @example
@@ -212,7 +263,7 @@ export class InboxManager {
      * console.log(`Loaded ${totalUnread} unread messages across ${inboxManager.unreadMessages.size} channels`);
      * ```
      */
-    async loadUnread(): Promise<number> {
+    async loadUnread({ atStart = false }: { atStart?: boolean } = {}): Promise<number> {
         // Get unmuted channels from registry instead of static list
         const channels = await this.channelRegistry.getUnmutedChannels();
         const startMs = Date.now();
@@ -247,38 +298,27 @@ export class InboxManager {
                     return { status: 'skipped' as const, channelId, messages: [] as UnreadMessage[] };
                 }
 
-                // Skip if gap is too small (avoid noise from brief disconnects)
-                const lastSeen = new Date(checkpoint.lastSeenAt);
-                const now = new Date();
-                const gapMs = now.getTime() - lastSeen.getTime();
-
-                if(gapMs < this.config.minGapDurationMs) {
+                const stretches: SearchedStretch[] = this.unfinishedStretches(checkpoint, 'unread');
+                const lastSeenMs = Date.parse(checkpoint.lastSeenAt);
+                const gapMs = Date.now() - lastSeenMs;
+                // At a start, a position from this process leaves no gap: a new checkpoint, or a live message.
+                const hasGap = atStart
+                    ? lastSeenMs < startMs && !this.isLastSeenNoted(checkpoint)
+                    : gapMs >= this.config.minGapDurationMs;
+                if(hasGap) {
+                    stretches.push({ after: lastSeenPosition(checkpoint) });
+                } else {
                     logger.debug({
                         channelId,
                         gapMs,
                         minGapMs: this.config.minGapDurationMs,
                         msg:      'Skipping channel - gap too small',
                     });
-                    return { status: 'success' as const, channelId, messages: [] as UnreadMessage[] };
                 }
 
-                // Limit catch-up age to prevent overwhelming the inbox
-                const effectiveStartTime = new Date(Math.max(lastSeen.getTime() + 1, this.oldestCatchUpMs(now.getTime())));
-
-                const response = await withinSearchLimit(channelId, this.messageSearchService.searchMessages({
-                    channelId,
-                    startTime: effectiveStartTime,
-                    endTime:   now,
-                    limit:     this.config.maxCatchUpMessages,
-                }));
-                if(response.metadata.coverage !== 'complete') {
-                    logger.warn({ channelId, coverage: response.metadata.coverage, fetched: response.metadata.fetched, matchedInFetched: response.metadata.matchedInFetched }, 'Discord inbox catch-up reached message fetch limit');
-                }
-
-                // Filter out bot messages (if botUserId is set) and convert to UnreadMessage format.
+                const foundMessages = await withinSearchLimit(channelId, this.searchStretches(channelId, stretches, 'catch-up'));
                 // filter and map preserve the empty-result contract without a separate branch.
-                const filteredMessages = response.messages.filter(msg => !this.botUserId || msg.author.id !== this.botUserId);
-                const unreadMessages = filteredMessages.map(msg => ({
+                const unreadMessages = foundMessages.map(msg => ({
                     id:          msg.id,
                     channelId,
                     channelName: channel.channelName,
@@ -312,14 +352,16 @@ export class InboxManager {
 
         let totalLoaded = 0;
         for(const outcome of outcomes) {
+            const messages = outcome.messages.filter(message => !this.seen.has(message.id));
             // Stryker disable next-line llm: `length > 0` and `length >= 1` are equivalent for an array length (a non-negative integer)
-            if(outcome.messages.length > 0) {
-                this.unreadMessages.set(outcome.channelId, outcome.messages);
-                totalLoaded += outcome.messages.length;
+            if(messages.length > 0) {
+                this.unreadMessages.set(outcome.channelId, messages);
+                totalLoaded += messages.length;
             }
         }
         const successCount = outcomes.filter(outcome => outcome.status === 'success').length;
-        const failCount = outcomes.filter(outcome => outcome.status === 'failed').length;
+        this.unsearched = new Set(outcomes.filter(outcome => outcome.status === 'failed').map(outcome => outcome.channelId));
+        const failCount = this.unsearched.size;
 
         logger.info({
             successCount,
@@ -339,6 +381,45 @@ export class InboxManager {
     /** The oldest message time, in epoch milliseconds, that a catch-up or a replay goes back to. */
     private oldestCatchUpMs(nowMs: number): number {
         return nowMs - (this.config.maxCatchUpAgeDays * 24 * 60 * 60 * 1000);
+    }
+
+    /** Whether the last-seen message of a checkpoint came live to this process: nothing after it can have been missed at the start. */
+    private isLastSeenNoted({ lastSeenMessageId }: DiscordChannelCheckpoint): boolean {
+        return lastSeenMessageId !== undefined && this.seen.has(lastSeenMessageId);
+    }
+
+    /** The stretches of one kind that earlier starts, or this one, could not give to Izzy, without those that are too old. */
+    private unfinishedStretches({ unrecovered = [] }: DiscordChannelCheckpoint, kind: UnrecoveredStretch['kind']): UnrecoveredStretch[] {
+        const oldestMs = this.oldestCatchUpMs(Date.now());
+        return unrecovered.filter(stretch => stretch.kind === kind && Date.parse(stretch.through.at) >= oldestMs);
+    }
+
+    /**
+     * Fetches the messages of some stretches of a channel, but none that are older than
+     * `maxCatchUpAgeDays`, and none of the bot's own.
+     *
+     * The search turns each time into the LOWEST snowflake of its millisecond: the start is
+     * inclusive and the end is exclusive. So the end is one millisecond after the last message, or
+     * the search would leave that message out. The start stays on the millisecond of a known
+     * message, which can also hold a missed one; {@link isWithin} removes the rest.
+     */
+    private async searchStretches(channelId: ChannelId, stretches: readonly SearchedStretch[], purpose: 'catch-up' | 'replay'): Promise<DiscordSearchResult[]> {
+        const nowMs = Date.now();
+        const found = await Promise.all(stretches.map(async (stretch) => {
+            const { after, through } = stretch;
+            const startMs = Date.parse(after.at) + (after.messageId === undefined ? 1 : 0);
+            const { messages, metadata: { coverage, fetched, matchedInFetched } } = await this.messageSearchService.searchMessages({
+                channelId,
+                startTime: new Date(Math.max(startMs, this.oldestCatchUpMs(nowMs))),
+                endTime:   new Date(through ? Date.parse(through.at) + 1 : nowMs),
+                limit:     this.config.maxCatchUpMessages,
+            });
+            if(coverage !== 'complete') {
+                logger.warn({ channelId, coverage, fetched, matchedInFetched }, `Discord inbox ${purpose} reached message fetch limit`);
+            }
+            return messages.filter(msg => isWithin(msg.id, stretch));
+        }));
+        return found.flat().filter(msg => !this.botUserId || msg.author.id !== this.botUserId);
     }
 
     /**
@@ -513,6 +594,10 @@ export class InboxManager {
      * the message, so that {@link replayUnhandled} finds this message if the process stops without
      * answering. It finds none before it, also not an older one whose receipt is recorded later.
      *
+     * The first receipt of a channel in this process also keeps what the former processes left there
+     * (see `unrecovered` in the checkpoint), until Izzy got it: the unanswered messages, and the
+     * unread mail unless Izzy already knows of it.
+     *
      * @param channelId - Discord channel ID
      * @param guildId - Channel scope where the channel exists
      * @param messageId - Discord message ID received
@@ -531,8 +616,12 @@ export class InboxManager {
      */
     async recordActivity(channelId: ChannelId, guildId: ChannelScope, messageId: string, timestamp: string): Promise<void> {
         await this.checkpointManager.updateLastSeen(channelId, guildId, timestamp, messageId, {
-            messageId: (BigInt(messageId) - 1n).toString(),
-            at:        new Date(Date.parse(timestamp) - 1).toISOString(),
+            justBefore: {
+                messageId: (BigInt(messageId) - 1n).toString(),
+                at:        new Date(Date.parse(timestamp) - 1).toISOString(),
+            },
+            unreadPending: !this.unreadReported || this.unsearched.has(channelId),
+            oldestAt:      new Date(this.oldestCatchUpMs(Date.now())).toISOString(),
         });
 
         logger.debug({
@@ -617,22 +706,45 @@ export class InboxManager {
     }
 
     /**
-     * Replays messages that were received (checkpointed via `recordActivity`/`updateLastSeen`)
-     * but never handled before a stop or crash — everything after each channel's HANDLED watermark,
-     * up to and including its last-seen message. Used by the boot sequence (P10) to answer the
-     * received-but-unhandled messages, via a dedicated Discord search per channel rather than the
-     * in-memory unread map (`loadUnread`/`unreadMessages` are untouched by this method).
+     * Records that Izzy answered the replayed messages of a channel up to `messageId`, so that no
+     * later start replays them again. See {@link CheckpointManager.recordReplayed}.
+     */
+    async recordReplayed(channelId: ChannelId, messageId: string, at: string): Promise<void> {
+        await this.checkpointManager.recordReplayed(channelId, messageId, at);
+    }
+
+    /**
+     * Records that Izzy knows of the unread mail that {@link loadUnread} found. Until then, and for a
+     * channel whose search failed, the next start looks for the same mail again, also when live
+     * messages arrived since.
+     */
+    async recordUnreadReported(): Promise<void> {
+        this.unreadReported = true;
+        const checkpoints = await this.checkpointManager.listAll();
+        const reported = checkpoints.filter(({ channelId, unrecovered }) => unrecovered && !this.unsearched.has(channelId));
+        await Promise.all(reported.map(({ channelId }) => this.checkpointManager.recordUnreadReported(channelId)));
+    }
+
+    /**
+     * Replays messages that a former process received (checkpointed via
+     * `recordActivity`/`updateLastSeen`) but never handled before its stop or crash — everything
+     * after each channel's HANDLED watermark, up to and including its last-seen message, and the
+     * unanswered stretches that earlier starts could not finish. Used by the boot sequence (P10) to
+     * answer the received-but-unhandled messages, via a dedicated Discord search per channel rather
+     * than the in-memory unread map (`loadUnread`/`unreadMessages` are untouched by this method).
+     * Messages that arrived live in this process are not replayed: the ingress gate holds them.
      *
-     * The watermark is one position per channel, not a state per message: a message whose turn
-     * failed is passed over once a later message of its channel is handled.
+     * The watermark is one position per channel, not a state per message: within one process, a
+     * message whose turn failed is passed over once a later message of its channel is handled.
      *
      * A channel with no `handled` field has no known replay baseline and replays nothing. A channel
      * whose last-seen message is not newer than its watermark has nothing unhandled, and one whose
      * last-seen message is older than `maxCatchUpAgeDays` (the limit of `loadUnread`) is too old;
      * both are skipped without querying Discord. No replay goes back further than that limit,
      * so an older unanswered message is not replayed. A channel that Discord no longer gives
-     * access to (deleted, for example) is logged and skipped, so that it cannot keep the others
-     * from being replayed at every start; any other search failure ends the replay.
+     * access to (deleted, for example), or whose search does not end within 15 seconds, is logged
+     * and skipped, so that it cannot keep the others from being replayed; the next start tries it
+     * again. Any other search failure ends the replay.
      *
      * @param options.excludeChannelIds - Channels to skip entirely (e.g. a well-known channel
      * routed to a different conductor, such as perch-time — P12 routes that channel's replay to
@@ -647,25 +759,25 @@ export class InboxManager {
      */
     async replayUnhandled(options?: { excludeChannelIds?: ReadonlySet<ChannelId> }): Promise<UnreadMessage[]> {
         const excludeChannelIds = options?.excludeChannelIds;
-        const oldestMs = this.oldestCatchUpMs(Date.now());
         const checkpoints = await this.checkpointManager.listAll();
-        const eligible = checkpoints.filter((checkpoint): checkpoint is WatermarkedCheckpoint =>
-            checkpoint.handled !== undefined
-            && !excludeChannelIds?.has(checkpoint.channelId)
-            && hasUnhandled(checkpoint.handled, checkpoint)
-            && Date.parse(checkpoint.lastSeenAt) >= oldestMs
-        );
+        const eligible = checkpoints
+            .filter(({ channelId }) => !excludeChannelIds?.has(channelId))
+            .map(checkpoint => ({ checkpoint, stretches: this.unansweredStretches(checkpoint) }))
+            .filter(({ stretches }) => stretches.length > 0);
 
         const replayed: UnreadMessage[] = [];
-        for(const checkpoint of eligible) {
+        for(const { checkpoint, stretches } of eligible) {
             try {
                 // eslint-disable-next-line no-await-in-loop -- rate-limited Discord replay search; stop before later channels on failure
-                replayed.push(...await this.findUnhandled(checkpoint, oldestMs));
+                replayed.push(...await withinSearchLimit(checkpoint.channelId, this.findUnhandled(checkpoint, stretches)));
             } catch (error) {
-                if(!(error instanceof ChannelNotAccessibleError)) {
+                if(error instanceof ChannelNotAccessibleError) {
+                    logger.warn({ channelId: checkpoint.channelId, msg: 'Cannot replay unanswered messages: Discord channel is not accessible' });
+                } else if(error instanceof SearchLimitError) {
+                    logger.warn({ channelId: checkpoint.channelId, msg: `Cannot replay unanswered messages: ${error.message}` });
+                } else {
                     throw error;
                 }
-                logger.warn({ channelId: checkpoint.channelId, msg: 'Cannot replay unanswered messages: Discord channel is not accessible' });
             }
         }
 
@@ -673,32 +785,24 @@ export class InboxManager {
     }
 
     /**
-     * Fetches one channel's messages after its HANDLED watermark but not older than `oldestMs`, up
-     * to and including its last-seen message, oldest first and without the bot's own.
-     *
-     * The search turns each time into the LOWEST snowflake of its millisecond: the start is
-     * inclusive and the end is exclusive. So the end is one millisecond after the last-seen
-     * message, or the search would leave that message out; any later message of that same
-     * millisecond comes with it. The start stays on the watermark's own millisecond, which can also
-     * hold an unhandled message; the snowflake filter removes the rest.
+     * The stretches of a channel that former processes received and did not answer. After a live
+     * message of this process, those are only the stored ones: what is after the HANDLED watermark
+     * then came live.
      */
-    private async findUnhandled({ channelId, guildId, handled, lastSeenAt }: WatermarkedCheckpoint, oldestMs: number): Promise<UnreadMessage[]> {
-        const response = await this.messageSearchService.searchMessages({
-            channelId,
-            startTime: new Date(Math.max(Date.parse(handled.at), oldestMs)),
-            endTime:   new Date(Date.parse(lastSeenAt) + 1),
-            limit:     this.config.maxCatchUpMessages,
-        });
-        if(response.metadata.coverage !== 'complete') {
-            logger.warn({ channelId, coverage: response.metadata.coverage, fetched: response.metadata.fetched, matchedInFetched: response.metadata.matchedInFetched }, 'Discord inbox replay reached message fetch limit');
-        }
+    private unansweredStretches(checkpoint: DiscordChannelCheckpoint): UnrecoveredStretch[] {
+        const own = this.isLastSeenNoted(checkpoint) ? undefined : unansweredStretch(checkpoint);
+        return this.unfinishedStretches({ ...checkpoint, unrecovered: [...checkpoint.unrecovered ?? [], ...own ? [own] : []] }, 'unanswered');
+    }
 
-        const handledMessageIdBig = BigInt(handled.messageId);
+    /**
+     * Fetches one channel's messages of `stretches`, oldest first, without the bot's own and without
+     * those that a mute hides (see {@link withoutMuted}).
+     */
+    private async findUnhandled({ channelId, guildId }: DiscordChannelCheckpoint, stretches: readonly SearchedStretch[]): Promise<UnreadMessage[]> {
+        const unhandled = await this.searchStretches(channelId, stretches, 'replay');
         const channelName = this.channelMetadata.get(channelId)?.channelName ?? channelId;
-        // Stryker disable next-line llm: response.messages is a fresh slice owned by this call, and the trailing toSorted by snowflake fixes the only observable order, so an in-place reverse first is unobservable
-        return response.messages
-            .filter(msg => BigInt(msg.id) > handledMessageIdBig)
-            .filter(msg => !this.botUserId || msg.author.id !== this.botUserId)
+        const processed = await this.withoutMuted(channelId, guildId, unhandled);
+        return processed
             .toSorted(bySnowflake)
             .map(msg => ({
                 id:        msg.id,
@@ -711,5 +815,20 @@ export class InboxManager {
                 timestamp: msg.timestamp,
                 isRead:    false,
             }));
+    }
+
+    /**
+     * Applies the rule for live messages (`determineResponseContext` in `handlers.ts`) to messages
+     * from the history: in a muted channel, or a thread of one, only a mention of the bot and a
+     * reply to the bot are processed.
+     */
+    private async withoutMuted(channelId: ChannelId, guildId: ChannelScope, messages: DiscordSearchResult[]): Promise<DiscordSearchResult[]> {
+        const { botUserId } = this;
+        if(botUserId === undefined || await this.channelRegistry.processesOrdinaryMessages(channelId, isDmScope(guildId))) {
+            return messages;
+        }
+        const repliedTo = await this.messageSearchService.getMessagesById(channelId, messages.flatMap(msg => msg.replyTo ?? []));
+        const ownIds = new Set<string | undefined>(repliedTo.filter(msg => msg.author.id === botUserId).map(msg => msg.id));
+        return messages.filter(msg => mentionsUser(msg.content, botUserId) || ownIds.has(msg.replyTo));
     }
 }

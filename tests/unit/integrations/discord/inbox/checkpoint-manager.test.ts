@@ -149,7 +149,7 @@ describe('CheckpointManager', () => {
             });
 
             const initializing = gatedManager.initializeIfMissing(channelId, guildId);
-            const receiving = gatedManager.updateLastSeen(channelId, guildId, now, '111222333', initial);
+            const receiving = gatedManager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, unreadPending: true, oldestAt: '2025-01-17T10:00:00.000Z' });
             for(let turn = 0; turn < 20; turn += 1) {
                 // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, so an unserialised receipt would finish first
                 await Promise.resolve();
@@ -276,13 +276,120 @@ describe('CheckpointManager', () => {
 
         test('stores the initial handled watermark only when the channel has none', async () => {
             const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
+            const receipt = { unreadPending: false, oldestAt: '2025-01-17T10:00:00.000Z' };
             store.seed(key, checkpoint());
-            const first = await manager.updateLastSeen(channelId, guildId, now, '111222333', initial);
+            const first = await manager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, ...receipt });
             expect(first.handled).toEqual(initial);
+            expect(first.unrecovered).toBeUndefined();
             expect(store.stored(key)).toEqual(first);
 
-            const later = await manager.updateLastSeen(channelId, guildId, now, '111222335', { messageId: '111222334', at: now });
+            const later = await manager.updateLastSeen(channelId, guildId, now, '111222335', { justBefore: { messageId: '111222334', at: now }, ...receipt });
             expect(later.handled).toEqual(initial);
+        });
+
+        describe('of a live message', () => {
+            const before = '2025-01-24T09:00:00.000Z';
+            const oldestAt = '2025-01-17T10:00:00.000Z';
+            const justBefore = { messageId: '299', at: '2025-01-24T09:59:59.999Z' };
+            const receipt = { justBefore, unreadPending: true, oldestAt };
+            const unread = { kind: 'unread' as const, after: { messageId: '200', at: before }, through: { messageId: '299', at: now } };
+            const unanswered = { kind: 'unanswered' as const, after: { messageId: '100', at: before }, through: { messageId: '200', at: before } };
+            const answeredTo = (messageId: string): Partial<DiscordChannelCheckpoint> => ({ lastSeenAt: before, lastSeenMessageId: '200', handled: { messageId, at: before } });
+
+            test.each([
+                ['unanswered messages and unread mail', answeredTo('100'), true, [unanswered, unread]],
+                ['unanswered messages only', answeredTo('100'), false, [unanswered]],
+                ['unread mail only', answeredTo('200'), true, [unread]],
+                ['unread mail after a position without a message ID', { lastSeenAt: before, handled: { messageId: '200', at: before } }, true, [{ ...unread, after: { at: before } }]],
+                ['unread mail since the time of the message itself', { lastSeenAt: now, lastSeenMessageId: '200' }, true, [{ ...unread, after: { messageId: '200', at: now } }]],
+            ])('the first one keeps %s of the former processes, and starts the watermark just before itself', async (_name, existing: Partial<DiscordChannelCheckpoint>, unreadPending, unrecovered) => {
+                store.seed(key, checkpoint(existing));
+
+                const result = await manager.updateLastSeen(channelId, guildId, now, '300', { ...receipt, unreadPending });
+
+                expect(result).toEqual({
+                    service: 'discord', channelId, guildId, lastSeenAt: now, lastSeenMessageId: '300', updatedAt: expect.any(String), handled: justBefore, unrecovered,
+                });
+                expect(store.put).toHaveBeenCalledTimes(1);
+                expect(store.stored(key)).toEqual(result);
+            });
+
+            test.each([
+                ['everything was answered and reported', answeredTo('200'), false],
+                ['the position is younger than the message', { lastSeenAt: '2025-01-24T10:00:00.001Z', handled: { messageId: '200', at: '2025-01-24T10:00:00.001Z' } }, true],
+            ])('the first one keeps the watermark and the stored stretches when %s', async (_name, existing, unreadPending) => {
+                store.seed(key, checkpoint({ ...existing, unrecovered: [unanswered] }));
+
+                const result = await manager.updateLastSeen(channelId, guildId, now, '300', { ...receipt, unreadPending });
+
+                expect(result.handled).toEqual(existing.handled);
+                expect(result.unrecovered).toEqual([unanswered]);
+            });
+
+            test.each(['299', '300'])('the first one does not move the watermark back from %s when it is delivered again', async (messageId) => {
+                const handled = { messageId, at: '2025-01-24T08:00:00.000Z' };
+                store.seed(key, checkpoint({ lastSeenMessageId: '300', handled }));
+
+                expect(await manager.updateLastSeen(channelId, guildId, now, '300', receipt)).toMatchObject({ handled });
+            });
+
+            test('a new channel has nothing to keep', async () => {
+                const result = await manager.updateLastSeen(channelId, guildId, now, '300', receipt);
+
+                expect(result.handled).toEqual(justBefore);
+                expect(result.unrecovered).toBeUndefined();
+            });
+
+            test('the first one adds to the stored stretches that are not too old', async () => {
+                const tooOld = { kind: 'unread' as const, after: { at: '2025-01-01T10:00:00.000Z' }, through: { at: '2025-01-17T09:59:59.999Z' } };
+                const oldest = { ...tooOld, through: { at: oldestAt } };
+                store.seed(key, checkpoint({ ...answeredTo('200'), unrecovered: [tooOld, oldest] }));
+
+                const result = await manager.updateLastSeen(channelId, guildId, now, '300', receipt);
+
+                expect(result.unrecovered).toEqual([oldest, unread]);
+            });
+
+            test('a later one of the same process changes neither the watermark nor the stretches', async () => {
+                store.seed(key, checkpoint(answeredTo('100')));
+                await manager.updateLastSeen(channelId, guildId, now, '300', receipt);
+
+                const result = await manager.updateLastSeen(channelId, guildId, now, '301', { ...receipt, justBefore: { messageId: '300', at: now } });
+
+                expect(result.handled).toEqual(justBefore);
+                expect(result.unrecovered).toEqual([unanswered, unread]);
+            });
+
+            test('one whose write failed does not count as the first', async () => {
+                store.seed(key, checkpoint(answeredTo('100')));
+                const failure = new Error('disk full');
+                store.put.mockRejectedValueOnce(failure);
+                await expect(manager.updateLastSeen(channelId, guildId, now, '300', receipt)).rejects.toBe(failure);
+
+                const result = await manager.updateLastSeen(channelId, guildId, now, '301', { ...receipt, justBefore: { messageId: '300', at: now } });
+
+                expect(result.unrecovered).toEqual([unanswered, { ...unread, through: { messageId: '300', at: now } }]);
+            });
+
+            test('another channel has its own first one', async () => {
+                const otherId = createChannelId('5');
+                store.seed({ owner: 'discord', name: 'channels/5/checkpoint' }, checkpoint({ ...answeredTo('200'), channelId: otherId }));
+                await manager.updateLastSeen(channelId, guildId, now, '300', receipt);
+
+                const result = await manager.updateLastSeen(otherId, guildId, now, '300', receipt);
+
+                expect(result.unrecovered).toEqual([unread]);
+            });
+        });
+
+        test.each([
+            ['updateLastSeen without a receipt', () => manager.updateLastSeen(channelId, guildId, now, '300')],
+            ['recordRead', () => manager.recordRead(channelId, guildId, '300', now)],
+        ])('%s keeps the unrecovered stretches', async (_name, move) => {
+            const unrecovered: DiscordChannelCheckpoint['unrecovered'] = [{ kind: 'unread', after: { at: now }, through: { messageId: '199', at: now } }];
+            store.seed(key, checkpoint({ lastSeenMessageId: '200', unrecovered }));
+
+            expect(await move()).toMatchObject({ lastSeenMessageId: '300', unrecovered });
         });
 
         test('returns the existing checkpoint without a put for an older message', async () => {
@@ -422,6 +529,89 @@ describe('CheckpointManager', () => {
             expect(handledResult.lastSeenAt).toBe('2025-01-24T11:00:00.000Z');
             expect(store.stored(key)).toEqual(handledResult);
             expect(readCount).toBe(2);
+        });
+    });
+
+    describe('unrecovered stretches', () => {
+        const unread = { kind: 'unread' as const, after: { at: now }, through: { messageId: '399', at: now } };
+        const unanswered = { kind: 'unanswered' as const, after: { messageId: '100', at: now }, through: { messageId: '200', at: now } };
+        const later = '2025-01-24T11:00:00.000Z';
+
+        beforeEach(() => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2025-01-24T12:00:00.000Z'));
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test.each([
+            ['all of its messages', '200', [unread]],
+            ['more than its messages', '201', [unread]],
+            ['some of its messages', '150', [{ ...unanswered, after: { messageId: '150', at: later } }, unread]],
+            ['only messages before it', '99', [unanswered, unread]],
+        ])('recordReplayed takes %s out of an unanswered one, and out of no unread one', async (_name, messageId, unrecovered) => {
+            const handled = { messageId: '400', at: later };
+            store.seed(key, checkpoint({ handled, unrecovered: [unanswered, unread] }));
+
+            await manager.recordReplayed(channelId, messageId, later);
+
+            expect(store.stored(key)).toEqual(checkpoint({ handled, unrecovered, updatedAt: '2025-01-24T12:00:00.000Z' }));
+        });
+
+        test('recordReplayed moves the handled watermark, also in a channel without stretches', async () => {
+            store.seed(key, checkpoint({ handled: { messageId: '100', at: now } }));
+
+            await manager.recordReplayed(channelId, '200', later);
+
+            expect(store.stored(key)).toMatchObject({ handled: { messageId: '200', at: later } });
+            expect(store.put).toHaveBeenCalledTimes(1);
+        });
+
+        test('recordReplayed rejects when the watermark cannot be stored, and keeps the stretches', async () => {
+            const failure = new Error('disk full');
+            const stored = checkpoint({ handled: { messageId: '100', at: now }, unrecovered: [unanswered] });
+            store.seed(key, stored);
+            store.put.mockRejectedValueOnce(failure);
+
+            await expect(manager.recordReplayed(channelId, '200', later)).rejects.toBe(failure);
+            expect(store.stored(key)).toEqual(stored);
+        });
+
+        test('recordUnreadReported takes out the unread ones', async () => {
+            store.seed(key, checkpoint({ unrecovered: [unanswered, unread] }));
+
+            await manager.recordUnreadReported(channelId);
+
+            expect(store.stored(key)).toEqual(checkpoint({ unrecovered: [unanswered], updatedAt: '2025-01-24T12:00:00.000Z' }));
+        });
+
+        test('an empty list is not stored', async () => {
+            store.seed(key, checkpoint({ unrecovered: [unread] }));
+
+            await manager.recordUnreadReported(channelId);
+
+            expect(store.put.mock.calls).toEqual([[key, { ...checkpoint(), unrecovered: undefined, updatedAt: '2025-01-24T12:00:00.000Z' }]]);
+        });
+
+        test('recordUnreadReported rejects when the store does, and does nothing without a checkpoint', async () => {
+            await manager.recordUnreadReported(channelId);
+            expect(store.put).not.toHaveBeenCalled();
+
+            const failure = new Error('disk full');
+            store.seed(key, checkpoint({ unrecovered: [unread] }));
+            store.put.mockRejectedValueOnce(failure);
+            await expect(manager.recordUnreadReported(channelId)).rejects.toBe(failure);
+        });
+
+        test('recordUnreadReported waits for an earlier write of the channel', async () => {
+            store.seed(key, checkpoint({ lastSeenMessageId: '200', unrecovered: [unread] }));
+
+            await Promise.all([manager.updateLastSeen(channelId, guildId, later, '300'), manager.recordUnreadReported(channelId)]);
+
+            expect(store.stored(key)).toMatchObject({ lastSeenMessageId: '300' });
+            expect(store.stored(key)).not.toHaveProperty('unrecovered');
         });
     });
 

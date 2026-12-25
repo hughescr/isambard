@@ -1,5 +1,5 @@
 import { logger } from '@hughescr/logger';
-import { type DiscordChannelCheckpoint, discordChannelCheckpointSchema  } from './types';
+import { type ChannelPosition, type DiscordChannelCheckpoint, discordChannelCheckpointSchema, type UnrecoveredStretch } from './types';
 import { InvariantViolationError } from '@/errors';
 import type { ChannelId, ChannelScope } from '@/integrations/discord/types';
 import type { OperationalStateKey, OperationalStateRead, OperationalStateStore } from '@/storage';
@@ -16,14 +16,61 @@ const CHANNEL_CHECKPOINT_PREFIX: OperationalStateKey = { owner: 'discord', name:
 
 type Handled = NonNullable<DiscordChannelCheckpoint['handled']>;
 
-/**
- * Whether the newest received message is newer than the HANDLED watermark. Compares snowflakes,
- * because two messages can share a millisecond; a checkpoint without a message ID has only its time.
- */
-export function hasUnhandled(handled: Handled, { lastSeenAt, lastSeenMessageId }: DiscordChannelCheckpoint): boolean {
-    return lastSeenMessageId === undefined
-        ? handled.at < lastSeenAt
-        : BigInt(handled.messageId) < BigInt(lastSeenMessageId);
+/** What {@link CheckpointManager.updateLastSeen} needs to know when the message arrived live. */
+interface LiveReceipt {
+    /** The place just before the message. */
+    justBefore:    Handled
+    /** Whether Izzy still has to hear of the unread mail from before this process. */
+    unreadPending: boolean
+    /** No start looks for messages from before this time. */
+    oldestAt:      string
+}
+
+/** Whether `position` is newer than the message `handled`: by snowflake, because two messages can share a millisecond, or by time without a message ID. */
+function isNewer(position: ChannelPosition, handled: Handled): boolean {
+    return position.messageId === undefined
+        ? handled.at < position.at
+        : BigInt(handled.messageId) < BigInt(position.messageId);
+}
+
+/** The place of a checkpoint's last-seen message. */
+export function lastSeenPosition({ lastSeenAt, lastSeenMessageId }: DiscordChannelCheckpoint): ChannelPosition {
+    return { messageId: lastSeenMessageId, at: lastSeenAt };
+}
+
+/** Whether the newest received message is newer than the HANDLED watermark. */
+function hasUnhandled(handled: Handled, checkpoint: DiscordChannelCheckpoint): boolean {
+    return isNewer(lastSeenPosition(checkpoint), handled);
+}
+
+/** The messages from the HANDLED watermark to the last-seen message; undefined for none, or without a watermark. */
+export function unansweredStretch(checkpoint: DiscordChannelCheckpoint): UnrecoveredStretch | undefined {
+    const { handled } = checkpoint;
+    return handled && hasUnhandled(handled, checkpoint)
+        ? { kind: 'unanswered', after: handled, through: lastSeenPosition(checkpoint) }
+        : undefined;
+}
+
+/** What the first live message `receipt` of a process would hide of the former processes' `checkpoint`. */
+function leftByFormerProcess(checkpoint: DiscordChannelCheckpoint, receivedAt: string, { justBefore, unreadPending }: LiveReceipt): UnrecoveredStretch[] {
+    const unanswered = unansweredStretch(checkpoint);
+    // A checkpoint that this process made for a new channel can be younger than the message.
+    const unread = unreadPending && checkpoint.lastSeenAt <= receivedAt;
+    return [
+        ...unanswered ? [unanswered] : [],
+        ...unread ? [{ kind: 'unread' as const, after: lastSeenPosition(checkpoint), through: { messageId: justBefore.messageId, at: receivedAt } }] : [],
+    ];
+}
+
+/** What is left of a stretch after Izzy answered its messages up to `answered`. */
+function afterReplay(stretch: UnrecoveredStretch, answered: Handled): UnrecoveredStretch[] {
+    if(stretch.kind === 'unread') {
+        return [stretch];
+    }
+    if(!isNewer(stretch.through, answered)) {
+        return [];
+    }
+    return [isNewer(stretch.after, answered) ? stretch : { ...stretch, after: answered }];
 }
 
 /** Whether the HANDLED watermark already covers `messageId` (compared as snowflakes, not lexically). */
@@ -78,6 +125,9 @@ export class CheckpointManager {
      * A store read always sees every completed put, so each cycle sees the previous cycle's put.
      */
     private readonly channelWriteChains = new Map<ChannelId, Promise<unknown>>();
+
+    /** The channels whose checkpoint already holds a live message of this process. */
+    private readonly receivedLive = new Set<ChannelId>();
 
     constructor(options: CheckpointManagerOptions) {
         this.store = options.store;
@@ -212,39 +262,61 @@ export class CheckpointManager {
     }
 
     /**
-     * Moves lastSeen to a message and stores the HANDLED watermark that `nextHandled` derives from
-     * the stored row, all in one put. Returns the existing checkpoint without a put when the
-     * stored message is newer.
+     * Moves lastSeen to a message and stores the other fields that `derive` makes from the stored
+     * row, all in one put. Returns the existing checkpoint without a put when the stored message is
+     * newer. `onStored` runs before any later write of the channel.
      */
     private async moveLastSeen(
         channelId: ChannelId,
         guildId: ChannelScope,
-        lastSeenAt: string,
-        lastSeenMessageId: string | undefined,
-        nextHandled: (existing: DiscordChannelCheckpoint | undefined) => Handled | undefined
+        { messageId, at }: ChannelPosition,
+        derive: (existing: DiscordChannelCheckpoint | undefined) => Pick<DiscordChannelCheckpoint, 'handled' | 'unrecovered'>,
+        onStored?: () => void
     ): Promise<DiscordChannelCheckpoint> {
         return this.serializeChannelWrites(channelId, async () => {
             const existing = await this.load(channelId);
 
             if(existing?.lastSeenMessageId !== undefined
-              && lastSeenMessageId !== undefined
-              && BigInt(existing.lastSeenMessageId) > BigInt(lastSeenMessageId)) {
+              && messageId !== undefined
+              && BigInt(existing.lastSeenMessageId) > BigInt(messageId)) {
                 return existing;
             }
 
             const checkpoint: DiscordChannelCheckpoint = {
-                service:   'discord',
+                service:           'discord',
                 channelId,
                 guildId,
-                lastSeenAt,
-                lastSeenMessageId,
-                updatedAt: new Date().toISOString(),
-                handled:   nextHandled(existing),
+                lastSeenAt:        at,
+                lastSeenMessageId: messageId,
+                updatedAt:         new Date().toISOString(),
+                ...derive(existing),
             };
 
             await this.save(checkpoint);
+            onStored?.();
             return checkpoint;
         });
+    }
+
+    /**
+     * The watermark and the unrecovered stretches after a live message. The first one of this
+     * process keeps what the former processes left, and the watermark then goes to just before it,
+     * so that answering this message cannot pass over anything.
+     */
+    private afterLiveReceipt(
+        channelId: ChannelId,
+        existing: DiscordChannelCheckpoint | undefined,
+        receivedAt: string,
+        receipt: LiveReceipt
+    ): Pick<DiscordChannelCheckpoint, 'handled' | 'unrecovered'> {
+        const left = existing && !this.receivedLive.has(channelId) ? leftByFormerProcess(existing, receivedAt, receipt) : [];
+        if(left.length === 0) {
+            return { handled: existing?.handled ?? receipt.justBefore, unrecovered: existing?.unrecovered };
+        }
+        const older = existing?.unrecovered?.filter(({ through }) => through.at >= receipt.oldestAt) ?? [];
+        // Discord can deliver an answered message again: the watermark never goes back.
+        const isAnswered = existing?.handled && !isNewer(receipt.justBefore, existing.handled);
+        return { handled: isAnswered ? existing.handled : receipt.justBefore, unrecovered: [...older, ...left] };
     }
 
     /**
@@ -266,8 +338,9 @@ export class CheckpointManager {
      * @param guildId - channel scope where the channel exists
      * @param lastSeenAt - ISO 8601 timestamp of last seen time
      * @param lastSeenMessageId - Optional message ID of last seen message
-     * @param initialHandled - The HANDLED watermark to store when the channel has none yet; an
-     * existing one is kept
+     * @param receipt - Given for a live message. A channel without a HANDLED watermark then gets one
+     * just before the message, and the channel's first live message of this process keeps what the
+     * former processes left as `unrecovered` stretches
      * @returns The updated (or, for an older message, existing) checkpoint
      *
      * @example
@@ -287,9 +360,12 @@ export class CheckpointManager {
         guildId: ChannelScope,
         lastSeenAt: string,
         lastSeenMessageId?: string,
-        initialHandled?: DiscordChannelCheckpoint['handled']
+        receipt?: LiveReceipt
     ): Promise<DiscordChannelCheckpoint> {
-        return this.moveLastSeen(channelId, guildId, lastSeenAt, lastSeenMessageId, existing => existing?.handled ?? initialHandled);
+        const position = { messageId: lastSeenMessageId, at: lastSeenAt };
+        return receipt
+            ? this.moveLastSeen(channelId, guildId, position, existing => this.afterLiveReceipt(channelId, existing, lastSeenAt, receipt), () => this.receivedLive.add(channelId))
+            : this.moveLastSeen(channelId, guildId, position, existing => ({ handled: existing?.handled, unrecovered: existing?.unrecovered }));
     }
 
     /**
@@ -307,7 +383,7 @@ export class CheckpointManager {
      * @returns The updated (or, for a message older than the last-seen one, existing) checkpoint
      */
     async recordRead(channelId: ChannelId, guildId: ChannelScope, messageId: string, at: string): Promise<DiscordChannelCheckpoint> {
-        return this.moveLastSeen(channelId, guildId, at, messageId, existing => handledAfterRead(existing, { messageId, at }));
+        return this.moveLastSeen(channelId, guildId, { messageId, at }, existing => ({ handled: handledAfterRead(existing, { messageId, at }), unrecovered: existing?.unrecovered }));
     }
 
     /**
@@ -352,6 +428,37 @@ export class CheckpointManager {
 
             await this.save(checkpoint);
             return checkpoint;
+        });
+    }
+
+    /**
+     * Records that Izzy answered a replay of the channel's unanswered messages up to `messageId`:
+     * takes them out of the unrecovered stretches, and moves the HANDLED watermark as
+     * {@link updateHandled} does.
+     *
+     * @param channelId - Discord channel ID
+     * @param messageId - Discord message ID (snowflake) of the newest replayed message
+     * @param at - ISO 8601 creation time of that message
+     */
+    async recordReplayed(channelId: ChannelId, messageId: string, at: string): Promise<void> {
+        // The watermark first: a first live message between the two writes keeps what is after it.
+        await this.updateHandled(channelId, messageId, at);
+        await this.keepUnrecovered(channelId, stretch => afterReplay(stretch, { messageId, at }));
+    }
+
+    /** Records that Izzy knows of the unread mail in the channel's unrecovered stretches. */
+    async recordUnreadReported(channelId: ChannelId): Promise<void> {
+        await this.keepUnrecovered(channelId, stretch => (stretch.kind === 'unread' ? [] : [stretch]));
+    }
+
+    /** Replaces each unrecovered stretch by what `keep` returns for it; does nothing for a channel without any. */
+    private async keepUnrecovered(channelId: ChannelId, keep: (stretch: UnrecoveredStretch) => UnrecoveredStretch[]): Promise<void> {
+        await this.serializeChannelWrites(channelId, async () => {
+            const existing = await this.load(channelId);
+            if(existing?.unrecovered) {
+                const kept = existing.unrecovered.flatMap(stretch => keep(stretch));
+                await this.save({ ...existing, unrecovered: kept.length > 0 ? kept : undefined, updatedAt: new Date().toISOString() });
+            }
         });
     }
 

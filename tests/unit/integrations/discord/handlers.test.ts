@@ -712,7 +712,7 @@ describe('Discord Event Handlers', () => {
             let shouldProcessArgs: unknown[] = [];
             const mockShouldProcess = mock((...args: unknown[]) => {
                 shouldProcessArgs = args;
-                return true;
+                return args[3] === true; // the channel is muted
             });
 
             const handler = createMessageHandler({
@@ -735,7 +735,7 @@ describe('Discord Event Handlers', () => {
             let shouldProcessArgs: unknown[] = [];
             const mockShouldProcess = mock((...args: unknown[]) => {
                 shouldProcessArgs = args;
-                return true;
+                return args[3] === true; // the channel is muted
             });
 
             const handler = createMessageHandler({
@@ -764,7 +764,7 @@ describe('Discord Event Handlers', () => {
             let shouldProcessArgs: unknown[] = [];
             const mockShouldProcess = mock((...args: unknown[]) => {
                 shouldProcessArgs = args;
-                return true;
+                return args[3] === true; // the channel is muted
             });
 
             const handler = createMessageHandler({
@@ -791,7 +791,7 @@ describe('Discord Event Handlers', () => {
             let shouldProcessArgs: unknown[] = [];
             const mockShouldProcess = mock((...args: unknown[]) => {
                 shouldProcessArgs = args;
-                return true;
+                return args[3] === true; // the channel is muted
             });
 
             const handler = createMessageHandler({
@@ -814,7 +814,7 @@ describe('Discord Event Handlers', () => {
             let shouldProcessArgs: unknown[] = [];
             const mockShouldProcess = mock((...args: unknown[]) => {
                 shouldProcessArgs = args;
-                return true;
+                return args[3] === true; // the channel is muted
             });
 
             const handler = createMessageHandler({

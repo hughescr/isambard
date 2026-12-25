@@ -33,12 +33,13 @@ function makeFakeClient(userId = 'bot-1'): Client {
 
 function makeFakeInboxManager(overrides: Record<string, unknown> = {}) {
     return {
-        setBotUserId:      mock(() => undefined),
-        loadUnread:        mock(async () => undefined),
-        replayUnhandled:   mock(async () => []),
-        getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })),
-        recordHandled:     mock(async () => undefined),
-        markReplayed:      mock((_channelId: string, _messageIds: ReadonlySet<string>) => undefined),
+        setBotUserId:         mock(() => undefined),
+        loadUnread:           mock(async () => undefined),
+        replayUnhandled:      mock(async () => []),
+        getUnreadOverview:    mock(() => ({ totalUnread: 0, channels: [] })),
+        recordReplayed:       mock(async () => undefined),
+        recordUnreadReported: mock(async () => undefined),
+        markReplayed:         mock((_channelId: string, _messageIds: ReadonlySet<string>) => undefined),
         ...overrides,
     };
 }
@@ -289,6 +290,35 @@ describe('submitConductorCatchUp', () => {
         expect(timeHeader).toHaveBeenCalledWith();
         const [ambientEnvelope] = conductor.submit.mock.calls[0] as unknown as [{ text: string }];
         expect(ambientEnvelope.text).toContain('- Perch: idle');
+    });
+
+    test.each([
+        ['completed', 1], ['failed', 0], ['interrupted', 0], ['withdrawn', 0],
+    ] as const)('after a %s turn, records the unread mail as reported %d times', async (status, times) => {
+        const conductor = makeFakeConductor({ submit: mock(async () => ({ status, response: null })) });
+        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })) });
+
+        await submitConductorCatchUp({
+            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, client: makeFakeClient(), rateLimiter: {} as never,
+        });
+
+        expect(inboxManager.recordUnreadReported).toHaveBeenCalledTimes(times);
+    });
+
+    test('rejects when the report cannot be recorded', async () => {
+        const failure = new Error('database is locked');
+        const inboxManager = makeFakeInboxManager({
+            getUnreadOverview:    mock(() => ({ totalUnread: 3, channels: [{ channelId: 'c1' }] })),
+            recordUnreadReported: mock(async () => {
+                throw failure;
+            }),
+        });
+
+        await expect(submitConductorCatchUp({
+            inboxManager:          inboxManager as never,
+            conversationConductor: makeFakeConductor({ submit: mock(async () => ({ status: 'completed', response: null })) }) as never,
+            responseRouter:        {} as never, client:                makeFakeClient(), rateLimiter:           {} as never,
+        })).rejects.toBe(failure);
     });
 
     test('rejects without submitting when nothing is unread — a catch-up with nothing unread is an accumulation envelope, which opens no turn (#60)', async () => {
@@ -668,7 +698,7 @@ describe('runConductorInboxInit', () => {
         expect(envelope.channelId).toBe('chan-1');
         expect(envelope.text).toContain('@Alice · channelId=chan-1 · messageIds=[100]');
         expect(envelope.text).not.toContain('authorId=');
-        expect(inboxManager.recordHandled).toHaveBeenCalledWith(createChannelId('chan-1'), '100', new Date(0).toISOString());
+        expect(inboxManager.recordReplayed).toHaveBeenCalledWith(createChannelId('chan-1'), '100', new Date(0).toISOString());
     });
 
     test('the replay envelope carries a caveat that these messages may already have been seen or answered', async () => {
@@ -690,9 +720,9 @@ describe('runConductorInboxInit', () => {
     test('advances the per-channel HANDLED watermark after a successful replay submission', async () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const conductor = makeFakeConductor();
-        const recordHandled = mock(async () => undefined);
+        const recordReplayed = mock(async () => undefined);
         const inboxManager = makeFakeInboxManager({
-            recordHandled,
+            recordReplayed,
             replayUnhandled: mock(async () => [
                 { id: '100', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', authorId: 'snowflake-alice', content: 'hi', timestamp: new Date(0).toISOString(), isRead: false },
                 { id: '150', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', authorId: 'snowflake-alice', content: 'again', timestamp: new Date(1).toISOString(), isRead: false },
@@ -702,9 +732,9 @@ describe('runConductorInboxInit', () => {
 
         await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
 
-        expect(recordHandled).toHaveBeenCalledTimes(2);
-        expect(recordHandled).toHaveBeenCalledWith('chan-1', '150', new Date(1).toISOString());
-        expect(recordHandled).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
+        expect(recordReplayed).toHaveBeenCalledTimes(2);
+        expect(recordReplayed).toHaveBeenCalledWith('chan-1', '150', new Date(1).toISOString());
+        expect(recordReplayed).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
         const replayCalls = conductor.submit.mock.calls as unknown as [{ channelId?: string, text: string }][];
         const chanOneEnvelope = replayCalls.map(([envelope]) => envelope)
             .find(envelope => envelope.channelId === 'chan-1');
@@ -725,9 +755,9 @@ describe('runConductorInboxInit', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        const recordHandled = mock(async () => undefined);
+        const recordReplayed = mock(async () => undefined);
         const inboxManager = makeFakeInboxManager({
-            recordHandled,
+            recordReplayed,
             replayUnhandled: mock(async () => [
                 { id: '100', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', authorId: 'snowflake-alice', content: 'hi', timestamp: new Date(0).toISOString(), isRead: false },
                 { id: '200', channelId: 'chan-2', channelName: 'random', guildId: 'guild-1', author: 'bob', authorId: 'snowflake-bob', content: 'yo', timestamp: new Date(2).toISOString(), isRead: false },
@@ -738,10 +768,10 @@ describe('runConductorInboxInit', () => {
 
         await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never, ingressGate: ingressGate as never }));
 
-        expect(recordHandled).toHaveBeenCalledTimes(1);
-        expect(recordHandled).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
+        expect(recordReplayed).toHaveBeenCalledTimes(1);
+        expect(recordReplayed).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
         expect(warnSpy).toHaveBeenCalledWith({
-            err: submissionError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again, unless a later message in it is handled first',
+            err: submissionError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again',
         });
         expect(ingressGate.open).toHaveBeenCalledWith(new Set(['200']));
         expect(inboxManager.markReplayed).toHaveBeenCalledTimes(1);
@@ -772,11 +802,11 @@ describe('runConductorInboxInit', () => {
         await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
 
         // chan-2 completed with no reply, which counts as handled.
-        expect(inboxManager.recordHandled).toHaveBeenCalledTimes(1);
-        expect(inboxManager.recordHandled).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
+        expect(inboxManager.recordReplayed).toHaveBeenCalledTimes(1);
+        expect(inboxManager.recordReplayed).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
         expect(warnSpy).toHaveBeenCalledTimes(1);
         expect(warnSpy).toHaveBeenCalledWith({
-            channelId: 'chan-1', status, err, msg: 'Boot-time replay turn did not complete — the next boot replays this channel again, unless a later message in it is handled first',
+            channelId: 'chan-1', status, err, msg: 'Boot-time replay turn did not complete — the next boot replays this channel again',
         });
     });
 
@@ -1466,13 +1496,13 @@ describe('catchup setup mutation witnesses', () => {
 
     test('logs a failed replay watermark instead of leaving its rejection detached', async () => {
         const watermarkError = new Error('watermark unavailable');
-        const recordHandled = mock(async () => {
+        const recordReplayed = mock(async () => {
             throw watermarkError;
         });
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy, spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const inboxManager = makeFakeInboxManager({
-            recordHandled,
+            recordReplayed,
             replayUnhandled: mock(async () => [
                 { id: '100', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', content: 'hi', timestamp: new Date(0).toISOString(), isRead: false },
             ]),
@@ -1483,11 +1513,38 @@ describe('catchup setup mutation witnesses', () => {
         await expect(runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, ingressGate: ingressGate as never }))).resolves.toBeUndefined();
 
         expect(warnSpy).toHaveBeenCalledWith({
-            err: watermarkError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again, unless a later message in it is handled first',
+            err: watermarkError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again',
         });
         // The turn completed, so Izzy has seen the message: it does not come back live or as unread mail.
         expect(ingressGate.open).toHaveBeenCalledWith(new Set(['100']));
         expect(inboxManager.markReplayed).toHaveBeenCalledWith('chan-1', new Set(['100']));
+    });
+
+    test.each([
+        ['nothing is unread', 0, 'completed', 1],
+        ['the turn that reports it completed', 2, 'completed', 1],
+        ['the turn that reports it failed', 2, 'failed', 0],
+    ] as const)('records the unread mail as reported when it is: %s', async (_name, totalUnread, status, times) => {
+        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread, channels: [] })) });
+        const conductor = makeFakeConductor({ submit: mock(async () => ({ status, response: null })) });
+
+        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, conversationConductor: conductor as never }));
+
+        expect(inboxManager.loadUnread.mock.calls).toEqual([[{ atStart: true }]] as never);
+        expect(inboxManager.recordUnreadReported).toHaveBeenCalledTimes(times);
+    });
+
+    test('a report that cannot be recorded is logged', async () => {
+        const failure = new Error('database is locked');
+        const warnSpy = spyOn(loggerModule.logger, 'warn');
+        spies.push(warnSpy);
+        const inboxManager = makeFakeInboxManager({ recordUnreadReported: mock(async () => {
+            throw failure;
+        }) });
+
+        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never }));
+
+        expect(warnSpy).toHaveBeenCalledWith({ err: failure, msg: 'Boot-time catch-up envelope submission failed' });
     });
 
     test('treats an absent events delta as empty when deciding whether to append a boot envelope', async () => {

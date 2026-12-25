@@ -52,7 +52,8 @@ export interface IngressGate<T extends IngressGateMessage = IngressGateMessage> 
     /**
      * Admits a message, returning what the caller should do with it:
      * - `buffering` state: pushes the message and returns `'buffered'` (caller must not dispatch).
-     * - `open` state: returns `'pass'` (caller dispatches the message itself).
+     * - `open` state: returns `'pass'` (caller dispatches the message itself), but `'dropped'` for a
+     *   message that `open()` was told was replayed: Discord can deliver it live after its replay.
      * - `stopped` state: returns `'dropped'` (caller must not dispatch — the message's lastSeen
      *   checkpoint already records it for a future replay).
      */
@@ -79,6 +80,8 @@ export function createIngressGate<T extends IngressGateMessage>(options: CreateI
     const { onDrain } = options;
     let state: IngressGateState = 'buffering';
     let buffer: T[] = [];
+    // Kept for the life of the gate: it holds no more than the messages of one replay.
+    let replayed: ReadonlySet<string> = new Set();
 
     return {
         admit(message: T): IngressGateAdmitResult {
@@ -87,7 +90,7 @@ export function createIngressGate<T extends IngressGateMessage>(options: CreateI
                 return 'buffered';
             }
 
-            if(state === 'open') {
+            if(state === 'open' && !replayed.has(message.id)) {
                 return 'pass';
             }
 
@@ -100,6 +103,7 @@ export function createIngressGate<T extends IngressGateMessage>(options: CreateI
             }
 
             state = 'open';
+            replayed = replayedIds;
             const toDrain = buffer;
             // Stryker disable next-line llm: buffer is never read once the gate leaves 'buffering' (no transition back), so leaving the drained array aliased there is behaviourally identical; clearing it is memory hygiene only
             buffer = [];

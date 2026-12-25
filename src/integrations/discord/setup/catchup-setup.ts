@@ -41,8 +41,8 @@ interface ReplayableMessage {
  */
 const REPLAY_CAVEAT = '[REPLAY NOTE] These messages were received before a restart and may already have been answered — check before repeating work.';
 
-/** What happens next to a channel whose boot-time replay left its HANDLED watermark in place (logged). */
-const REPLAY_RETRY_NOTE = 'the next boot replays this channel again, unless a later message in it is handled first';
+/** What happens next to a channel whose boot-time replay did not complete (logged). */
+const REPLAY_RETRY_NOTE = 'the next boot replays this channel again';
 
 /**
  * Fallback lookback window for the merged boot envelope's events-since-mark seeding (R1) when the
@@ -172,7 +172,10 @@ export async function submitConductorCatchUp(params: SubmitConductorCatchUpParam
     if(envelope.mode === 'append') {
         throw new InvariantViolationError('submitConductorCatchUp', 'called with no unread mail — a catch-up with nothing unread opens no turn, so there is nothing to submit');
     }
-    await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+    const { status } = await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+    if(status === 'completed') {
+        await inboxManager.recordUnreadReported();
+    }
 }
 
 /** Parameters for {@link runConductorInboxInit}. */
@@ -380,7 +383,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         }
         inboxManager.markReplayed(channelId, completedIds);
         // Stryker disable next-line llm: submitReplay groups messages by message.channelId, so newest.channelId always equals channelId here and the swap is unobservable.
-        await inboxManager.recordHandled(channelId, newest.id, newest.timestamp);
+        await inboxManager.recordReplayed(channelId, newest.id, newest.timestamp);
     }
 
     /** Submits one replay turn per channel and returns the ids of the messages whose turn completed. */
@@ -424,9 +427,13 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * no envelope", not an envelope containing only a header and a time stamp. The events mark is
      * still advanced via `markEventsSeen()` in this case too — the delta was computed (and found
      * empty) either way, so there is nothing lost by moving the mark forward.
+     *
+     * Records the unread mail as reported, unless the turn that had to report it did not complete:
+     * the next boot then looks for the same mail again.
      */
     async function submitMergedBootEnvelope(lostTasks: string[]): Promise<void> {
         const eventsDelta = contextPolicy ? await contextPolicy.eventsDelta() : undefined;
+        let isReported = true;
 
         const overview = inboxManager.getUnreadOverview();
         // Stryker disable next-line llm: InboxManager.getUnreadOverview sums filter(...).length values from zero, so totalUnread is never negative and `<= 0` is unreachable.
@@ -450,13 +457,17 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
             });
 
             if(envelope.mode === 'query') {
-                await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+                const { status } = await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+                isReported = status === 'completed';
             } else {
                 conversationConductor.appendWithoutTurn(envelope);
             }
         }
 
         contextPolicy?.markEventsSeen();
+        if(isReported) {
+            await inboxManager.recordUnreadReported();
+        }
     }
 
     /**
@@ -487,7 +498,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     let bootSequenceStarted = false;
     try {
         inboxManager.setBotUserId(readyClient.user!.id);
-        await inboxManager.loadUnread();
+        await inboxManager.loadUnread({ atStart: true });
 
         const { recovery, knownAt } = await recoveryRuntime.loadRecovery();
 

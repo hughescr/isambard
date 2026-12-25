@@ -1,11 +1,13 @@
 import { logger } from '@hughescr/logger';
 import type { Client, Message, TextChannel } from 'discord.js';
+import { type ArrivalOrder, createArrivalOrder } from './arrival-order';
 import type { AttachmentMetadata } from './attachments/types';
 import type { DiscordCapability } from './capability';
 import type { ChannelRegistryManager, DMTracker, ResponseRouter } from './channel-registry';
 import { inferImageContentType } from './content-type';
 import type { InboxManager } from './inbox';
 import type { IngressGate } from './ingress-gate';
+import { mentionsUser } from './mentions';
 import type { MessageCoordinator } from './message-coordinator';
 import type { DiscordRateLimiter } from './rate-limiter';
 import { sendEnvelopeResponse } from './response-sender';
@@ -13,6 +15,7 @@ import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
 import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type TimeHeaderProvider } from '@/agent';
 import { ResponseUnavailableError } from '@/errors';
+import { raceDeadline } from '@/services';
 import { resolveTimezone, singlePostNonce } from '@/utils';
 
 /** Type guard: check if a channel supports typing indicators (has sendTyping). */
@@ -119,6 +122,7 @@ interface MessageHandlerOptions {
     /**
      * Message coordinator for multi-message handling with interruption support.
      * Handles batching and processing messages through the coordinator.
+     * Read for each message that the gate lets pass, because it can exist later than the handler.
      */
     coordinator: MessageCoordinator
 
@@ -159,7 +163,8 @@ interface MessageHandlerOptions {
      * Optional perch-channel routing (conductor mode). When supplied, an ADMITTED message
      * (see {@link dispatchAdmittedMessage}'s own doc for why this is gated by `ingressGate` first)
      * in the well-known `perch-time` channel is submitted to the perch conductor instead of the
-     * (conversation) coordinator. Omitted whenever no perch conductor exists.
+     * (conversation) coordinator. Omitted whenever no perch conductor exists. Read for each
+     * message, like `coordinator`.
      */
     perch?: PerchRoutingDeps
 }
@@ -294,9 +299,34 @@ function shouldIgnoreMessage(message: Message, botUserId: UserId): boolean {
     return false;
 }
 
+/** How long the lookup of a reply's original message can hold back a channel: as long as discord.js waits for one request. */
+const REFERENCE_LOOKUP_LIMIT_SECONDS = 15;
+
+/** Whether a message is a reply to the bot. No if its original message cannot be fetched, or not in time. */
+async function isReplyTo(message: Message, botUserId: UserId): Promise<boolean> {
+    if(!message.reference?.messageId) {
+        return false;
+    }
+    try {
+        const fetched = await raceDeadline(message.fetchReference(), REFERENCE_LOOKUP_LIMIT_SECONDS * 1000, () => {
+            logger.warn({ channelId: message.channel.id, messageId: message.id, msg: `No original message for a reply after ${REFERENCE_LOOKUP_LIMIT_SECONDS} seconds: taking it as no reply to the bot` });
+        });
+        return fetched?.value.author.id === botUserId;
+    } catch{
+        // Silent: fetchReference() throws when the referenced message was deleted or is
+        // in a channel the bot cannot read. The safe fallback is false,
+        // meaning the bot treats the message as not a reply to itself — a minor false
+        // negative that avoids responding to deleted-message replies. Logging every
+        // deleted-reference lookup would be very noisy in active channels.
+        return false;
+    }
+}
+
 /**
  * Helper function to determine response context for a message.
- * Returns an object with isDM, isMention, isReplyToBot, and shouldRespond.
+ * Returns an object with isDM, isMention, isReplyToBot, and shouldRespond. `isReplyToBot` is only
+ * looked up, and so only true, for a message that is not processed without it: the lookup holds
+ * back the later messages of the channel.
  */
 async function determineResponseContext(
     message: Message,
@@ -304,35 +334,27 @@ async function determineResponseContext(
     channelRegistry: ChannelRegistryManager
 ): Promise<{ isDM: boolean, isMention: boolean, isReplyToBot: boolean, shouldRespond: boolean }> {
     const isDM = isDmScope(scopeOf(message));
-    const isMention = message.content.includes(`<@${botUserId}>`) || message.content.includes(`<@!${botUserId}>`);
+    const isMention = mentionsUser(message.content, botUserId);
     const channelId = createChannelId(message.channel.id);
-
-    // Check for reply to bot
-    let isReplyToBot = false;
-    if(message.reference?.messageId) {
-        try {
-            const referencedMessage = await message.fetchReference();
-            isReplyToBot = referencedMessage.author.id === botUserId;
-        } catch{
-            // Silent: fetchReference() throws when the referenced message was deleted or is
-            // in a channel the bot cannot read. The safe fallback is isReplyToBot = false,
-            // meaning the bot treats the message as not a reply to itself — a minor false
-            // negative that avoids responding to deleted-message replies. Logging every
-            // deleted-reference lookup would be very noisy in active channels.
-        }
-    }
 
     // Muting applies at the channel level only. Threads inherit their parent channel's mute state.
     // For thread messages, check parent channel mute state
     // If parent is muted, threads inherit the mute unless override conditions apply
-    let shouldRespond = await channelRegistry.shouldProcess(channelId, isDM, isMention, isReplyToBot);
-    if(shouldRespond && message.channel.isThread() && message.channel.parentId) {
-        const parentChannelId = createChannelId(message.channel.parentId);
-        // Check if parent channel is muted. Override conditions (mention, reply) still apply - if someone @mentions Izzy in a thread of a muted channel, still respond.
-        shouldRespond = await channelRegistry.shouldProcess(parentChannelId, false, isMention, isReplyToBot);
-    }
+    const passesMute = async (isReplyToBot: boolean): Promise<boolean> => {
+        const isProcessed = await channelRegistry.shouldProcess(channelId, isDM, isMention, isReplyToBot);
+        if(isProcessed && message.channel.isThread() && message.channel.parentId) {
+            const parentChannelId = createChannelId(message.channel.parentId);
+            // Check if parent channel is muted. Override conditions (mention, reply) still apply - if someone @mentions Izzy in a thread of a muted channel, still respond.
+            return channelRegistry.shouldProcess(parentChannelId, false, isMention, isReplyToBot);
+        }
+        return isProcessed;
+    };
 
-    return { isDM, isMention, isReplyToBot, shouldRespond };
+    if(await passesMute(false)) {
+        return { isDM, isMention, isReplyToBot: false, shouldRespond: true };
+    }
+    const isReplyToBot = await isReplyTo(message, botUserId);
+    return { isDM, isMention, isReplyToBot, shouldRespond: isReplyToBot && await passesMute(true) };
 }
 
 /**
@@ -467,24 +489,11 @@ export function dispatchToCoordinator(
     coordinator.handleMessage(context, message, channel);
 }
 
-/**
- * Submits `message` (already known to be in the well-known `perch-time` channel) to the perch
- * conductor as a `discord`-kind envelope: priority `'normal'` so it never interrupts a running
- * perch slot turn (see `perch-driver.ts`'s own overlap contract — this is a completely separate
- * queue from the slot/wrap-up envelopes it submits). On a settled turn with a response, delivers
- * it back to the originating channel through `perch.conductor.deliver` (the same idempotent,
- * journal-backed path `coordinator-setup.ts` uses for conversation turns) rather than a raw send,
- * so a crash between the turn settling and the send landing is recovered on the next boot instead
- * of silently lost or double-sent. Either way, the channel's HANDLED watermark advances via
- * `inboxManager.recordHandled` — a perch-channel batch (one message here; the coordinator's own
- * batching does not apply to this path) is "handled" once its turn has settled, whether or not it
- * produced a reply.
- */
-async function submitPerchChannelMessage(
-    message: Message,
-    perch: PerchRoutingDeps,
-    inboxManager?: InboxManager
-): Promise<void> {
+/** Per perch conductor, the order of the submissions: live messages and those from the ingress gate share it. */
+const perchOrders = new WeakMap<PerchRoutingDeps['conductor'], ArrivalOrder>();
+
+/** Builds the envelope of a perch-channel message and submits it. */
+async function preparePerchTurn(message: Message, perch: PerchRoutingDeps) {
     const channelId = createChannelId(message.channel.id);
     const channel = message.channel as TextChannel;
     // Same `discord`-kind envelope convention conductor-processor.ts uses for the conversation
@@ -509,24 +518,53 @@ async function submitPerchChannelMessage(
         timeHeader:  (perch.timeHeader ?? formatTimeHeader)(timezone),
     });
 
-    // Not `return`ed on a submit failure: this channel is entirely excluded from
+    // Not rethrown on a submit failure: this channel is entirely excluded from
     // replayUnhandled (bot.ts's own excludeChannelIds, applied whenever `perch` is even
     // constructed — see PerchRoutingDeps's own doc), so a submit rejection has no OTHER recovery
-    // path — leaving the watermark stuck "unhandled" here would not enable a retry, only leave a
-    // permanent phantom entry. recordHandled below always runs so the watermark reflects "this
-    // message's perch turn was attempted" regardless of outcome.
-    let result: { response: string | null } | undefined;
-    try {
-        result = await perch.conductor.submit(envelope, { priority: 'normal', requestingChannelId: channelId });
-    } catch (err) {
-        logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel envelope submission failed' });
-    }
+    // path — leaving the watermark stuck "unhandled" would not enable a retry, only leave a
+    // permanent phantom entry. The caller's recordHandled always runs so the watermark reflects
+    // "this message's perch turn was attempted" regardless of outcome.
+    const submit = async (): Promise<{ response: string | null } | undefined> => {
+        try {
+            return await perch.conductor.submit(envelope, { priority: 'normal', requestingChannelId: channelId });
+        } catch (err) {
+            logger.error({ err, channelId: message.channel.id, msg: 'Perch-channel envelope submission failed' });
+            return undefined;
+        }
+    };
+    // In an object, so that the next message does not wait for the turn.
+    return { envelopeId: envelope.id, turn: submit() };
+}
+
+/**
+ * Submits `message` (already known to be in the well-known `perch-time` channel) to the perch
+ * conductor as a `discord`-kind envelope: priority `'normal'` so it never interrupts a running
+ * perch slot turn (see `perch-driver.ts`'s own overlap contract — this is a completely separate
+ * queue from the slot/wrap-up envelopes it submits). On a settled turn with a response, delivers
+ * it back to the originating channel through `perch.conductor.deliver` (the same idempotent,
+ * journal-backed path `coordinator-setup.ts` uses for conversation turns) rather than a raw send,
+ * so a crash between the turn settling and the send landing is recovered on the next boot instead
+ * of silently lost or double-sent. Either way, the channel's HANDLED watermark advances via
+ * `inboxManager.recordHandled` — a perch-channel batch (one message here; the coordinator's own
+ * batching does not apply to this path) is "handled" once its turn has settled, whether or not it
+ * produced a reply.
+ */
+async function submitPerchChannelMessage(
+    message: Message,
+    perch: PerchRoutingDeps,
+    inboxManager?: InboxManager
+): Promise<void> {
+    const channelId = createChannelId(message.channel.id);
+    const inPerchOrder = perchOrders.get(perch.conductor) ?? createArrivalOrder();
+    perchOrders.set(perch.conductor, inPerchOrder);
+    const { envelopeId, turn } = await inPerchOrder(channelId, () => preparePerchTurn(message, perch));
+    const result = await turn;
 
     if(result?.response) {
         try {
-            await perch.conductor.deliver(envelope.id, async () => {
+            await perch.conductor.deliver(envelopeId, async () => {
                 const sendResult = await sendEnvelopeResponse({
-                    envelopeId:        envelope.id,
+                    envelopeId,
                     kind:              'discord',
                     channelId,
                     // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
@@ -589,6 +627,10 @@ interface DispatchAdmittedMessageOptions {
  * replay already answered (its replay turn completed) is excluded from `onDrain` entirely
  * (`ingress-gate.ts`'s own `open()`), so this function would never run for it — losing its channel
  * metadata refresh and idle-status ring-buffer entry.
+ *
+ * Before this function first waits, the message is with the coordinator, or has its place in the
+ * order of the perch submissions, so messages that are dispatched one after another stay in order.
+ * The returned promise covers a whole perch turn.
  * @param message The admitted Discord message.
  * @param botUserId The bot's own user id, used for mention detection and coordinator routing.
  * @param coordinator The (conversation) message coordinator — untouched for a perch-channel message.
@@ -603,26 +645,17 @@ export async function dispatchAdmittedMessage(
     const { channelRegistry, inboxManager, perch } = options;
 
     if(perch) {
-        // Guarded: a rejection here (the backend read inside getWellKnownChannel is not itself
-        // try/caught — see channel-registry/manager.ts) must not drop this message outright.
-        // Falling back to "not the perch channel" routes it to the (conversation) coordinator
-        // below instead — the same degrade bot.ts's own clientReady lookup uses for the same
-        // failure — rather than losing it with no reply and no coordinator dispatch.
-        //
-        // Known follow-up, not fixed here: ChannelRegistryManager only caches a SUCCESSFUL
-        // well-known-channel lookup (manager.ts's own `wellKnownCache`) — while no `perch-time`
-        // channel is registered, every admitted message re-hits the backend (a per-message
-        // database read in the hot path). Fixing that means caching (with a TTL, so a
-        // later-registered channel is still picked up) inside manager.ts itself, out of this
-        // package's scope; the correctness half (never dropping a message on a rejected lookup)
-        // is handled by the try/catch below regardless.
-        let perchChannel: Awaited<ReturnType<typeof channelRegistry.getWellKnownChannel>> = null;
+        // Guarded: a failed database read must not drop this message outright. Falling back to "not
+        // the perch channel" routes it to the (conversation) coordinator below instead — the same
+        // degrade bot.ts's own replay exclusion uses for the same failure — rather than losing it
+        // with no reply and no coordinator dispatch.
+        let perchChannelId: ChannelId | undefined;
         try {
-            perchChannel = await channelRegistry.getWellKnownChannel('perch-time');
+            perchChannelId = channelRegistry.wellKnownChannelId('perch-time');
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Failed to resolve the well-known perch-time channel; routing to the coordinator instead' });
         }
-        if(perchChannel !== null && perchChannel.channelId === message.channel.id) {
+        if(perchChannelId === message.channel.id) {
             await submitPerchChannelMessage(message, perch, inboxManager);
             return;
         }
@@ -632,21 +665,14 @@ export async function dispatchAdmittedMessage(
 }
 
 export function createMessageHandler(options: MessageHandlerOptions): (message: Message) => Promise<void> {
-    const { botUserId, channelRegistry, addRecentMessage, coordinator, questionRegistry, answerClassifier, inboxManager, dmTracker, ingressGate, perch } = options;
+    const { botUserId, channelRegistry, addRecentMessage, questionRegistry, answerClassifier, inboxManager, dmTracker, ingressGate } = options;
+    const inArrivalOrder = createArrivalOrder();
 
-    return async (message: Message) => {
-        logger.debug({
-            authorId:  message.author.id,
-            channelId: message.channel.id,
-            isDM:      isDmScope(scopeOf(message)),
-            msg:       `Message received from ${message.author.tag}`,
-        });
-
-        // Check if message should be ignored
-        if(shouldIgnoreMessage(message, botUserId)) {
-            return;
-        }
-
+    /**
+     * Takes a message up to its dispatch. The result holds the promise of a dispatched message in an
+     * object, so that the next message of the channel does not wait for a whole perch turn.
+     */
+    async function admitAndDispatch(message: Message): Promise<{ dispatched?: Promise<void> }> {
         // Determine response context
         const { isDM, isMention, isReplyToBot, shouldRespond } = await determineResponseContext(
             message,
@@ -659,7 +685,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         if(questionRegistry && answerClassifier) {
             const handled = await handlePendingQuestion(message, questionRegistry, answerClassifier, isMention);
             if(handled) {
-                return;
+                return {};
             }
         }
 
@@ -673,7 +699,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         });
 
         if(!shouldRespond) {
-            return;
+            return {};
         }
 
         // Track DM channel if this is a DM message
@@ -707,11 +733,37 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         addRecentMessage?.(message.cleanContent, 'user');
 
         if(ingressGate.admit(message) !== 'pass') {
+            return {};
+        }
+
+        return {
+            dispatched: dispatchAdmittedMessage(message, botUserId, options.coordinator, {
+                channelRegistry, inboxManager, perch: options.perch,
+            }),
+        };
+    }
+
+    return async (message: Message) => {
+        logger.debug({
+            authorId:  message.author.id,
+            channelId: message.channel.id,
+            isDM:      isDmScope(scopeOf(message)),
+            msg:       `Message received from ${message.author.tag}`,
+        });
+
+        // Before the first await, and also for a message that is ignored below: a catch-up search
+        // that finds this message must not list it as missed.
+        inboxManager?.noteSeen(createChannelId(message.channel.id), message.id);
+
+        // Check if message should be ignored
+        if(shouldIgnoreMessage(message, botUserId)) {
             return;
         }
 
-        await dispatchAdmittedMessage(message, botUserId, coordinator, {
-            channelRegistry, inboxManager, perch,
-        });
+        // The checks of one message can wait longer than those of the next one, for a reply's
+        // original message for example. Out of order, a receipt could also be lost: the checkpoint
+        // ignores one that is older than the last.
+        const { dispatched } = await inArrivalOrder(message.channel.id, () => admitAndDispatch(message));
+        await dispatched;
     };
 }
