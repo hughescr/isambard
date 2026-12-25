@@ -2687,6 +2687,24 @@ describe('createConductor', () => {
             expect(result.envelopeId).toBe(envelope.id);
         });
 
+        it('a message that a compaction held starts as soon as the compact_boundary frame ends it, before one that a listener to that end submits', async () => {
+            const h = build();
+            await openWith(h);
+            h.conductor.compactionStarted('manual');
+            const held = catchupEnvelope();
+            void h.conductor.submit(held, { priority: 'normal' });
+            h.ledgerStore.subscribe((_ledger, event) => {
+                if(event.type === 'compaction_completed') {
+                    void h.conductor.submit(discordEnvelope(), { priority: 'urgent' });
+                }
+            });
+
+            h.instances[0].emit(frames.compactBoundary());
+            flushMicrotasks();
+
+            expect(h.conductor.status()).toMatchObject({ turn: { envelopeId: held.id }, queueLength: 1 });
+        });
+
         it('compactionStarted and compactionCompleted dispatch the lifecycle ledger events stamped with the conductor clock', async () => {
             const h = build();
             await openWith(h);
@@ -10762,6 +10780,46 @@ describe('createConductor', () => {
                 expect(callsWithMessage(h.logger.warn, UNDELIVERED_MESSAGE)).toEqual([
                     [{ reason: 'an identity change', waitedMs: WAIT_MS, pendingAdoptions: [], settling: true }, UNDELIVERED_MESSAGE],
                 ]);
+            });
+
+            it('a task that finishes at the very end of the wait does not extend it', async () => {
+                const h = build();
+                await openWithBackgroundTask(h);
+                // Due at the same time as the end of the wait, and set first.
+                h.clock.setTimer(() => {
+                    emitTaskCompleted(h);
+                    flushMicrotasks();
+                }, WAIT_MS);
+                h.conductor.requestReopen('an identity change');
+
+                advance(h, WAIT_MS);
+
+                expect(h.instances).toHaveLength(2);
+            });
+
+            it('a task\'s turn whose first frames were read before the overdue timer of the wait keeps the session until it has ended', async () => {
+                const timers = new FakeClock(0);
+                let overdue = 0;
+                const settled = jest.fn();
+                const h = build({ clock: { now: () => timers.now() + overdue, setTimer: timers.setTimer, clearTimer: timers.clearTimer }, onWakeTurnSettled: settled });
+                await openWithBackgroundTask(h);
+                h.conductor.requestReopen('an identity change');
+                timers.advance(WAIT_MS - 1);
+                emitTaskCompleted(h);
+                h.conductor.adoptWakeTurn({ taskId: 'task-bg-1', toolUseId: 'tool-bg-1', summary: 'archive indexed' });
+                flushMicrotasks();
+
+                overdue = 1;
+                h.instances[0].emit(frames.init('sess-1'));
+                h.instances[0].emit(frames.assistantText('indexed'));
+                flushMicrotasks();
+                timers.advance(1);
+                expect(h.instances[0].closeCalls).toBe(0);
+                h.instances[0].emit(frames.resultSuccess({ result: 'The archive is indexed.' }));
+                flushMicrotasks();
+
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ text: 'archive indexed' }), expect.objectContaining({ response: 'The archive is indexed.' }));
+                expect(h.instances).toHaveLength(2);
             });
 
             it('a pending wake that would run past the deadline is clamped to it, and logged as undelivered', async () => {

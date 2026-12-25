@@ -876,8 +876,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * SDK works on something, although no assistant message may have come yet.
      */
     let sdkAtWork = false;
-    /** True while {@link onLiveFrame} handles a frame. */
-    let handlingFrame = false;
+    /** True while {@link onLiveFrame} handles a result. */
+    let handlingResult = false;
     /**
      * Accumulate-only envelopes appended while a reopen was in flight, flushed onto the
      * replacement session's queue once it opens. Buffered rather than dropped because the caller's
@@ -1009,11 +1009,19 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * the ledger ignores. A `session_opened` reset also lands here, but {@link commitOpen} clears
      * the window straight after it.
      *
-     * The hold is evaluated again as soon as the frame is dealt with, see {@link onLiveFrame}.
+     * Any background task leaving also re-arms the recheck timer to fire at once, so the hold is
+     * re-evaluated against the task set now rather than at the boundary the timer was armed for.
+     * Only arms while a request is still pending and shutdown has not begun. A notification that
+     * removes nothing needs no re-arm: it can only extend a hold, and the armed timer re-evaluates
+     * at the boundary it already holds.
      */
     function noteBackgroundWorkChange(changes: readonly LedgerTaskChange[]): void {
-        if(changes.some(({ change, task }) => change === 'finished' && task.background)) {
-            wakeSettleFrom = clock.now();
+        if(!changes.some(({ change, task }) => change === 'finished' && task.background)) {
+            return;
+        }
+        wakeSettleFrom = clock.now();
+        if(pendingReopen !== undefined && !shuttingDown) {
+            armReopenRecheck(0);
         }
     }
 
@@ -1165,7 +1173,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // twice would narrow it to `false` for the rest of this function, hiding the fact that
         // `maybeStartRequestedReopen()` can flip it (TypeScript does not reset a `let`'s narrowing
         // across a call). `maybeStartRequestedReopen` is itself a no-op while `reopening`.
-        if(currentTurn !== null || handlingFrame || shuttingDown) {
+        if(currentTurn !== null || handlingResult || shuttingDown) {
             return;
         }
         // A controlled reopen the host is owed outranks starting anything new: the reopen is what
@@ -1905,16 +1913,19 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Handles a frame of the live session. The queue starts nothing meanwhile, because a result
-     * would then be taken for the one of the new turn. It is served once afterwards, which also asks
-     * again whether a requested reopen must still wait (#97).
+     * Handles a frame of the live session. The queue starts nothing while a result is handled,
+     * because that result would then be taken for the one of the new turn. It is served once afterwards.
      */
     function onLiveFrame(frame: SDKMessage): void {
-        handlingFrame = true;
+        if(frame.type !== 'result') {
+            onFrame(frame);
+            return;
+        }
+        handlingResult = true;
         try {
             onFrame(frame);
         } finally {
-            handlingFrame = false;
+            handlingResult = false;
             processQueue();
         }
     }
@@ -2565,6 +2576,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
         );
     }
 
+    /** (Re)arms the single {@link reopenRecheckTimer} to run {@link maybeStartRequestedReopen} after `delayMs`, replacing any timer already armed. */
+    function armReopenRecheck(delayMs: number): void {
+        clearReopenRecheck();
+        reopenRecheckTimer = clock.setTimer(maybeStartRequestedReopen, delayMs);
+    }
+
     function clearReopenRecheck(): void {
         // Stryker disable next-line ConditionalExpression: clearing with no timer armed is a no-op on every Clock (clearTimeout(undefined) and the fake's unknown-id lookup both do nothing), so an always-true guard is indistinguishable
         if(reopenRecheckTimer !== undefined) {
@@ -2585,7 +2602,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * When a requested reopen should next be re-evaluated, or `undefined` if nothing holds it any
      * more (#97). Until `config.reopenTaskWaitMs` after the first request, it is held while any of:
-     * - a background task is still running (released by the frame that says that it left);
+     * - a background task is still running (released by the task leaving, which re-arms the recheck at once);
      * - a pending wake or peer adoption is still fresh: the SDK has started that turn but its first
      *   assistant frame has not arrived, and closing now would kill it (released when it goes stale,
      *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isExpired} is true);
@@ -2653,7 +2670,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Starts a pending controlled reopen if the session is idle and still needs one. Called from
      * {@link requestReopen}, from {@link processQueue} — which is where every completed open
-     * and every frame of the live session land — and from the recheck timer.
+     * and every turn end land — and from the recheck timer.
      *
      * An idle session can still hold the reopen for its background work (#97; see
      * {@link reopenHoldUntil}): the recheck timer is then armed for the next boundary, and no new
@@ -2681,7 +2698,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const holdUntil = reopenHoldUntil(pending);
         if(holdUntil !== undefined) {
-            reopenRecheckTimer = clock.setTimer(maybeStartRequestedReopen, holdUntil - clock.now());
+            armReopenRecheck(holdUntil - clock.now());
             if(!pending.deferralLogged) {
                 pending.deferralLogged = true;
                 logger.info(

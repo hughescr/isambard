@@ -38,7 +38,11 @@ export class FakeClock implements Clock {
 
     now = (): number => this.currentTime;
 
+    /** Refuses a time in the past, for which the real `setTimeout` prints a `TimeoutNegativeWarning`. */
     setTimer = (fn: () => void, ms: number): TimerHandle => {
+        if(ms < 0) {
+            throw new RangeError(`A timer cannot be set for ${ms} ms`);
+        }
         const id = this.nextId;
         this.nextId += 1;
         this.timers.push({ id, fireAt: this.currentTime + ms, fn, cancelled: false, fired: false });
