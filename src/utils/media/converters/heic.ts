@@ -1,6 +1,6 @@
 import heicConvert from 'heic-convert';
 import { isConvertibleImageType } from '../types';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 
 interface ConversionResult {
     buffer:    Buffer
@@ -30,11 +30,10 @@ export async function convert(buffer: Buffer, contentType: string): Promise<Conv
             mediaType: 'image/png',
         };
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
         throw new MediaProcessingError(
             'HEIC conversion failed',
             'heic-convert',
-            message,
+            readerText(error),
             error
         );
     }

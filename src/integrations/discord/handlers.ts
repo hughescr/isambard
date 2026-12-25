@@ -22,12 +22,6 @@ function isTypingChannel(channel: unknown): channel is { sendTyping(): Promise<v
     return typeof channel === 'object' && channel !== null && 'sendTyping' in channel;
 }
 
-function channelDisplayName(message: Message): string {
-    return 'name' in message.channel && typeof message.channel.name === 'string' && message.channel.name.trim() !== ''
-        ? message.channel.name
-        : message.channel.id;
-}
-
 /**
  * Helper function to extract attachment metadata from a Discord message.
  * Converts Discord.js Attachment objects to AttachmentMetadata.
@@ -147,8 +141,7 @@ interface MessageHandlerOptions {
 
     /**
      * The ingress gate: the checkpoint is written first (receipt-time lastSeen, unconditionally),
-     * then the inbox bookkeeping (channel-metadata refresh) and `addRecentMessage` also run
-     * unconditionally — regardless of what the gate decides — before the gate decides whether the
+     * then `addRecentMessage` also runs unconditionally — regardless of what the gate decides — before the gate decides whether the
      * message dispatches now ('pass') or is buffered/dropped by the boot sequence's gate. A
      * message arriving during boot's replay is routed to the coordinator (or the perch conductor)
      * exactly once via the gate's `onDrain`, not by this handler — but its checkpoint/inbox
@@ -231,35 +224,6 @@ export interface PerchRoutingDeps {
  * }));
  * ```
  */
-/**
- * Helper function to update channel metadata in inbox manager.
- * This is a synchronous operation that just updates the cache.
- */
-function updateChannelMetadataInInbox(
-    message: Message,
-    inboxManager: InboxManager
-): void {
-    inboxManager.updateChannelMetadata(
-        createChannelId(message.channel.id),
-        channelDisplayName(message),
-        scopeOf(message)
-    );
-}
-
-/**
- * Helper function to refresh channel metadata in the inbox. The caller only runs it for a message
- * that warrants a response — presence/activity-phase transitions are driven entirely by the
- * conductor's own turn lifecycle (composed in `presence-setup.ts`), never by this handler.
- */
-function refreshInboxChannelMetadata(
-    message: Message,
-    inboxManager: InboxManager | undefined
-): void {
-    if(inboxManager) {
-        updateChannelMetadataInInbox(message, inboxManager);
-    }
-}
-
 /**
  * Records the receipt of a message that warrants a response. Never rejects: Izzy gets a live message
  * also when its receipt cannot be saved, and then only a crash before the answer loses it.
@@ -587,8 +551,8 @@ async function settlePerchTurn(message: Message, result: TurnResult | undefined,
 }
 
 /**
- * The subset of {@link MessageHandlerOptions} {@link dispatchAdmittedMessage} needs. Neither
- * `addRecentMessage` nor the inbox-metadata refresh appears here — both run at receipt time in
+ * The subset of {@link MessageHandlerOptions} {@link dispatchAdmittedMessage} needs.
+ * `addRecentMessage` does not appear here — it runs at receipt time in
  * {@link createMessageHandler} itself; see {@link dispatchAdmittedMessage}'s own doc for why.
  */
 interface DispatchAdmittedMessageOptions {
@@ -604,12 +568,12 @@ interface DispatchAdmittedMessageOptions {
  * this function closes): the ingress gate decides admission FIRST, and only an admitted message
  * ever reaches the perch-vs-coordinator routing decision below.
  *
- * The inbox-metadata refresh/`addRecentMessage` are deliberately NOT here — the caller
- * (`createMessageHandler`) runs those at RECEIPT time, ahead of the ingress gate, alongside
- * `updateInboxCheckpoint`. If they lived here instead, a message the boot sequence's
+ * `addRecentMessage` is deliberately NOT here — the caller
+ * (`createMessageHandler`) runs it at RECEIPT time, ahead of the ingress gate, alongside
+ * `updateInboxCheckpoint`. If it lived here instead, a message the boot sequence's
  * replay already answered (its replay turn completed) is excluded from `onDrain` entirely
- * (`ingress-gate.ts`'s own `open()`), so this function would never run for it — losing its channel
- * metadata refresh and idle-status ring-buffer entry.
+ * (`ingress-gate.ts`'s own `open()`), so this function would never run for it — losing its
+ * idle-status ring-buffer entry.
  *
  * Before this function first waits, the message is with the coordinator, or has its place in the
  * order of the perch submissions, so messages that are dispatched one after another stay in order.
@@ -714,13 +678,11 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
 
         // The ingress gate is checked FIRST — before the perch-vs-coordinator routing decision,
         // which lives in dispatchAdmittedMessage — so a perch-channel message arriving during boot
-        // is buffered exactly like any other. The receipt-time checkpoint (lastSeen),
-        // channel-metadata refresh, and idle-status ring-buffer entry all happen unconditionally
-        // here, ahead of the gate — NOT gated on admission, so a message the boot sequence's
-        // replay later excludes from onDrain entirely (see dispatchAdmittedMessage's own doc)
+        // is buffered exactly like any other. The receipt-time checkpoint (lastSeen) and the
+        // idle-status ring-buffer entry both happen unconditionally here, ahead of the gate — NOT
+        // gated on admission, so a message the boot sequence's replay later excludes from onDrain entirely (see dispatchAdmittedMessage's own doc)
         // still gets them, exactly as it would have before this handler had a gate at all.
         await updateInboxCheckpoint(message, inboxManager);
-        refreshInboxChannelMetadata(message, inboxManager);
         addRecentMessage?.(message.cleanContent, 'user');
 
         if(ingressGate.admit(message) !== 'pass') {

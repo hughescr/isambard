@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { ZodError } from 'zod';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
-import { ErrorCode, StorageError } from '@/errors';
+import { StorageError } from '@/errors';
 import { AllowlistSagaBackend } from '@/services/allowlist-saga/backend';
 import type { AllowlistSaga, PendingNameAllowlistSaga, PendingReviewAllowlistSaga } from '@/services/allowlist-saga/types';
 import { personIdSchema } from '@/storage';
@@ -210,7 +210,6 @@ describe('AllowlistSagaBackend', () => {
     test.each(transitions)('%s rejects a missing id and a lost state guard without changing any rows', async (_name, method, state, transition) => {
         const expected = {
             name:    'StorageError',
-            code:    ErrorCode.STORAGE_ERROR,
             message: `AllowlistSagaBackend.${method}: saga ${pendingName.id} is missing or no longer in state ${state}; not changed`,
             context: { id: pendingName.id },
         };

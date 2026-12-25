@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { ZodError } from 'zod';
 import { mockLogger } from '../../../setup';
-import { ApprovedDraftChangedError, EmailProcessingError, ErrorCode, WildDuckAuthError, WildDuckError } from '@/errors';
+import { ApprovedDraftChangedError, EmailProcessingError, WildDuckAuthError, WildDuckError } from '@/errors';
 import { APPROVED_SEND_CHECK_TIMEOUT_MS, submitApprovedDraft } from '@/integrations/email/approved-send';
 import type { WildDuckMessage } from '@/integrations/email/wildduck-client';
 import { classifyFailure } from '@/services/approved-outbound-action/executor';
@@ -193,14 +193,14 @@ describe('submitApprovedDraft', () => {
         };
 
         test.each([
-            ['a 502 carrying a gateway page', new WildDuckError(`WildDuck API error: 502 Bad Gateway: ${'<html>'.repeat(5000)}`, undefined, { status: 502, kind: 'http', body: 'x' }), 'HTTP 502', { status: 502, kind: 'http' }, 'ambiguous'],
-            ['a 404', new WildDuckError('WildDuck API error: 404 Not Found: gone', undefined, { status: 404, kind: 'http' }), 'HTTP 404', { status: 404, kind: 'http' }, 'ambiguous'],
-            ['a 400', new WildDuckError('WildDuck API error: 400 Bad Request: no', undefined, { status: 400, kind: 'http' }), 'HTTP 400', { status: 400, kind: 'http' }, 'transient'],
-            ['a 429 that says when to ask again', new WildDuckError('WildDuck API error: 429 Error: slow down', undefined, { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }), 'HTTP 429', { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }, 'transient'],
-            ['an http failure with no status', new WildDuckError('WildDuck API error', undefined, { kind: 'http' }), 'HTTP error', { kind: 'http' }, 'ambiguous'],
-            ['an invalid request', new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' }), 'request refused before it was sent', { kind: 'invalid_request' }, 'transient'],
-            ['an unusable response', new WildDuckError('WildDuck: odd answer', undefined, { kind: 'bad_response' }), 'unusable response', { kind: 'bad_response' }, 'ambiguous'],
-            ['a WildDuck timeout', new WildDuckError('WildDuck request timed out', undefined, { kind: 'timeout' }), 'timed out', { kind: 'timeout' }, 'ambiguous'],
+            ['a 502 carrying a gateway page', new WildDuckError(`WildDuck API error: 502 Bad Gateway: ${'<html>'.repeat(5000)}`, { status: 502, kind: 'http', body: 'x' }), 'HTTP 502', { status: 502, kind: 'http' }, 'ambiguous'],
+            ['a 404', new WildDuckError('WildDuck API error: 404 Not Found: gone', { status: 404, kind: 'http' }), 'HTTP 404', { status: 404, kind: 'http' }, 'ambiguous'],
+            ['a 400', new WildDuckError('WildDuck API error: 400 Bad Request: no', { status: 400, kind: 'http' }), 'HTTP 400', { status: 400, kind: 'http' }, 'transient'],
+            ['a 429 that says when to ask again', new WildDuckError('WildDuck API error: 429 Error: slow down', { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }), 'HTTP 429', { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }, 'transient'],
+            ['an http failure with no status', new WildDuckError('WildDuck API error', { kind: 'http' }), 'HTTP error', { kind: 'http' }, 'ambiguous'],
+            ['an invalid request', new WildDuckError('WildDuck: unknown mailbox path: Drafts', { kind: 'invalid_request' }), 'request refused before it was sent', { kind: 'invalid_request' }, 'transient'],
+            ['an unusable response', new WildDuckError('WildDuck: odd answer', { kind: 'bad_response' }), 'unusable response', { kind: 'bad_response' }, 'ambiguous'],
+            ['a WildDuck timeout', new WildDuckError('WildDuck request timed out', { kind: 'timeout' }), 'timed out', { kind: 'timeout' }, 'ambiguous'],
             ['a WildDuck error of no known kind', new WildDuckError('WildDuck: something'), 'WildDuck error', {}, 'ambiguous'],
         ] as const)('turns %s into a short WildDuckError of the same class, status and kind, never submitting', async (_label, thrown, detail, context, failureClass) => {
             failRead(thrown);
@@ -210,20 +210,9 @@ describe('submitApprovedDraft', () => {
             expect(error).toBeInstanceOf(WildDuckError);
             expect(error).not.toBeInstanceOf(WildDuckAuthError);
             expect((error as WildDuckError).message).toBe(`could not read the draft before sending (${detail})`);
-            expect((error as WildDuckError).code).toBe(ErrorCode.WILDDUCK_ERROR);
             expect((error as WildDuckError).context).toEqual(context);
             expect(classifyFailure(error)).toBe(failureClass);
             expect(client.submitMessage).not.toHaveBeenCalled();
-        });
-
-        test('keeps the error code of a WildDuckError that has one of its own', async () => {
-            failRead(new WildDuckError('WildDuck API error: 400 Bad Request', ErrorCode.EMAIL_PROCESSING_ERROR, { status: 400, kind: 'http' }));
-
-            const error = await failure();
-
-            expect(error).toBeInstanceOf(WildDuckError);
-            expect((error as WildDuckError).code).toBe(ErrorCode.EMAIL_PROCESSING_ERROR);
-            expect((error as WildDuckError).message).toBe('could not read the draft before sending (HTTP 400)');
         });
 
         test('turns a refused login into a short WildDuckAuthError, still transient', async () => {
@@ -233,7 +222,6 @@ describe('submitApprovedDraft', () => {
 
             expect(error).toBeInstanceOf(WildDuckAuthError);
             expect((error as WildDuckAuthError).message).toBe('could not read the draft before sending (authentication failed)');
-            expect((error as WildDuckAuthError).code).toBe(ErrorCode.WILDDUCK_AUTH_ERROR);
             expect((error as WildDuckAuthError).context).toEqual({ kind: 'auth' });
             expect(classifyFailure(error)).toBe('transient');
             expect(client.submitMessage).not.toHaveBeenCalled();
@@ -269,7 +257,7 @@ describe('submitApprovedDraft', () => {
         });
 
         test.each([
-            ['the error itself', new WildDuckError('WildDuck API error: 503', undefined, { status: 503, kind: 'http' })],
+            ['the error itself', new WildDuckError('WildDuck API error: 503', { status: 503, kind: 'http' })],
             ['a thrown string', 'socket hang up'],
         ])('logs %s at warn', async (_label, thrown) => {
             failRead(thrown);

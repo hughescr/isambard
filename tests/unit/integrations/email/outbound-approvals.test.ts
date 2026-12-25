@@ -3,7 +3,6 @@ import { inspectCardEditGate } from '../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
 import { withReaderText } from '@/errors';
-import { ErrorCode } from '@/errors/codes';
 import { EmailProcessingError } from '@/errors/email';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { EmailOutboundApprovals, FINGERPRINT_READ_TIMEOUT_MS, emailSendParamsSchema, type EmailOutboundApprovalsDeps } from '@/integrations/email/outbound-approvals';
@@ -28,7 +27,7 @@ function loggedErr(calls: unknown[][]): unknown {
 /** The in-lock read that gets no answer within the timeout must fail as a typed EmailProcessingError. */
 function expectNoAnswerError(err: unknown): void {
     expect(err).toBeInstanceOf(EmailProcessingError);
-    expect(err).toMatchObject({ code: ErrorCode.EMAIL_PROCESSING_ERROR, message: 'no answer within 10s' });
+    expect(err).toMatchObject({ message: 'no answer within 10s' });
 }
 
 function draftWith(metaData?: Record<string, unknown>, extra: Partial<WildDuckMessage> = {}): WildDuckMessage {

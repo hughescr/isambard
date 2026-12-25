@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { DateTime } from 'luxon';
+import { printedError } from '../../../helpers/printed-log';
+import { CaldavError, readerText } from '@/errors';
 import { calendarSortKey, dayOrderMs, displayDay, resolveFloating, resolveToInstant } from '@/integrations/caldav/time-range';
 import { createLocalDate, createLocalDateTime, type CalendarTimeRange } from '@/integrations/caldav/types';
 
@@ -25,12 +27,16 @@ describe('resolveFloating', () => {
         expect(resolveFloating(createLocalDateTime('2026-03-08T01:30:00'), LA).toUTC().toISO()).toBe('2026-03-08T09:30:00.000Z');
     });
 
-    test('resolveFloating rejects an empty display zone name', () => {
-        expect(() => resolveFloating(createLocalDateTime('2026-03-01T09:00:00'), '')).toThrow(new RangeError('Invalid calendar display zone: '));
-    });
-
-    test('resolveFloating rejects an unknown display zone by name', () => {
-        expect(() => resolveFloating(createLocalDateTime('2026-03-01T09:00:00'), 'Not/AZone')).toThrow(new RangeError('Invalid calendar display zone: Not/AZone'));
+    test.each(['', 'not-a-zone/private-calendar-marker'])('resolveFloating rejects the display zone "%s" and names it to the reader, not in the log', (zone) => {
+        let refusal: unknown;
+        try {
+            resolveFloating(createLocalDateTime('2026-03-01T09:00:00'), zone);
+        } catch (error: unknown) {
+            refusal = error;
+        }
+        expect(refusal).toBeInstanceOf(CaldavError);
+        expect(readerText(refusal)).toBe(`Invalid calendar display zone: ${zone}`);
+        expect(printedError(refusal)).toEqual({ name: 'CaldavError', message: 'Invalid calendar display zone' });
     });
 });
 

@@ -14,7 +14,7 @@
  *    `turnId` argument. Those two disagreeing (`'notification'` vs `notification-<ms>`) WAS the
  *    bug: `reduceTurnSynopsis` requires an exact match and silently drops everything else.
  * 2. `conductor.ts` dispatches `spontaneous_turn_opened` before `notifyTurnSubscribers` for an
- *    unbidden turn (`beginSpontaneousTurn`).
+ *    unbidden turn (`openTurn`).
  *    Move the dispatch after the notify and that turn loses its first frame; for the common
  *    one-assistant-frame-then-result shape, that is its ONLY frame and it stays generic.
  *

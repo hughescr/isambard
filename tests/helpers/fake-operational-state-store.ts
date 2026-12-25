@@ -14,8 +14,8 @@ import {
     type OperationalStateStore
 } from '@/storage/operational-state';
 
-type ReadFn = (key: OperationalStateKey, schema: OperationalStateSchema<unknown>) => Promise<OperationalStateRead<unknown>>;
-type ListFn = (owner: OperationalStateOwner, schema: OperationalStateSchema<unknown>) => Promise<unknown[]>;
+type ReadFn = (key: OperationalStateKey, schema: OperationalStateSchema<unknown>) => OperationalStateRead<unknown>;
+type ListFn = (owner: OperationalStateOwner, schema: OperationalStateSchema<unknown>) => unknown[];
 
 export interface FakeOperationalStateStore extends OperationalStateStore {
     read:        OperationalStateStore['read'] & Mock<ReadFn>
@@ -36,16 +36,16 @@ function storageKey(key: OperationalStateKey): string {
 export function createFakeOperationalStateStore(): FakeOperationalStateStore {
     const rows = new Map<string, { key: OperationalStateKey, content: string }>();
 
-    async function read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): Promise<OperationalStateRead<T>> {
+    function read<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): OperationalStateRead<T> {
         const row = rows.get(storageKey(key));
         return row ? decodeOperationalState(row.content, schema) : { status: 'absent' };
     }
 
-    async function put(key: OperationalStateKey, value: unknown): Promise<void> {
+    function put(key: OperationalStateKey, value: unknown): void {
         rows.set(storageKey(key), { key, content: JSON.stringify(value) });
     }
 
-    async function listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): Promise<T[]> {
+    function listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): T[] {
         const matching = [...rows.values()]
             .filter(row => row.key.owner === owner)
             .toSorted((a, b) => a.key.name.localeCompare(b.key.name));

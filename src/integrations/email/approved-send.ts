@@ -36,7 +36,7 @@ function wildDuckFailureDetail({ status, kind }: WildDuckErrorContext): string {
  * A failed pre-send read, re-raised with a short message of Isambard's own: the text for the
  * reader of the original can be WildDuck's whole answer, which would otherwise land in the action
  * row. It keeps
- * what the executor reads — a WildDuckError's class, code, status, kind and retry time,
+ * what the executor reads — a WildDuckError's class, status, kind and retry time,
  * a DOMException's name — so the send is classified and retried as before; anything else (a network
  * failure) becomes an EmailProcessingError, which is classified as ambiguous just as it was.
  */
@@ -44,7 +44,7 @@ function readFailure(err: unknown): Error {
     if(err instanceof WildDuckError) {
         const context: WildDuckErrorContext = { status: err.context?.status, kind: err.context?.kind, retryAtMs: err.context?.retryAtMs };
         const message = readFailedMessage(wildDuckFailureDetail(context));
-        return err instanceof WildDuckAuthError ? new WildDuckAuthError(message, context) : new WildDuckError(message, err.code, context);
+        return err instanceof WildDuckAuthError ? new WildDuckAuthError(message, context) : new WildDuckError(message, context);
     }
     if(err instanceof DOMException) {
         return new DOMException(readFailedMessage(err.name === 'TimeoutError' ? 'timed out' : 'cancelled'), err.name);

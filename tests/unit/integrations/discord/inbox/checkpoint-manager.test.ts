@@ -5,7 +5,7 @@ import { InvariantViolationError } from '@/errors';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
 import { discordChannelCheckpointSchema, type DiscordChannelCheckpoint } from '@/integrations/discord/inbox/types';
 import { createChannelId, createGuildId } from '@/integrations/discord/types';
-import type { OperationalStateKey, OperationalStateStore } from '@/storage/operational-state';
+import type { OperationalStateKey } from '@/storage/operational-state';
 
 describe('CheckpointManager', () => {
     let store: FakeOperationalStateStore;
@@ -18,6 +18,12 @@ describe('CheckpointManager', () => {
 
     function checkpoint(overrides: Partial<DiscordChannelCheckpoint> = {}): DiscordChannelCheckpoint {
         return { service: 'discord', channelId, guildId, lastSeenAt: now, updatedAt: now, ...overrides };
+    }
+
+    function failNextWrite(failure: Error): void {
+        store.put.mockImplementationOnce(() => {
+            throw failure;
+        });
     }
 
     beforeEach(() => {
@@ -79,25 +85,33 @@ describe('CheckpointManager', () => {
         });
     });
 
-    describe('save', () => {
-        test('puts the checkpoint under its channel key exactly once without reading first', async () => {
-            const saved = checkpoint({ lastSeenMessageId: '111222333' });
+    // A throw at the call itself would pass a caller that only has a `.catch`.
+    describe('when the store throws, the call returns a promise that rejects:', () => {
+        const failure = new Error('database is locked');
 
-            await manager.save(saved);
+        test.each<[string, () => Promise<unknown>]>([
+            ['load', () => manager.load(channelId)],
+            ['initializeIfMissing', () => manager.initializeIfMissing(channelId, guildId)],
+            ['updateLastSeen', () => manager.updateLastSeen(channelId, guildId, now, '300')],
+            ['recordRead', () => manager.recordRead(channelId, guildId, '300', now)],
+            ['updateHandled', () => manager.updateHandled(channelId, '300', now)],
+            ['recordReplayed', () => manager.recordReplayed(channelId, '300', now)],
+            ['recordUnreadReported', () => manager.recordUnreadReported(channelId)],
+        ])('%s', async (_name, call) => {
+            store.read.mockImplementationOnce(() => {
+                throw failure;
+            });
 
-            expect(store.put).toHaveBeenCalledTimes(1);
-            expect(store.put).toHaveBeenCalledWith(key, saved);
-            expect(store.read).not.toHaveBeenCalled();
+            await expect(call()).rejects.toBe(failure);
+            expect(store.put).not.toHaveBeenCalled();
         });
 
-        test('overwrites an existing checkpoint with one put', async () => {
-            store.seed(key, checkpoint());
-            const next = checkpoint({ lastSeenAt: '2025-01-24T11:00:00.000Z' });
+        test('listAll', async () => {
+            store.listByOwner.mockImplementationOnce(() => {
+                throw failure;
+            });
 
-            await manager.save(next);
-
-            expect(store.put).toHaveBeenCalledTimes(1);
-            expect(store.stored(key)).toEqual(next);
+            await expect(manager.listAll()).rejects.toBe(failure);
         });
     });
 
@@ -139,33 +153,11 @@ describe('CheckpointManager', () => {
 
         test('does not overwrite a receipt that is recorded while it runs', async () => {
             const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
-            let releaseFirstRead: (() => void) | undefined;
-            const firstReadGate = new Promise<void>((resolve) => {
-                releaseFirstRead = resolve;
-            });
-            let readCount = 0;
-            const gatedManager = new CheckpointManager({
-                store: {
-                    ...store,
-                    read: async (k, schema) => {
-                        const result = await store.read(k, schema);
-                        readCount++;
-                        if(readCount === 1) {
-                            await firstReadGate;
-                        }
-                        return result;
-                    },
-                },
-            });
 
-            const initializing = gatedManager.initializeIfMissing(channelId, guildId);
-            const receiving = gatedManager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, unreadPending: true, oldestAt: '2025-01-17T10:00:00.000Z' });
-            for(let turn = 0; turn < 20; turn += 1) {
-                // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, so an unserialised receipt would finish first
-                await Promise.resolve();
-            }
-            releaseFirstRead!();
-            await Promise.all([initializing, receiving]);
+            await Promise.all([
+                manager.initializeIfMissing(channelId, guildId),
+                manager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, unreadPending: true, oldestAt: '2025-01-17T10:00:00.000Z' }),
+            ]);
 
             expect(store.stored(key)).toMatchObject({ lastSeenAt: now, lastSeenMessageId: '111222333', handled: initial });
         });
@@ -233,7 +225,7 @@ describe('CheckpointManager', () => {
             expect(store.stored(key)).toMatchObject({ lastSeenMessageId: '300' });
         });
 
-        test('decides on the row that an earlier queued write left', async () => {
+        test('decides on the row that an earlier write of the same moment left', async () => {
             store.seed(key, checkpoint({ lastSeenMessageId: '200', handled: { messageId: '200', at: now } }));
 
             const [, result] = await Promise.all([
@@ -419,7 +411,7 @@ describe('CheckpointManager', () => {
             test('one whose write failed does not count as the first', async () => {
                 store.seed(key, checkpoint(answeredTo('100')));
                 const failure = new Error('disk full');
-                store.put.mockRejectedValueOnce(failure);
+                failNextWrite(failure);
                 await expect(manager.updateLastSeen(channelId, guildId, now, '300', receipt)).rejects.toBe(failure);
 
                 const result = await manager.updateLastSeen(channelId, guildId, now, '301', { ...receipt, justBefore: { messageId: '300', at: now } });
@@ -553,38 +545,55 @@ describe('CheckpointManager', () => {
         test('does not lose either field when updateLastSeen and updateHandled interleave for the same channel', async () => {
             store.seed(key, checkpoint());
 
-            // The FIRST read is gated behind a controllable promise so both operations'
-            // read-modify-write cycles are attempted concurrently; the per-channel promise chain
-            // must serialise them instead of interleaving.
-            let releaseFirstRead: (() => void) | undefined;
-            const firstReadGate = new Promise<void>((resolve) => {
-                releaseFirstRead = resolve;
-            });
-            let readCount = 0;
-            const gated: OperationalStateStore = {
-                ...store,
-                read: async (k, schema) => {
-                    readCount++;
-                    if(readCount === 1) {
-                        await firstReadGate;
-                    }
-                    return store.read(k, schema);
-                },
-            };
-            const gatedManager = new CheckpointManager({ store: gated });
-
-            const lastSeenPromise = gatedManager.updateLastSeen(channelId, guildId, '2025-01-24T11:00:00.000Z', '222222222');
-            const handledPromise = gatedManager.updateHandled(channelId, '111222333', '2025-01-24T10:05:00.000Z');
-            releaseFirstRead!();
-
-            const [lastSeenResult, handledResult] = await Promise.all([lastSeenPromise, handledPromise]);
+            const [lastSeenResult, handledResult] = await Promise.all([
+                manager.updateLastSeen(channelId, guildId, '2025-01-24T11:00:00.000Z', '222222222'),
+                manager.updateHandled(channelId, '111222333', '2025-01-24T10:05:00.000Z'),
+            ]);
 
             expect(lastSeenResult.lastSeenAt).toBe('2025-01-24T11:00:00.000Z');
             expect(handledResult.handled).toEqual({ messageId: '111222333', at: '2025-01-24T10:05:00.000Z' });
             // The final write carries both the updated lastSeen and the handled watermark.
             expect(handledResult.lastSeenAt).toBe('2025-01-24T11:00:00.000Z');
             expect(store.stored(key)).toEqual(handledResult);
-            expect(readCount).toBe(2);
+        });
+    });
+
+    // A method that waits between its read and its put loses what another one stores meanwhile.
+    describe('a call has taken effect when it returns, before its promise settles:', () => {
+        const later = '2025-01-24T11:00:00.000Z';
+        const unread = { kind: 'unread' as const, after: { at: now }, through: { messageId: '199', at: now } };
+        const received = { lastSeenMessageId: '200', handled: { messageId: '200', at: now }, unrecovered: [unread] };
+
+        test.each<[string, Partial<DiscordChannelCheckpoint> | undefined, () => Promise<unknown>, Partial<DiscordChannelCheckpoint>]>([
+            ['initializeIfMissing', undefined, () => manager.initializeIfMissing(channelId, guildId, later), { lastSeenAt: later }],
+            ['updateLastSeen', received, () => manager.updateLastSeen(channelId, guildId, later, '300'), { ...received, lastSeenAt: later, lastSeenMessageId: '300' }],
+            ['recordRead', received, () => manager.recordRead(channelId, guildId, '300', later), { ...received, lastSeenAt: later, lastSeenMessageId: '300', handled: { messageId: '300', at: later } }],
+            ['updateHandled', received, () => manager.updateHandled(channelId, '300', later), { ...received, handled: { messageId: '300', at: later } }],
+            ['recordUnreadReported', received, () => manager.recordUnreadReported(channelId), { ...received, unrecovered: undefined }],
+        ])('%s', async (_name, existing, write, expected) => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date(now));
+            if(existing) {
+                store.seed(key, checkpoint(existing));
+            }
+
+            const writing = write();
+            const stored = store.stored(key);
+            await writing;
+
+            expect(stored).toEqual(checkpoint(expected));
+        });
+
+        test('recordReplayed, for the watermark, so that a receipt of the same moment keeps it', async () => {
+            const unanswered = { kind: 'unanswered' as const, after: { messageId: '100', at: now }, through: { messageId: '200', at: now } };
+            store.seed(key, checkpoint({ lastSeenMessageId: '200', handled: { messageId: '100', at: now }, unrecovered: [unanswered] }));
+
+            const [, receipt] = await Promise.all([manager.recordReplayed(channelId, '200', now), manager.updateLastSeen(channelId, guildId, later, '300')]);
+
+            expect(receipt.handled).toEqual({ messageId: '200', at: now });
+            const stored = store.stored(key);
+            expect(stored).toMatchObject({ lastSeenMessageId: '300', handled: { messageId: '200', at: now } });
+            expect(stored).not.toHaveProperty('unrecovered');
         });
     });
 
@@ -629,7 +638,7 @@ describe('CheckpointManager', () => {
             const failure = new Error('disk full');
             const stored = checkpoint({ handled: { messageId: '100', at: now }, unrecovered: [unanswered] });
             store.seed(key, stored);
-            store.put.mockRejectedValueOnce(failure);
+            failNextWrite(failure);
 
             await expect(manager.recordReplayed(channelId, '200', later)).rejects.toBe(failure);
             expect(store.stored(key)).toEqual(stored);
@@ -657,11 +666,11 @@ describe('CheckpointManager', () => {
 
             const failure = new Error('disk full');
             store.seed(key, checkpoint({ unrecovered: [unread] }));
-            store.put.mockRejectedValueOnce(failure);
+            failNextWrite(failure);
             await expect(manager.recordUnreadReported(channelId)).rejects.toBe(failure);
         });
 
-        test('recordUnreadReported waits for an earlier write of the channel', async () => {
+        test('recordUnreadReported keeps what an earlier write of the same moment stored', async () => {
             store.seed(key, checkpoint({ lastSeenMessageId: '200', unrecovered: [unread] }));
 
             await Promise.all([manager.updateLastSeen(channelId, guildId, later, '300'), manager.recordUnreadReported(channelId)]);

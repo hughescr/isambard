@@ -561,7 +561,7 @@ describe('CalDAVClient.getEvents', () => {
             expect(one.uid).toBe('one');
             expect(two.uid).toBe(two.objectId!);
             expect(three.uid).toBe(three.objectId!);
-            expect(first.failed).toEqual([{ uid: expect.any(String), calendarLabel: 'Personal', recurrenceId: undefined, reason: 'RangeError: Invalid timed calendar endpoints' }]);
+            expect(first.failed).toEqual([{ uid: expect.any(String), calendarLabel: 'Personal', recurrenceId: undefined, reason: 'CaldavError: Invalid timed calendar endpoints' }]);
             expect(new Set([one.objectId, two.uid, three.uid, first.failed[0].uid]).size).toBe(4);
         });
 
@@ -797,7 +797,7 @@ describe('CalDAVClient.getEvents', () => {
 
         expect(printedCalls('warn')).toEqual([
             '[WARN] Failed to fetch events from CalDAV server, continuing with partial results '
-            + '{"error":{"name":"CaldavAuthError","code":"CALDAV_AUTH_ERROR","cause":{"name":"TypeError"},"message":"Failed to connect to CalDAV server"},"serverId":"00000000-0000-0000-0000-000000000001"}',
+            + '{"error":{"name":"CaldavAuthError","cause":{"name":"TypeError"},"message":"Failed to connect to CalDAV server"},"serverId":"00000000-0000-0000-0000-000000000001"}',
             '[WARN] {"serverId":"00000000-0000-0000-0000-000000000001","calendars":1} {"0":"Registered calendars are not listed by the CalDAV server; reporting them as unavailable"}',
         ]);
     });

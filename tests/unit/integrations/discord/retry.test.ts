@@ -1,121 +1,28 @@
-/**
- * Tests for Discord Retry Logic
- *
- * Verifies that:
- * - Network errors (ECONNRESET, ETIMEDOUT, ECONNREFUSED) are classified as transient and trigger retry
- * - Rate limit errors (429) are classified as permanent (Discord.js handles internally)
- * - Other Discord errors are classified as permanent (no retry)
- * - retryAsync is properly configured with Discord-specific classifier
- */
-
 import { describe, expect, test, mock } from 'bun:test';
-import { originalWithDiscordRetry as withDiscordRetry, originalClassifyDiscordError as classifyDiscordError } from '../../../setup';
+import { originalWithDiscordRetry as withDiscordRetry } from '../../../setup';
+import { isUnansweredDiscordRequest } from '@/integrations/discord/retry';
 
-describe('classifyDiscordError', () => {
-    // CRITICAL: Must be transient for network errors (also kills network error conditional)
+const lostConnection = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+
+describe('isUnansweredDiscordRequest', () => {
     test.each([
-        { code: 'ECONNRESET', message: 'Connection reset' },
-        { code: 'ETIMEDOUT', message: 'Connection timed out' },
-        { code: 'ECONNREFUSED', message: 'Connection refused' }
-    ])('classifies $code as transient', ({ code, message }) => {
-        const error = new Error(message);
-        (error as NodeJS.ErrnoException).code = code;
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('transient');
-        expect(result.message).toBe(message);
+        ['a lost connection', lostConnection],
+        ['a network error that is no Error', { code: 'ETIMEDOUT' }],
+        ['a request that discord.js gave up', Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })],
+    ])('is true for %s', (_label, error) => {
+        expect(isUnansweredDiscordRequest(error)).toBe(true);
     });
 
-    test('classifies rate limit error as permanent', () => {
-        const error = new Error('rate limit exceeded');
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toContain('rate limit');
-    });
-
-    test('classifies generic Error as permanent', () => {
-        const error = new Error('Generic Discord error');
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('Generic Discord error');
-    });
-
-    test('classifies unknown error type as permanent', () => {
-        const error = 'String error';
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('String error');
-    });
-
-    test('classifies Error with empty message as permanent with default message', () => {
-        const error = new Error('placeholder');
-        error.message = '';
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('Unknown error');
-    });
-
-    test('classifies Error with falsy non-string message as permanent with default message', () => {
-        const error = new Error('placeholder');
-        // Error#message is typed string, but a JS caller can leave any falsy non-string value there;
-        // the guard must treat it as "no usable message" rather than adopting it.
-        Object.defineProperty(error, 'message', { value: null, writable: true });
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('Unknown error');
-    });
-
-    test('classifies empty string error as permanent with default message', () => {
-        const result = classifyDiscordError('');
-
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('Unknown error');
-    });
-
-    test('classifies network error without message as transient with default message', () => {
-        const error = { code: 'ETIMEDOUT' };
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('transient');
-        expect(result.message).toBe('Unknown error');
-    });
-
-    test('classifies AbortError as transient', () => {
-        const error = new Error('The operation was aborted');
-        error.name = 'AbortError';
-
-        const result = classifyDiscordError(error);
-
-        expect(result.category).toBe('transient');
-        expect(result.message).toBe('The operation was aborted');
-    });
-
-    test('classifies non-Error object with AbortError name as permanent', () => {
-        const error = { name: 'AbortError', message: 'not a real Error' };
-        const result = classifyDiscordError(error);
-        expect(result.category).toBe('permanent');
-    });
-
-    test('classifies error without code property as permanent', () => {
-        const error = { message: 'Some error without code' };
-
-        const result = classifyDiscordError(error);
-
-        // Plain objects without Error type result in 'Unknown error' message
-        expect(result.category).toBe('permanent');
-        expect(result.message).toBe('Unknown error');
+    test.each([
+        ['a rate limit', Object.assign(new Error('rate limit exceeded'), { name: 'RateLimitError', status: 429 })],
+        ['a server error', Object.assign(new Error('Internal Server Error'), { status: 500 })],
+        ['any other refusal', new Error('Missing Permissions')],
+        ['an object that is only named AbortError', { name: 'AbortError' }],
+        ['a string', 'AbortError'],
+        ['null', null],
+        ['undefined', undefined],
+    ])('is false for %s', (_label, error) => {
+        expect(isUnansweredDiscordRequest(error)).toBe(false);
     });
 });
 
@@ -129,80 +36,47 @@ describe('withDiscordRetry', () => {
         expect(operation).toHaveBeenCalledTimes(1);
     });
 
-    test('retries transient network error (ECONNRESET)', async () => {
-        const networkError = new Error('Connection reset');
-        (networkError as NodeJS.ErrnoException).code = 'ECONNRESET';
-
+    test('repeats an unanswered request after the backoff', async () => {
         const operation = mock()
-            .mockRejectedValueOnce(networkError)
+            .mockRejectedValueOnce(lostConnection)
             .mockResolvedValueOnce('success');
+        const sleep = mock().mockResolvedValue(undefined);
 
-        const mockSleep = mock().mockResolvedValue(undefined);
-
-        const result = await withDiscordRetry(operation, {
-            deps: { sleep: mockSleep },
-        });
+        const result = await withDiscordRetry(operation, { policy: { jitterFraction: 0 }, deps: { sleep } });
 
         expect(result).toBe('success');
         expect(operation).toHaveBeenCalledTimes(2);
-        expect(mockSleep).toHaveBeenCalledTimes(1);
+        expect(sleep.mock.calls).toEqual([[1000]]);
     });
 
-    test('does NOT retry rate limit error (permanent)', async () => {
-        const rateLimitError = new Error('rate limit exceeded');
-        const operation = mock().mockRejectedValue(rateLimitError);
+    test('throws the error after three attempts by default', async () => {
+        const operation = mock().mockRejectedValue(lostConnection);
+        const sleep = mock().mockResolvedValue(undefined);
 
-        await expect(withDiscordRetry(operation)).rejects.toThrow('rate limit exceeded');
-
-        expect(operation).toHaveBeenCalledTimes(1); // No retry
-    });
-
-    test('exhausts retries on repeated transient failures', async () => {
-        const networkError = new Error('Connection reset');
-        (networkError as NodeJS.ErrnoException).code = 'ECONNRESET';
-
-        const operation = mock().mockRejectedValue(networkError);
-
-        const mockSleep = mock().mockResolvedValue(undefined);
-
-        await expect(
-            withDiscordRetry(operation, {
-                policy: { maxAttempts: 3 },
-                deps:   { sleep: mockSleep },
-            })
-        ).rejects.toThrow('Connection reset');
+        await expect(withDiscordRetry(operation, { deps: { sleep } })).rejects.toBe(lostConnection);
 
         expect(operation).toHaveBeenCalledTimes(3);
-        expect(mockSleep).toHaveBeenCalledTimes(2);
+        expect(sleep).toHaveBeenCalledTimes(2);
     });
 
     test('uses custom retry policy', async () => {
-        const networkError = new Error('Timeout');
-        (networkError as NodeJS.ErrnoException).code = 'ETIMEDOUT';
+        const operation = mock().mockRejectedValue(lostConnection);
+        const sleep = mock().mockResolvedValue(undefined);
 
-        const operation = mock().mockRejectedValue(networkError);
+        await expect(withDiscordRetry(operation, {
+            policy: { maxAttempts: 4, baseDelayMs: 2000, jitterFraction: 0 },
+            deps:   { sleep },
+        })).rejects.toBe(lostConnection);
 
-        const mockSleep = mock().mockResolvedValue(undefined);
-
-        await expect(
-            withDiscordRetry(operation, {
-                policy: {
-                    maxAttempts: 5,
-                    baseDelayMs: 2000,
-                },
-                deps: { sleep: mockSleep },
-            })
-        ).rejects.toThrow('Timeout');
-
-        expect(operation).toHaveBeenCalledTimes(5); // Custom maxAttempts
+        expect(sleep.mock.calls).toEqual([[2000], [4000], [8000]]);
     });
 
-    test('does NOT retry generic Discord error', async () => {
-        const genericError = new Error('Invalid channel ID');
-        const operation = mock().mockRejectedValue(genericError);
+    test.each(['rate limit exceeded', 'Invalid channel ID'])('does not repeat a refusal: %s', async (message) => {
+        const refusal = new Error(message);
+        const operation = mock().mockRejectedValue(refusal);
 
-        await expect(withDiscordRetry(operation)).rejects.toThrow('Invalid channel ID');
+        await expect(withDiscordRetry(operation)).rejects.toBe(refusal);
 
-        expect(operation).toHaveBeenCalledTimes(1); // No retry
+        expect(operation).toHaveBeenCalledTimes(1);
     });
 });

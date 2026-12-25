@@ -121,7 +121,7 @@ describe('bsky-dm-poller', () => {
         listConversations
             .mockImplementationOnce(async () => ({ conversations: [newer] }))
             .mockImplementationOnce(async () => ({ conversations: [newer, older] }));
-        store.put.mockImplementationOnce(async () => {
+        store.put.mockImplementationOnce(() => {
             throw new Error('database is locked');
         });
         const poller = createBskyDmPoller(options);
@@ -174,7 +174,7 @@ describe('bsky-dm-poller', () => {
 
     it('logs a failed save after an accepted notice, and offers the batch again on the next tick', async () => {
         const saveError = new Error('database is locked');
-        store.put.mockImplementationOnce(async () => {
+        store.put.mockImplementationOnce(() => {
             throw saveError;
         });
         const poller = createBskyDmPoller(options);
@@ -241,7 +241,10 @@ describe('bsky-dm-poller', () => {
         const poller = createBskyDmPoller(options);
         poller.start();
         jest.advanceTimersByTime(2000);
-        const close = mock(() => undefined);
+        let seenAtClose: unknown;
+        const close = mock(() => {
+            seenAtClose = seenIds();
+        });
         const stopping = Promise.resolve(poller.stop()).then(close);
         jest.advanceTimersByTime(1000);
         last.resolve();
@@ -249,15 +252,11 @@ describe('bsky-dm-poller', () => {
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(notify).toHaveBeenCalledTimes(1);
         expect(close).not.toHaveBeenCalled();
-        const write = Promise.withResolvers<void>();
-        store.put.mockImplementationOnce(() => write.promise);
         first.resolve();
-        await flushMicrotasks();
-        expect(notify).toHaveBeenCalledTimes(2);
-        expect(close).not.toHaveBeenCalled();
-        write.resolve();
         await stopping;
+        expect(notify).toHaveBeenCalledTimes(2);
         expect(close).toHaveBeenCalledTimes(1);
+        expect(seenAtClose).toEqual(['msg-last', 'msg-first']);
         // A completed poll must not remain in the next join, even behind a stuck sibling.
         const join = jest.spyOn(Promise, 'all');
         await poller.stop();

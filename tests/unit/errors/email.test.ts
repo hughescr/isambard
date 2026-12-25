@@ -1,31 +1,7 @@
 import { describe, test, expect } from 'bun:test';
-import { IsambardError } from '@/errors/base';
-import { ErrorCode } from '@/errors/codes';
-import { ApprovedDraftChangedError, EmailError, EmailPreviewError } from '@/errors/email';
-
-describe('ApprovedDraftChangedError', () => {
-    test('is an EmailError with its own name and code, and no context', () => {
-        const error = new ApprovedDraftChangedError('the draft no longer matches what was approved');
-        expect(error).toBeInstanceOf(EmailError);
-        expect(error).toBeInstanceOf(IsambardError);
-        expect(error.name).toBe('ApprovedDraftChangedError');
-        expect(error.code).toBe(ErrorCode.APPROVED_DRAFT_CHANGED);
-        expect(String(error.code)).toBe('APPROVED_DRAFT_CHANGED');
-        expect(error.message).toBe('the draft no longer matches what was approved');
-        expect(error.context).toBeUndefined();
-    });
-});
+import { EmailPreviewError } from '@/errors/email';
 
 describe('EmailPreviewError', () => {
-    test('is an EmailError with its own name and code', () => {
-        const error = new EmailPreviewError('preview failed');
-        expect(error).toBeInstanceOf(EmailError);
-        expect(error).toBeInstanceOf(IsambardError);
-        expect(error.name).toBe('EmailPreviewError');
-        expect(error.code).toBe(ErrorCode.EMAIL_PREVIEW_ERROR);
-        expect(error.message).toBe('preview failed');
-    });
-
     test('has no cause unless one is given', () => {
         expect('cause' in new EmailPreviewError('preview failed')).toBe(false);
     });

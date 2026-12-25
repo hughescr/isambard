@@ -13,11 +13,6 @@ export {
     type PresenceConfig
 } from './types.js';
 
-export {
-    PresenceError,
-    StatusGenerationError
-} from '@/errors';
-
 export { createActiveStatusGenerator } from './status-generator-active.js';
 export { createIdleStatusGenerator, type IdlePhrase, type IdleStatusGeneratorDeps } from './status-generator-idle.js';
 export { PresenceManager, type PresenceManagerDeps } from './manager.js';

@@ -219,8 +219,7 @@ export interface RunConductorInboxInitParams {
  * {@link submitMergedBootEnvelope} — unread overview, events since the journal-derived
  * `lastKnownAt` mark, recovery's lost tasks, and separate lists of replies this boot sent or
  * queued again — submitted with a turn or appended without one per the envelope's own contract
- * (see `buildCatchupEnvelope`'s doc). The boot sequence's own `submitCatchUp` callback is
- * therefore a no-op here: the merged envelope subsumes it.
+ * (see `buildCatchupEnvelope`'s doc).
  *
  * Perch's `triggerOnStartup` test mode means perch handles everything this boot: recovery
  * (undelivered redelivery, replay, the gate opening) still runs unconditionally below so a crash
@@ -481,12 +480,6 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
             deliver:         deliverUndelivered,
             replayUnhandled: () => inboxManager.replayUnhandled(),
             submitReplay,
-            // R1: the catch-up envelope is now built as ONE merged boot envelope after this
-            // sequence resolves (see submitMergedBootEnvelope) — this callback is a deliberate
-            // no-op so the boot sequence's own conditional call does not also submit a second,
-            // narrower catch-up-only envelope.
-            submitCatchUp:   () => Promise.resolve(),
-            unreadCount:     () => (skipCatchUp ? 0 : inboxManager.getUnreadOverview().totalUnread),
             ingressGate,
         });
 
@@ -515,67 +508,25 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     }
 }
 
-/**
- * Parameters for setting up inbox and catch-up functionality.
- */
-interface SetupInboxParams {
-    inboxManager:    InboxManager
-    readyClient:     Client
-    perchConfig:     PerchConfig | undefined
+/** Parameters for {@link setupInboxAndCatchUp}. */
+interface SetupInboxParams extends RunConductorInboxInitParams {
     /** Optional health registry — when provided, catch-up defers until Discord is online. */
     healthRegistry?: ServiceHealthRegistry
-
-    /** The long-lived conversation conductor's own boot-time recovery/replay/catch-up sequence — see {@link runConductorInboxInit}. */
-    conversationConductor: Conductor
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.recoveryRuntime` doc. */
-    recoveryRuntime:       BootRecoveryRuntime
-    responseRouter:        ResponseRouter
-    ingressGate:           IngressGate<Message>
-    discordCapability:     DiscordCapability
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.contextPolicy` doc (R1). */
-    contextPolicy?:        ContextPolicy
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.bootEventsWindowMs` doc (R1). */
-    bootEventsWindowMs?:   number
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.bootLostTasks` doc (R1). */
-    bootLostTasks?:        string[]
-    /** Forwarded verbatim to {@link runConductorInboxInit} — see its own `RunConductorInboxInitParams.timeHeader` doc (session-peers block 4). */
-    timeHeader?:           TimeHeaderProvider
 }
 
 /**
- * Sets up inbox and catch-up functionality.
- * Initializes inbox, loads unread messages, and starts catch-up if needed.
+ * Runs {@link runConductorInboxInit} once Discord is online, and logs its failure.
  *
- * @param params - Configuration for inbox setup
+ * @param params See {@link SetupInboxParams}.
  * @returns A promise settling once inbox initialization finishes — including the deferred
  * discord-online path, when Discord was not yet available at call time.
  */
-export function setupInboxAndCatchUp(params: SetupInboxParams): Promise<void> {
-    const {
-        inboxManager,
-        readyClient,
-        perchConfig,
-        healthRegistry,
-        conversationConductor,
-        recoveryRuntime,
-        responseRouter,
-        ingressGate,
-        discordCapability,
-        contextPolicy,
-        bootEventsWindowMs,
-        bootLostTasks,
-        timeHeader,
-    } = params;
-
+export function setupInboxAndCatchUp({ healthRegistry, ...initParams }: SetupInboxParams): Promise<void> {
     async function runInboxInit(): Promise<void> {
         try {
             logger.info({ msg: 'Starting inbox initialization...' });
 
-            await runConductorInboxInit({
-                inboxManager, readyClient, perchConfig, ingressGate,
-                conversationConductor, recoveryRuntime, responseRouter, discordCapability,
-                contextPolicy, bootEventsWindowMs, bootLostTasks, timeHeader,
-            });
+            await runConductorInboxInit(initParams);
         } catch (error) {
             logger.warn({
                 error,

@@ -14,7 +14,7 @@ import { BskyError, EmailProcessingError, WildDuckAuthError, WildDuckError, with
 import { printedCalls } from '../../helpers/printed-log';
 import { mockLogger } from '../../setup';
 
-const httpError = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream body`, undefined, { status, kind: 'http' });
+const httpError = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream body`, { status, kind: 'http' });
 
 test('distinguishes a missing message from another WildDuck HTTP failure', () => {
     expect(isNotFound(httpError(404))).toBe(true);
@@ -40,7 +40,7 @@ describe('classifyEmailToolError', () => {
     });
 
     test('reads the status from the error\'s context, never its message', () => {
-        expect(classifyEmailToolError(new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 500, kind: 'http' }))).toBe('unavailable');
+        expect(classifyEmailToolError(new WildDuckError('WildDuck API error: 404 Not Found', { status: 500, kind: 'http' }))).toBe('unavailable');
         expect(classifyEmailToolError(new WildDuckError('WildDuck API error: 404 Not Found'))).toBe('unavailable');
     });
 
@@ -56,7 +56,7 @@ describe('classifyEmailToolError', () => {
         ['auth', 'unavailable'],
         ['http', 'unavailable'],
     ] as const)('a status-less WildDuckError of kind %s is %s', (kind, code) => {
-        expect(classifyEmailToolError(new WildDuckError('detail', undefined, { kind }))).toBe(code);
+        expect(classifyEmailToolError(new WildDuckError('detail', { kind }))).toBe(code);
     });
 
     test.each([
@@ -64,7 +64,7 @@ describe('classifyEmailToolError', () => {
         [429, 'refused'],
         [500, 'unavailable'],
     ] as const)('a login answered with HTTP %i is %s, so it never says that the message is missing', (status, code) => {
-        expect(classifyEmailToolError(new WildDuckError('detail', undefined, { status, kind: 'auth' }))).toBe(code);
+        expect(classifyEmailToolError(new WildDuckError('detail', { status, kind: 'auth' }))).toBe(code);
     });
 
     test('a WildDuckError with no context is unavailable', () => {
@@ -72,7 +72,7 @@ describe('classifyEmailToolError', () => {
     });
 
     test('a status on another service\'s error is not read as WildDuck\'s', () => {
-        expect(classifyEmailToolError(new BskyError('not found', undefined, { status: 404 }))).toBe('unavailable');
+        expect(classifyEmailToolError(new BskyError('not found', { status: 404 }))).toBe('unavailable');
     });
 
     test('a request deadline (a TimeoutError) is timeout; any other abort, network failure or throwable is unavailable', () => {
@@ -94,12 +94,12 @@ describe('failureDetail', () => {
         [404],
         [503],
     ])('a WildDuckError with status %i is logged by that status', (status) => {
-        expect(failureDetail(new WildDuckError('detail', undefined, { status, kind: 'http' }))).toEqual({ status });
+        expect(failureDetail(new WildDuckError('detail', { status, kind: 'http' }))).toEqual({ status });
     });
 
     test('a status-less WildDuckError, another service\'s error and any other failure are logged by name, never by message', () => {
-        expect(failureDetail(new WildDuckError('secret body', undefined, { kind: 'timeout' }))).toEqual({ errorName: 'WildDuckError' });
-        expect(failureDetail(new BskyError('secret body', undefined, { status: 404 }))).toEqual({ errorName: 'BskyError' });
+        expect(failureDetail(new WildDuckError('secret body', { kind: 'timeout' }))).toEqual({ errorName: 'WildDuckError' });
+        expect(failureDetail(new BskyError('secret body', { status: 404 }))).toEqual({ errorName: 'BskyError' });
         expect(failureDetail(new TypeError('fetch failed'))).toEqual({ errorName: 'TypeError' });
         expect(failureDetail('thrown text')).toEqual({ errorName: 'string' });
     });
@@ -178,7 +178,7 @@ describe('recordEmailToolFailure', () => {
     });
 
     test('logs no status or kind from another service\'s error context', () => {
-        const error = new BskyError('not found', undefined, { status: 404, kind: 'http' });
+        const error = new BskyError('not found', { status: 404, kind: 'http' });
         recordEmailToolFailure('searchEmail', error, () => 'r3');
 
         expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'searchEmail', code: 'unavailable', reference: 'r3', error, msg: 'Email tool failed' });

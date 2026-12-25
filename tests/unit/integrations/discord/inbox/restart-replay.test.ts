@@ -151,7 +151,9 @@ describe('messages found again after a restart', () => {
             }),
             config:          { maxCatchUpMessages },
             channelRegistry: {
-                getChannelsToSearch:       () => registered.map(channelId => ({ channelId, channelName: `#${channelId}`, guildId, isMuted: false })),
+                getChannelsToSearch:       () => registered.map(channelId => ({ channelId, channelName: 'Unknown', guildId, isMuted: false })),
+                // As the real one: a name comes from the Discord client, which knows a channel once it was looked up.
+                channelName:               (channelId: ChannelId) => (registered.includes(channelId) && channelRequests.includes(channelId) ? `name-of-${channelId}` : undefined),
                 processesOrdinaryMessages: async (channelId: ChannelId, isDM: boolean) => isDM || !muted.has(channelId),
             } as unknown as ChannelRegistryManager,
         });
@@ -192,6 +194,28 @@ describe('messages found again after a restart', () => {
         await receive(inbox, interrupted);
 
         expect(await replayedIds()).toEqual([interrupted.id]);
+    });
+
+    test('unread and replayed messages show the name of their channel after a start, before any live message', async () => {
+        const [unanswered, missed] = [post(0), post(5000)];
+        await receive(start(), unanswered);
+        discord.push(missed);
+
+        const restarted = start();
+        const replayed = await restarted.replayUnhandled();
+        await restarted.loadUnread();
+
+        expect(replayed.map(({ id, channelName }) => [id, channelName])).toEqual([[unanswered.id, `name-of-${general}`]]);
+        expect(restarted.getChannelMessages(general).map(({ id, channelName }) => [id, channelName])).toEqual([[missed.id, `name-of-${general}`]]);
+        expect(restarted.getUnreadOverview()).toEqual({ totalUnread: 1, channels: [{ channelId: general, channelName: `name-of-${general}`, messageCount: 1 }] });
+    });
+
+    test('a replayed message shows the id of a channel that the registry does not know', async () => {
+        await receive(start(), post(0, { channelId: other }));
+
+        const replayed = await start().replayUnhandled();
+
+        expect(replayed.map(({ channelName }) => channelName)).toEqual([other]);
     });
 
     test('no summary is made of the missed messages beyond the limit, by the replay or by the unread load', async () => {

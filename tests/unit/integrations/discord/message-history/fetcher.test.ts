@@ -2,7 +2,6 @@ import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
 import type { Client, TextChannel, Message, Collection, User } from 'discord.js';
 import { mockWithDiscordRetry } from '../../../../setup';
 import { readerText } from '@/errors';
-import { ErrorCode } from '@/errors/codes';
 import {
     createMessageFetcher,
     ChannelNotAccessibleError,
@@ -896,25 +895,6 @@ describe('createMessageFetcher', () => {
             const result = await resultPromise;
             expect(result).toHaveLength(6);
         });
-    });
-});
-
-describe('ChannelNotAccessibleError', () => {
-    test('should store channel ID and have correct error code', () => {
-        const error = new ChannelNotAccessibleError('123456789012345678');
-        expect(error).toBeInstanceOf(Error);
-        expect(error.context.channelId).toBe('123456789012345678');
-        expect(error.code).toBe(ErrorCode.CHANNEL_NOT_ACCESSIBLE);
-    });
-});
-
-describe('MessageFetchError', () => {
-    test('should store channel ID and reason with correct error code', () => {
-        const error = new MessageFetchError('123456789012345678', 'Network timeout');
-        expect(error).toBeInstanceOf(Error);
-        expect(error.context.channelId).toBe('123456789012345678');
-        expect(readerText(error)).toBe('Failed to fetch messages from channel 123456789012345678: Network timeout');
-        expect(error.code).toBe(ErrorCode.MESSAGE_FETCH_ERROR);
     });
 });
 

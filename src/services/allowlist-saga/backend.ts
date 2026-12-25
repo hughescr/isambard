@@ -8,7 +8,7 @@ import {
     type PendingNameAllowlistSaga,
     type PendingReviewAllowlistSaga
 } from './types';
-import { ErrorCode, StorageError } from '@/errors';
+import { StorageError } from '@/errors';
 import { expiresAt, immediateTransaction, type PersonId } from '@/storage';
 import { tryParseJson } from '@/utils';
 
@@ -93,7 +93,6 @@ export class AllowlistSagaBackend {
         if(changes === 0) {
             throw new StorageError(
                 `AllowlistSagaBackend.${method}: saga ${row.id} is missing or no longer in state ${expected}; not changed`,
-                ErrorCode.STORAGE_ERROR,
                 { id: row.id }
             );
         }

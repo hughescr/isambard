@@ -1,9 +1,19 @@
 import { z } from 'zod';
 
-export type ErrorCategory = 'transient' | 'permanent' | 'rate_limited';
+/**
+ * Decides about a failed operation: `undefined` for "do not repeat it", or the least number of
+ * milliseconds to wait before the next attempt. A longer backoff of the loop wins, so
+ * {@link AFTER_BACKOFF} is the answer when the service names no time.
+ */
+export type RepeatAfter = (error: unknown) => number | undefined;
 
+/** The answer of a {@link RepeatAfter} for "repeat it after the usual backoff". */
+// Stryker disable next-line llm,NumberLiteralValue: retryAsync takes the larger of this and the backoff, which is >= 50 for any schema-valid policy (baseDelayMs >= 100, jitterFraction <= 0.5, maxDelayMs >= 1000), so 0, 1 and -1 are indistinguishable
+export const AFTER_BACKOFF = 0;
+
+/** What the conductor asks about a failed turn; it treats `transient` and `rate_limited` alike. */
 export interface ErrorClassification {
-    category:      ErrorCategory
+    category:      'transient' | 'permanent' | 'rate_limited'
     retryAfterMs?: number
     message:       string
 }
@@ -22,5 +32,3 @@ export const retryPolicySchema = z.object({
 });
 
 export type RetryPolicy = z.infer<typeof retryPolicySchema>;
-
-export type ErrorClassifier = (error: unknown) => ErrorClassification;

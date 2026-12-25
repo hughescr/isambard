@@ -288,7 +288,7 @@ describe('createInboundPreviewHandler', () => {
         test('logs a WildDuck failure as its class and upstream status, never the response body its message carries', async () => {
             const h = harness();
             h.getMessage.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 500 Server Error: secret-upstream-body', undefined, { status: 500, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 500 Server Error: secret-upstream-body', { status: 500, kind: 'http' });
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}`)))).toBe(502);
@@ -455,7 +455,7 @@ describe('createInboundPreviewHandler', () => {
         test('logs a WildDuck failure while reading the full message as its class and upstream status only', async () => {
             const h = harness();
             h.getFullMessage.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 502 secret-upstream-body', undefined, { status: 502, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 502 secret-upstream-body', { status: 502, kind: 'http' });
             });
 
             expect(await summarise(await h.handle(get(`/i/review/42/${TOKEN}`)))).toEqual(failure);
@@ -602,7 +602,7 @@ describe('createInboundPreviewHandler', () => {
         test('logs a WildDuck stream failure as its class and upstream status, never its message', async () => {
             const h = harness();
             h.openStream.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 503 secret-upstream-body', undefined, { status: 503, kind: 'http' });
+                throw new WildDuckError('WildDuck API error: 503 secret-upstream-body', { status: 503, kind: 'http' });
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}/a/ATT00001`)))).toBe(502);

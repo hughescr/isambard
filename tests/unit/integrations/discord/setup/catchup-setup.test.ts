@@ -8,7 +8,6 @@
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import type { Client } from 'discord.js';
-import * as agentModule from '@/agent';
 import { systemClock, type BootRecoveryRuntime, type SendOutcome } from '@/agent';
 import { createChannelId } from '@/agent/types';
 import { createBootRecoveryRuntime } from '@/app/runtime';
@@ -396,7 +395,7 @@ describe('runConductorInboxInit', () => {
 
     test('a rejected recovery load opens the ingress gate once through the backstop and never runs the boot sequence', async () => {
         const ingressGate = makeFakeIngressGate();
-        const runBoot = mock(async () => ({ replayedCount: 0, catchUpSubmitted: false }));
+        const runBoot = mock(async () => ({ replayedCount: 0 }));
         const recoveryRuntime = { loadRecovery: mock(() => Promise.reject(new Error('journal unavailable'))), runBoot } as unknown as BootRecoveryRuntime;
 
         await expect(runConductorInboxInit(conductorParams({ ingressGate: ingressGate as never, recoveryRuntime }))).rejects.toThrow('journal unavailable');
@@ -409,7 +408,7 @@ describe('runConductorInboxInit', () => {
     test('runs the runtime boot sequence exactly once, with this adapter\'s gate and without supplying a journal', async () => {
         const ingressGate = makeFakeIngressGate();
         const recovery = { lostTasks: [], undelivered: [], deliveredEnvelopeIds: [], lastSessionId: undefined };
-        const runBoot = mock(async (_params: Record<string, unknown>) => ({ replayedCount: 0, catchUpSubmitted: false }));
+        const runBoot = mock(async (_params: Record<string, unknown>) => ({ replayedCount: 0 }));
         const recoveryRuntime = { loadRecovery: mock(async () => ({ recovery, knownAt: undefined })), runBoot } as unknown as BootRecoveryRuntime;
 
         await runConductorInboxInit(conductorParams({ ingressGate: ingressGate as never, recoveryRuntime }));
@@ -835,35 +834,6 @@ describe('runConductorInboxInit', () => {
         expect(envelope.text.match(/alice: hi/g)).toHaveLength(1);
         expect(envelope.text.match(/alice: again/g)).toHaveLength(1);
         expect(envelope.text).toContain('messageIds=[100, 150]');
-    });
-
-    test('forces runBootSequence\'s unreadCount callback to 0 when perch testMode skips catch-up, regardless of actual unread mail', async () => {
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const runBootSequenceSpy = spyOn(agentModule, 'runBootSequence');
-        spies.push(runBootSequenceSpy);
-        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 7, channels: [{ channelId: 'c1' }] })) });
-
-        await runConductorInboxInit(conductorParams({
-            inboxManager: inboxManager as never,
-            perchConfig:  { testMode: { triggerOnStartup: true } } as never,
-        }));
-
-        expect(runBootSequenceSpy).toHaveBeenCalledTimes(1);
-        const [params] = runBootSequenceSpy.mock.calls[0] as unknown as [{ unreadCount: () => number }];
-        expect(params.unreadCount()).toBe(0);
-    });
-
-    test('feeds runBootSequence\'s unreadCount callback the real unread total when catch-up is not skipped', async () => {
-        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
-        const runBootSequenceSpy = spyOn(agentModule, 'runBootSequence');
-        spies.push(runBootSequenceSpy);
-        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 7, channels: [{ channelId: 'c1' }] })) });
-
-        await runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never }));
-
-        expect(runBootSequenceSpy).toHaveBeenCalledTimes(1);
-        const [params] = runBootSequenceSpy.mock.calls[0] as unknown as [{ unreadCount: () => number }];
-        expect(params.unreadCount()).toBe(7);
     });
 
     test('opens the ingress gate with exactly the replayed message ids', async () => {

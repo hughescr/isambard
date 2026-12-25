@@ -1093,12 +1093,14 @@ describe('an application whose bot becomes ready', () => {
     test('52 direct messages that arrive while the session opens are all submitted, in order, although the first turn is interrupted', async () => {
         await build();
         const session = await startOpening();
-        const received = jest.spyOn(InboxManager.prototype, 'updateChannelMetadata');
+        const received = jest.spyOn(InboxManager.prototype, 'recordActivity');
         const sent = Array.from({ length: 52 }, (_, index) => `item-${index + 1}.`);
         for(const text of sent) {
             discord.say(text);
         }
-        await until('all messages wait at the gate', () => received.mock.calls.length === 52, 0);
+        await until('all messages are received', () => received.mock.calls.length === 52, 0);
+        // The gate gets a message just after its receipt.
+        await settle();
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
         await sessionsAttached();
@@ -1197,7 +1199,7 @@ describe('an application whose bot becomes ready', () => {
 
         await rebuild(withPerch);
         const next = await becomeReadyWithPerch();
-        expect(await answerAll(next.conversation)).toEqual(isAnswered ? [] : [expect.stringContaining('The roses are out')]);
+        expect(await answerAll(next.conversation)).toEqual(isAnswered ? [] : [expect.stringMatching(/#garden .*The roses are out/s)]);
         expect(prompts(next.perch)).toEqual([]);
     });
 

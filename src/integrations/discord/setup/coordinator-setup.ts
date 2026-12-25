@@ -1,6 +1,5 @@
 import { logger } from '@hughescr/logger';
 import type { Message } from 'discord.js';
-import pLimit from 'p-limit';
 import type { DiscordCapability } from '../capability';
 import type { ResponseRouter } from '../channel-registry';
 import type { InboxManager } from '../inbox';
@@ -97,25 +96,6 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         responseRouter, discordCapability,
         conversationConductor, contextPolicy, envelopeProvider, contextBuilder, inboxManager,
     } = params;
-    const limitWatermarkWrites = pLimit(3);
-    const watermarkTails = new Map<string, Promise<void>>();
-
-    function recordHandledInChannelOrder(manager: InboxManager, channelId: string, message: Message): Promise<void> {
-        // Wait outside the concurrency limit so a queued write cannot occupy a permit.
-        const previous = watermarkTails.get(channelId) ?? Promise.resolve();
-        const write = previous.then(() => limitWatermarkWrites(() => manager.recordHandled(
-            createChannelId(channelId), message.id, message.createdAt.toISOString()
-        )));
-        // The queue tail always settles successfully; the caller observes the write outcome.
-        const settledTail = Promise.allSettled([write]).then(() => {
-            if(watermarkTails.get(channelId) === settledTail) {
-                watermarkTails.delete(channelId);
-            }
-            return undefined;
-        });
-        watermarkTails.set(channelId, settledTail);
-        return write;
-    }
 
     async function deliverAndMark(
         response: string,
@@ -146,15 +126,16 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         }
 
         // A settled response advances each channel's watermark even when delivery queued or skipped.
+        // The writes need no order here: the coordinator starts a channel's next turn only after this
+        // one is recorded, and CheckpointManager.updateHandled never moves a watermark back.
         if(inboxManager) {
-            const newestByChannel = [...newestMessagePerChannel(batch)];
-            const outcomes = await Promise.allSettled(newestByChannel.map(([channelId, newestMessage]) =>
-                recordHandledInChannelOrder(inboxManager, channelId, newestMessage)));
-            for(const [index, outcome] of outcomes.entries()) {
-                if(outcome.status === 'rejected') {
-                    logger.warn({ err: outcome.reason, channelId: newestByChannel[index]![0], msg: 'Failed to record handled watermark' });
+            await Promise.all([...newestMessagePerChannel(batch)].map(async ([channelId, message]) => {
+                try {
+                    await inboxManager.recordHandled(createChannelId(channelId), message.id, message.createdAt.toISOString());
+                } catch (err) {
+                    logger.warn({ err, channelId, msg: 'Failed to record handled watermark' });
                 }
-            }
+            }));
         }
     }
 

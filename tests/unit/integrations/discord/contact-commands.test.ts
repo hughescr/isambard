@@ -162,132 +162,31 @@ function controlledPromise<T>(): { promise: Promise<T>, start: () => void, start
 // ---------------------------------------------------------------------------
 
 describe('buildContactCommand()', () => {
-    test('returns a command with name "contact"', () => {
-        const cmd  = buildContactCommand();
-        const json = cmd.toJSON();
-        expect(json.name).toBe('contact');
+    test('registers /contact for guild installs in guilds, bot DMs, and private channels', () => {
+        const { name, description, contexts, integration_types, options } = buildContactCommand().toJSON();
+
+        expect({ name, description, contexts, integration_types }).toEqual({
+            name:              'contact',
+            description:       'Manage the contacts address book',
+            contexts:          [0, 1, 2],
+            integration_types: [0],
+        });
+        expect(options?.map(option => option.name)).toEqual(['add', 'link', 'unlink', 'list', 'show', 'edit', 'delete']);
     });
 
-    test('returns a command with correct description', () => {
-        const cmd  = buildContactCommand();
-        const json = cmd.toJSON();
-        expect(json.description).toBe('Manage the contacts address book');
-    });
+    test.each<{ subcommand: string, fields: [name: string, required: boolean, minLength?: number][] }>([
+        { subcommand: 'add', fields: [['name', true], ['discord', false], ['email', false], ['bsky', false], ['nickname', false], ['notes', false]] },
+        { subcommand: 'link', fields: [['person', true], ['platform', true], ['id', true]] },
+        { subcommand: 'unlink', fields: [['person', true], ['platform', true], ['id', true]] },
+        { subcommand: 'list', fields: [] },
+        { subcommand: 'show', fields: [['person', true]] },
+        { subcommand: 'edit', fields: [['person', true], ['name', false, 1], ['notes', false, 0]] },
+        { subcommand: 'delete', fields: [['person', true]] },
+    ])('publishes the fields and requirements for /contact $subcommand', ({ subcommand, fields }) => {
+        const option = buildContactCommand().toJSON().options?.find(entry => entry.name === subcommand);
+        const form = option as { options?: { name: string, required?: boolean, min_length?: number }[] } | undefined;
 
-    test('has add, link, unlink, list, show, edit, and delete subcommands', () => {
-        const cmd          = buildContactCommand();
-        const json         = cmd.toJSON();
-        const subcommands  = json.options ?? [];
-        const names        = subcommands.map((s: { name: string }) => s.name);
-        expect(names).toContain('add');
-        expect(names).toContain('link');
-        expect(names).toContain('unlink');
-        expect(names).toContain('list');
-        expect(names).toContain('show');
-        expect(names).toContain('edit');
-        expect(names).toContain('delete');
-    });
-
-    test('preserves the required and optional fields in each contact command form', () => {
-        const options = buildContactCommand().toJSON().options as { name: string, options?: { name: string, required?: boolean }[] }[];
-        const command = (name: string) => options.find(option => option.name === name)!;
-        const required = (subcommand: string, option: string) => command(subcommand).options!.find(entry => entry.name === option)!.required;
-
-        expect(required('add', 'name')).toBe(true);
-        expect(required('add', 'discord')).toBe(false);
-        expect(required('link', 'person')).toBe(true);
-        expect(required('link', 'platform')).toBe(true);
-        expect(required('link', 'id')).toBe(true);
-        expect(required('unlink', 'person')).toBe(true);
-        expect(required('unlink', 'platform')).toBe(true);
-        expect(required('unlink', 'id')).toBe(true);
-    });
-
-    test('edit subcommand has required person option and optional name and notes options', () => {
-        const cmd        = buildContactCommand();
-        const json       = cmd.toJSON();
-        const editCmd    = (json.options ?? []).find((o: { name: string }) => o.name === 'edit');
-        expect(editCmd).toBeDefined();
-        const editOptions: { name: string, required?: boolean, min_length?: number }[] = (editCmd as { options?: { name: string, required?: boolean, min_length?: number }[] }).options ?? [];
-        const personOpt = editOptions.find(o => o.name === 'person');
-        expect(personOpt).toBeDefined();
-        expect(personOpt?.required).toBe(true);
-        const nameOpt = editOptions.find(o => o.name === 'name');
-        expect(nameOpt).toBeDefined();
-        expect(nameOpt?.required).toBeFalsy();
-        expect(nameOpt?.min_length).toBe(1);
-        const notesOpt = editOptions.find(o => o.name === 'notes');
-        expect(notesOpt).toBeDefined();
-        expect(notesOpt?.required).toBeFalsy();
-        expect(notesOpt?.min_length).toBe(0);
-    });
-
-    test('delete subcommand has required person option', () => {
-        const cmd       = buildContactCommand();
-        const json      = cmd.toJSON();
-        const deleteCmd = (json.options ?? []).find((o: { name: string }) => o.name === 'delete');
-        expect(deleteCmd).toBeDefined();
-        const deleteOptions: { name: string, required?: boolean }[] = (deleteCmd as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const personOpt = deleteOptions.find(o => o.name === 'person');
-        expect(personOpt).toBeDefined();
-        expect(personOpt?.required).toBe(true);
-    });
-
-    test('add subcommand has required name option', () => {
-        const cmd    = buildContactCommand();
-        const json   = cmd.toJSON();
-        const addCmd = (json.options ?? []).find((o: { name: string }) => o.name === 'add');
-        expect(addCmd).toBeDefined();
-        const addOptions: { name: string, required?: boolean }[] = (addCmd as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const nameOpt = addOptions.find(o => o.name === 'name');
-        expect(nameOpt).toBeDefined();
-        expect(nameOpt?.required).toBe(true);
-    });
-
-    test('add subcommand has optional discord, email, bsky, nickname, notes options', () => {
-        const cmd    = buildContactCommand();
-        const json   = cmd.toJSON();
-        const addCmd = (json.options ?? []).find((o: { name: string }) => o.name === 'add');
-        const addOptions: { name: string, required?: boolean }[] = (addCmd as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        for(const optName of ['discord', 'email', 'bsky', 'nickname', 'notes']) {
-            const opt = addOptions.find(o => o.name === optName);
-            expect(opt).toBeDefined();
-            expect(opt?.required).toBeFalsy();
-        }
-    });
-
-    test('link subcommand has required person, platform, id options', () => {
-        const cmd     = buildContactCommand();
-        const json    = cmd.toJSON();
-        const linkCmd = (json.options ?? []).find((o: { name: string }) => o.name === 'link');
-        const linkOptions: { name: string, required?: boolean }[] = (linkCmd as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        for(const optName of ['person', 'platform', 'id']) {
-            const opt = linkOptions.find(o => o.name === optName);
-            expect(opt).toBeDefined();
-            expect(opt?.required).toBe(true);
-        }
-    });
-
-    test('show subcommand has required person option', () => {
-        const cmd     = buildContactCommand();
-        const json    = cmd.toJSON();
-        const showCmd = (json.options ?? []).find((o: { name: string }) => o.name === 'show');
-        const showOptions: { name: string, required?: boolean }[] = (showCmd as { options?: { name: string, required?: boolean }[] }).options ?? [];
-        const personOpt = showOptions.find(o => o.name === 'person');
-        expect(personOpt).toBeDefined();
-        expect(personOpt?.required).toBe(true);
-    });
-
-    test('sets contexts to Guild, BotDM, and PrivateChannel', () => {
-        const cmd  = buildContactCommand();
-        const json = cmd.toJSON();
-        expect(json.contexts).toEqual([0, 1, 2]);
-    });
-
-    test('sets integration types to GuildInstall only', () => {
-        const cmd  = buildContactCommand();
-        const json = cmd.toJSON();
-        expect(json.integration_types).toEqual([0]);
+        expect(form?.options?.map(({ name, required, min_length }) => (min_length === undefined ? [name, required] : [name, required, min_length]))).toEqual(fields);
     });
 });
 

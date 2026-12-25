@@ -584,12 +584,10 @@ describe('createBootRecoveryRuntime', () => {
             deliver:         mock(async () => undefined),
             replayUnhandled: async () => [{ id: 'm-1' }],
             submitReplay:    mock(async () => new Set(['m-1'])),
-            submitCatchUp:   mock(async () => undefined),
-            unreadCount:     () => 0,
             ingressGate,
         });
 
-        expect(result).toEqual({ replayedCount: 1, catchUpSubmitted: false });
+        expect(result).toEqual({ replayedCount: 1 });
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledWith(new Set(['m-1']));
         expect(logger.info).toHaveBeenNthCalledWith(1, { redeliveryAttemptCount: 0, replayedCount: 1, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
