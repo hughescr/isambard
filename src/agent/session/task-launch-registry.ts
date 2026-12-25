@@ -44,6 +44,14 @@ export interface TaskLaunch {
     launchedAt:   Date
 }
 
+/** What the notice of a task's end says. */
+export interface TaskWake {
+    taskId:      string
+    toolUseId:   string
+    summary:     string
+    outputFile?: string
+}
+
 /** Dependencies and configuration for {@link createTaskLaunchRegistry}. */
 export interface CreateTaskLaunchRegistryParams {
     /** When given, {@link TaskLaunchRegistry.record} also appends a `task_launched` row — omitted, `record` only updates the in-memory registry. */

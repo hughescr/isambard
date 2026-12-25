@@ -135,7 +135,8 @@ export function createTaskLaunchHooks(params: CreateTaskLaunchHooksParams): Part
                             const taskId = parsed.taskId;
                             // Stryker disable next-line llm: parseTaskNotification rejects an empty/missing toolUseId before returning an object, so `parsed.toolUseId ?? ''` is unreachable
                             const toolUseId = parsed.toolUseId;
-                            conductor.adoptWakeTurn({ taskId, toolUseId, summary: extractSummary(promptInput.prompt) });
+                            const outputFile = /<output-file>(.+?)<\/output-file>/.exec(promptInput.prompt)?.[1];
+                            conductor.adoptWakeTurn({ taskId, toolUseId, summary: extractSummary(promptInput.prompt), outputFile });
                         } catch (error) {
                             logger.warn({ error }, 'task-launch UserPromptSubmit hook failed');
                         }

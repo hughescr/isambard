@@ -138,8 +138,9 @@ export interface DiscordQueryEnvelope extends EnvelopeBase {
 }
 
 /**
- * A `task` envelope, synthesized when the conductor adopts an SDK wake (R2): its channel and
- * author come from the task's launch record, and are absent when none was found.
+ * A `task` envelope, synthesized when the conductor adopts an SDK wake (R2) or asks for a task's
+ * report (#263): its channel and author come from the task's launch record, and are absent when
+ * none was found.
  */
 export interface TaskQueryEnvelope extends EnvelopeBase {
     mode:       'query'

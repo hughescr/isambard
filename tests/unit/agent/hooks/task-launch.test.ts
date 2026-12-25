@@ -336,6 +336,15 @@ describe('createTaskLaunchHooks', () => {
             expect(h.adoptWakeTurn).toHaveBeenCalledWith({ taskId: 'agent-X', toolUseId: 'tool-T', summary: 'BG-AGENT-DONE' });
         });
 
+        it('passes on the output file that the notice names', async () => {
+            const h = build();
+            const fn = getHook(h.hooks, 'UserPromptSubmit');
+
+            await fn(userPromptSubmitInput({ prompt: '<task-notification>\n<task-id>agent-X</task-id>\n<tool-use-id>tool-T</tool-use-id>\n<output-file>/tmp/a.output</output-file>\ndone\n</task-notification>' }), undefined, { signal: makeSignal() });
+
+            expect(h.adoptWakeTurn).toHaveBeenCalledWith({ taskId: 'agent-X', toolUseId: 'tool-T', summary: 'done', outputFile: '/tmp/a.output' });
+        });
+
         it('caps the summary at 500 characters', async () => {
             const h = build();
             const fn = getHook(h.hooks, 'UserPromptSubmit');

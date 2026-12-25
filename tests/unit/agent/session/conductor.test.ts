@@ -18,12 +18,15 @@ import { createCostCeiling } from '@/agent/session/cost-ceiling';
 import { buildCompactEnvelope } from '@/agent/session/envelope';
 import { createLedgerStore, type LedgerEvent, type LedgerStore } from '@/agent/session/ledger';
 import { computeRecovery } from '@/agent/session/recovery';
-import { createTaskLaunchRegistry } from '@/agent/session/task-launch-registry';
+import { createTaskLaunchRegistry, type TaskLaunch } from '@/agent/session/task-launch-registry';
 import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, JournalEntry, QueryEnvelope, SessionQueryFn, TaskFinishedOutcome } from '@/agent/session/types';
 import { createChannelId, createUserId } from '@/agent/types';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
 import { ResponseUnavailableError, SessionError } from '@/errors';
+import type { DiscordCapability } from '@/integrations/discord/capability';
+import { ResponseRouter } from '@/integrations/discord/channel-registry';
+import { createWakeTurnDelivery } from '@/integrations/discord/setup/wake-delivery';
 import { composeTaskBoards } from '@/integrations/discord/task-board/compose';
 import { renderTaskBoardEmbed } from '@/integrations/discord/task-board/render';
 import type { ErrorClassification, RetryPolicy } from '@/utils';
@@ -6642,6 +6645,11 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.taskNotification('completed', ids));
         }
 
+        /** For a test in which no question for the task's report may follow: the channel of the task is not known. */
+        function channelUnknown(): Partial<CreateConductorParams> {
+            return { taskLaunches: createTaskLaunchRegistry() };
+        }
+
         async function openWithEndedTask(overrides: Partial<CreateConductorParams> = {}): Promise<TaskHarness> {
             const registry = createTaskLaunchRegistry();
             registry.record({
@@ -6929,7 +6937,7 @@ describe('createConductor', () => {
             });
 
             it('an empty result that names the message ends its turn and the compaction, also with the origin of a task', async () => {
-                const { h, reply, message } = await humanBehindTask();
+                const { h, reply, message } = await humanBehindTask(channelUnknown());
                 h.conductor.compactionStarted('auto');
 
                 h.instances[0].emit({ ...handedOn, ...frames.echoOf(message) });
@@ -7254,7 +7262,7 @@ describe('createConductor', () => {
         });
 
         it('a message answered inside the task\'s turn: the one result ends both, and the task\'s announcement is forgotten', async () => {
-            const { h, settled, envelope, reply, message } = await humanBehindTask();
+            const { h, settled, envelope, reply, message } = await humanBehindTask(channelUnknown());
             h.instances[0].emit(frames.assistantText('both', frames.echoOf(message)));
 
             h.instances[0].emit(frames.resultSuccess({
@@ -7274,7 +7282,7 @@ describe('createConductor', () => {
         });
 
         it('a message whose result names no task still ends the announcement that ran ahead of it', async () => {
-            const { h, reply, message } = await humanBehindTask();
+            const { h, reply, message } = await humanBehindTask(channelUnknown());
             h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
             await reply;
 
@@ -7384,7 +7392,7 @@ describe('createConductor', () => {
         });
 
         it('a result with neither an id nor the origin of a task or an agent ends the current turn', async () => {
-            const { h, reply } = await humanBehindTask();
+            const { h, reply } = await humanBehindTask(channelUnknown());
 
             h.instances[0].emit(frames.resultInterrupted({ origin: { kind: 'human' } }));
 
@@ -7794,7 +7802,7 @@ describe('createConductor', () => {
             }
 
             it('is not taken for the next turn that the SDK starts, and holds no requested reopen', async () => {
-                const { h, settled } = await openWithEndedTask();
+                const { h, settled } = await openWithEndedTask(channelUnknown());
                 await noticeInsideTurn(h);
 
                 h.instances[0].emit(frames.assistantText('something else'));
@@ -7946,6 +7954,8 @@ describe('createConductor', () => {
             it('gets its reply after all when a result with its run comes later', async () => {
                 const { h, settled } = await openWithEndedTask();
                 await noticeInsideTurn(h);
+                h.instances[0].emit(frames.init('sess-1'));
+                await flush();
                 h.clock.advance(20 * 60 * 1000);
                 h.instances[0].emit(frames.assistantText('about the task'));
                 await flush();
@@ -8045,6 +8055,565 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a2')));
             await flush();
             expect(settled).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('a task whose notice was put into a turn that was not for its channel (#263)', () => {
+        const other = createChannelId('chan-1');
+        const channelOf = { a: createChannelId('chan-a'), b: createChannelId('chan-b') };
+        const author = createUserId('user-launch');
+        /** How long the host still waits for the task's own turn when nothing happens. */
+        const SETTLE_MS = 5000;
+
+        interface ReportHarness {
+            h:    Harness
+            /** What went out to Discord: the channel and the text. */
+            sent: [string, string][]
+        }
+
+        /** An open session in which task a and task b, each of its own channel, are running; its reports go out through the real delivery. */
+        async function openWithTasks(launch: Partial<TaskLaunch> = {}): Promise<ReportHarness> {
+            const registry = createTaskLaunchRegistry();
+            for(const id of ['a', 'b'] as const) {
+                registry.record({
+                    taskId: `task-${id}`, toolUseId: `tool-${id}`, toolName: 'Bash', envelopeId: `launch-${id}`, kind: 'discord', channelId: channelOf[id], authorId: author, description: `Index the photos of ${id}`, launchedAt: new Date(0), ...launch,
+                });
+            }
+            const sent: [string, string][] = [];
+            const settled = jest.fn<NonNullable<CreateConductorParams['onWakeTurnSettled']>>();
+            const h = build({ taskLaunches: registry, onWakeTurnSettled: settled });
+            settled.mockImplementation(createWakeTurnDelivery({
+                conductor:         h.conductor,
+                responseRouter:    new ResponseRouter({ manager: { wellKnownChannelId: () => createChannelId('chan-fallback') } as never }),
+                discordCapability: {
+                    sendText: async (channelId: string, text: string) => {
+                        sent.push([channelId, text]);
+                        return { status: 'sent', messageIds: ['m1'], chunkCount: 1 };
+                    },
+                } as unknown as DiscordCapability,
+                logger: h.logger,
+            }));
+            await openWith(h);
+            for(const id of ['a', 'b']) {
+                h.instances[0].emit(frames.taskStarted({ task_id: `task-${id}`, run_id: `run-${id}`, tool_use_id: `tool-${id}` }));
+            }
+            await flush();
+            return { h, sent };
+        }
+
+        /** The task ends: the SDK's frame. The hook for its notice comes later, see {@link announce}. */
+        function endTask(h: Harness, id: 'a' | 'b'): void {
+            h.instances.at(-1)!.emit(frames.taskNotification('completed', { task_id: `task-${id}`, run_id: `run-${id}`, tool_use_id: `tool-${id}` }));
+        }
+
+        function announce(h: Harness, id: 'a' | 'b'): void {
+            h.conductor.adoptWakeTurn({ taskId: `task-${id}`, toolUseId: `tool-${id}`, summary: `<status>completed</status>\nphotos of ${id}`, outputFile: `/tmp/${id}.output` });
+        }
+
+        function say(h: Harness, channelId = other): Promise<TurnResult> {
+            return h.conductor.submit(discordEnvelope({ channelId }), { priority: 'urgent', requestingChannelId: channelId });
+        }
+
+        function prompts(h: Harness): SDKUserMessage[] {
+            return turnPrompts(h.instances.at(-1)!);
+        }
+
+        function texts(h: Harness): string[] {
+            return prompts(h).map(({ message }) => (message.content as { text: string }[])[0].text);
+        }
+
+        /** The prompts that ask for a report. */
+        function questions(h: Harness): string[] {
+            return texts(h).filter(text => text.startsWith('[TASK REPORT'));
+        }
+
+        /** The SDK runs a whole turn for the latest prompt of the host. */
+        async function answer(h: Harness, text: string): Promise<void> {
+            const message = prompts(h).at(-1)!;
+            const session = h.instances.at(-1)!;
+            session.emit({ ...frames.init('sess-1'), ...frames.echoOf(message) });
+            session.emit(frames.assistantText(text, frames.echoOf(message)));
+            session.emit(frames.resultSuccess({ result: text, origin: { kind: 'human' }, ...frames.echoOf(message) }));
+            await flush();
+            await flush();
+        }
+
+        /** The time runs out in which the task's own turn could still come. */
+        async function waitOut(h: Harness): Promise<void> {
+            h.clock.advance(SETTLE_MS);
+            await flush();
+        }
+
+        /** The order of the frames when a task ends while a turn is in a tool call: the notice comes with the end of the call, and the turn's own result is the only one. */
+        async function noticeInTurnOf(h: Harness, channelId = other): Promise<void> {
+            const reply = say(h, channelId);
+            await flush();
+            const message = prompts(h).at(-1)!;
+            h.instances[0].emit({ ...frames.init('sess-1'), ...frames.echoOf(message) });
+            h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-host', frames.echoOf(message)));
+            endTask(h, 'a');
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.assistantText('for the other channel'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'for the other channel', origin: { kind: 'human' }, ...frames.echoOf(message) }));
+            await flush();
+            await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'for the other channel' });
+        }
+
+        it('asks once for the report, in a turn of the channel that started the task, and delivers the answer there', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            h.clock.advance(SETTLE_MS - 1);
+            await flush();
+            expect(questions(h)).toEqual([]);
+
+            h.clock.advance(1);
+            await flush();
+            expect(prompts(h)).toHaveLength(2);
+            expect(prompts(h)[1].shouldQuery).toBe(true);
+            expect(texts(h)[1]).toBe([
+                '[TASK REPORT · channelId=chan-a · taskId=task-a]',
+                'Background work that you started from this channel has ended, but its notice came during a turn that was not for this channel, so the host has delivered no report of it here.',
+                '[Task]\nIndex the photos of a\nOutput file: /tmp/a.output\n<status>completed</status>\nphotos of a',
+                'Your reply to this message goes to this channel. Report only what this channel does not know yet. If there is nothing new to report, reply with exactly @@NO_RESPONSE@@.',
+            ].join('\n\n'));
+            const { turn } = h.conductor.status();
+            expect(turn).toEqual({ kind: 'task', channelId: channelOf.a, authorId: author, envelopeId: expect.any(String) });
+
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+            const rows = h.journal.entries().filter(entry => 'envelopeId' in entry && entry.envelopeId === turn?.envelopeId);
+            expect(rows.map(({ type }) => type)).toEqual(['envelope_submitted', 'turn_completed', 'response_delivered']);
+            expect(rows[0]).toMatchObject({ kind: 'task', channelId: channelOf.a });
+            expect(computeRecovery(rows.slice(0, 2)).undelivered).toEqual([
+                { envelopeId: turn!.envelopeId!, envelopeKind: 'task', channelId: channelOf.a, responseText: 'The photos are indexed.' },
+            ]);
+
+            h.clock.advance(SETTLE_MS * 10);
+            await answer(h, 'nobody asked');
+            expect(questions(h)).toHaveLength(1);
+        });
+
+        it('sends nothing when the answer is the no-response marker', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            h.clock.advance(SETTLE_MS);
+            await flush();
+
+            await answer(h, '@@NO_RESPONSE@@');
+
+            expect(questions(h)).toHaveLength(1);
+            expect(sent).toEqual([]);
+        });
+
+        it('leaves out what it does not know of the task', async () => {
+            const { h } = await openWithTasks({ description: undefined, authorId: undefined });
+            const reply = say(h);
+            await flush();
+            const message = prompts(h).at(-1)!;
+            h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-host', frames.echoOf(message)));
+            await flush();
+            h.conductor.adoptWakeTurn({ taskId: 'task-a', toolUseId: 'tool-a', summary: 'photos of a' });
+            h.instances[0].emit(frames.assistantText('hello'));
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
+            await reply;
+            h.clock.advance(SETTLE_MS);
+            await flush();
+
+            expect(texts(h)[1]).toContain('\n\n[Task]\nphotos of a\n\n');
+        });
+
+        it('asks only once when more turns end meanwhile', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            for(const text of ['hello', 'hello again']) {
+                void say(h);
+                // eslint-disable-next-line no-await-in-loop -- one turn follows the other
+                await flush();
+                // eslint-disable-next-line no-await-in-loop -- one turn follows the other
+                await answer(h, text);
+            }
+            expect(questions(h)).toEqual([]);
+
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            await answer(h, 'The photos are indexed.');
+            h.clock.advance(SETTLE_MS * 10);
+            await flush();
+            expect(questions(h)).toHaveLength(1);
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('waits behind the people who already wait', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            void say(h);
+            void h.conductor.submit(catchupEnvelope({ text: 'waits already' }), { priority: 'normal' });
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            void h.conductor.submit(discordEnvelope({ channelId: channelOf.b, text: 'a person' }), { priority: 'urgent', requestingChannelId: channelOf.b });
+            await flush();
+            await answer(h, 'first');
+            expect(texts(h).at(-1)).toBe('a person');
+            await answer(h, 'second');
+            expect(texts(h).at(-1)).toBe('waits already');
+            await answer(h, 'third');
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        /** Lets every wait run out and a further turn end, so that a question would have been asked. */
+        async function expectNoQuestion(h: Harness): Promise<void> {
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            expect(questions(h)).toEqual([]);
+            void say(h);
+            await flush();
+            await answer(h, 'hello');
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            expect(questions(h)).toEqual([]);
+        }
+
+        it('asks nothing when the turn that took the notice was for the same channel', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h, channelOf.a);
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([]);
+        });
+
+        it.each([
+            ['the task was started without a channel', { channelId: undefined }],
+            ['a perch slot started the task', { kind: 'perch', channelId: undefined, authorId: undefined }],
+            ['nobody recorded the start of the task', { taskId: 'task-x', toolUseId: 'tool-x' }],
+        ] satisfies [string, Partial<TaskLaunch>][])('asks nothing when %s', async (_name, launch) => {
+            const { h, sent } = await openWithTasks(launch);
+            await noticeInTurnOf(h);
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([]);
+        });
+
+        it.each([
+            ['before', false],
+            ['after', true],
+        ])('delivers only the report of the task\'s own turn when that turn comes after all, its first text %s the wait has run out', async (_name, late) => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            h.instances[0].emit(frames.init('sess-1'));
+            if(!late) {
+                h.instances[0].emit(frames.assistantText('indexed'));
+            }
+            await flush();
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            h.instances[0].emit(frames.assistantText('indexed'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'The photos are indexed.', ...frames.taskOrigin('run-a') }));
+            await flush();
+            await flush();
+
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+            await expectNoQuestion(h);
+            expect(sent).toHaveLength(1);
+        });
+
+        /** The SDK has started the turn of task a; it takes in the message that `say` pushed, at its first tool call, and ends with one result for both. */
+        async function messageIntoTaskTurn(h: Harness): Promise<void> {
+            const message = prompts(h).at(-1)!;
+            announce(h, 'a');
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantToolUse('Read', {}, 'tool-read'));
+            await flush();
+            h.instances[0].emit(frames.assistantText('both', frames.echoOf(message)));
+            h.instances[0].emit(frames.resultSuccess({ result: 'both', ...frames.taskOrigin('run-a'), ...frames.echoOf(message) }));
+            await flush();
+            await flush();
+            expect(h.conductor.status()).toMatchObject({ turn: null, turnAhead: null });
+        }
+
+        it('asks when a message for another channel, sent as the task ended, was put into the task\'s turn', async () => {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            await flush();
+            const reply = say(h);
+            await flush();
+            await messageIntoTaskTurn(h);
+
+            await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'both' });
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('asks when a message that waited while the task ended was put into the task\'s turn', async () => {
+            const { h, sent } = await openWithTasks();
+            void say(h, channelOf.b);
+            await flush();
+            const [first] = prompts(h);
+            h.instances[0].emit(frames.assistantText('first', frames.echoOf(first)));
+            endTask(h, 'a');
+            await flush();
+            const reply = say(h);
+            h.instances[0].emit(frames.resultSuccess({ result: 'first', ...frames.echoOf(first) }));
+            await flush();
+            await flush();
+            await messageIntoTaskTurn(h);
+
+            await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'both' });
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('asks nothing when the message that was put into the task\'s turn was for the same channel', async () => {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            await flush();
+            void say(h, channelOf.a);
+            await flush();
+            await messageIntoTaskTurn(h);
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([]);
+        });
+
+        /** Two tasks that end together: the notice of b comes after the first tool call in the turn of a, which ends for both. */
+        async function secondNoticeInFirstTurn(launch: Partial<TaskLaunch> = {}): Promise<ReportHarness> {
+            const { h, sent } = await openWithTasks(launch);
+            endTask(h, 'a');
+            endTask(h, 'b');
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantToolUse('Read', {}, 'tool-read'));
+            await flush();
+            announce(h, 'b');
+            h.instances[0].emit(frames.assistantText('both'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-a') }));
+            await flush();
+            await flush();
+            return { h, sent };
+        }
+
+        it('asks for the report of a second task whose notice was put into the turn of a first one of another channel', async () => {
+            const { h, sent } = await secondNoticeInFirstTurn();
+            expect(sent).toEqual([[channelOf.a, 'Both are indexed.']]);
+
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            expect(questions(h)).toHaveLength(1);
+            expect(questions(h)[0]).toContain('channelId=chan-b · taskId=task-b');
+            await answer(h, 'The photos of b are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'Both are indexed.'], [channelOf.b, 'The photos of b are indexed.']]);
+        });
+
+        it('asks nothing when both tasks are of the same channel', async () => {
+            const { h, sent } = await secondNoticeInFirstTurn({ channelId: channelOf.a });
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([[channelOf.a, 'Both are indexed.']]);
+        });
+
+        it.each([
+            ['asks for it when the second is of another channel', {}, 1],
+            ['asks nothing when the second is of the same channel', { channelId: channelOf.a }, 0],
+        ] satisfies [string, Partial<TaskLaunch>, number][])('of two tasks that ended together, the SDK handed the notice of the first on to the turn of the second: %s', async (_name: string, launch: Partial<TaskLaunch>, asked: number) => {
+            const { h, sent } = await openWithTasks(launch);
+            endTask(h, 'a');
+            endTask(h, 'b');
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') }));
+            await flush();
+            announce(h, 'b');
+            h.instances[0].emit(frames.assistantText('both'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-b') }));
+            await flush();
+            await flush();
+            expect(sent).toEqual([[launch.channelId ?? channelOf.b, 'Both are indexed.']]);
+
+            h.clock.advance(SETTLE_MS);
+            await flush();
+            expect(questions(h)).toHaveLength(asked);
+        });
+
+        it.each([
+            ['asks when that turn is of another channel', {}, 1],
+            ['asks nothing when that turn is of the same channel', { channelId: channelOf.a }, 0],
+        ] satisfies [string, Partial<TaskLaunch>, number][])('a notice was put into a task\'s turn that runs ahead of a message: %s', async (_name, launch, asked) => {
+            const { h } = await openWithTasks(launch);
+            endTask(h, 'a');
+            await flush();
+            const reply = say(h);
+            await flush();
+            announce(h, 'a');
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantToolUse('Read', {}, 'tool-read'));
+            endTask(h, 'b');
+            await flush();
+            announce(h, 'b');
+            h.instances[0].emit(frames.assistantText('both'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-a') }));
+            await flush();
+            await answer(h, 'hello');
+            await expect(reply).resolves.toMatchObject({ response: 'hello' });
+
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(asked);
+        });
+
+        it('asks for nothing on behalf of a peer\'s message that was put into a person\'s turn', async () => {
+            const { h, sent } = await openWithTasks();
+            void say(h);
+            await flush();
+            h.conductor.adoptPeerTurn(peerEnvelope());
+            h.instances[0].emit(frames.assistantText('for the peer'));
+            await flush();
+            await answer(h, 'hello');
+
+            await expectNoQuestion(h);
+            expect(sent).toEqual([]);
+        });
+
+        it('asks nothing once the shutdown has begun, and leaves no timer behind', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            const stopped = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 60_000 });
+            await flushShutdown();
+            await stopped;
+
+            expect(h.clock.pending()).toBe(0);
+            expect(questions(h)).toEqual([]);
+            expect(sent).toEqual([]);
+        });
+
+        it('leaves no timer behind when the turn that took the notice ends during the shutdown', async () => {
+            const { h } = await openWithTasks();
+            void say(h);
+            await flush();
+            const [message] = prompts(h);
+            h.instances[0].emit(frames.assistantText('hel', frames.echoOf(message)));
+            await flush();
+            announce(h, 'a');
+            const stopped = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 60_000 });
+            h.instances[0].emit(frames.assistantText('hello'));
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
+            await flushShutdown();
+            await stopped;
+
+            expect(h.clock.pending()).toBe(0);
+            expect(questions(h)).toEqual([]);
+        });
+
+        it('a question that still waits when the shutdown begins is given up', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await waitOut(h);
+            const stopped = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 60_000 });
+            await answer(h, 'caught up');
+            await flushShutdown();
+            await stopped;
+
+            expect(questions(h)).toEqual([]);
+            expect(sent).toEqual([]);
+        });
+
+        it.each([
+            ['before the question is asked', false, false],
+            ['while the question waits', true, true],
+            ['before the question is answered', false, true],
+        ])('a crash %s: the replacement session gets the question, and its answer is delivered once', async (_name, behindOther, late) => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            if(behindOther) {
+                void h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            }
+            if(late) {
+                await waitOut(h);
+            }
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            if(behindOther) {
+                expect(questions(h)).toEqual([]);
+                await answer(h, 'caught up');
+            }
+            await waitOut(h);
+
+            expect(questions(h)).toHaveLength(1);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        it('asks once for a notice that seemed to go into a person\'s turn, but was handed on to the turn of a second task', async () => {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            endTask(h, 'b');
+            const reply = say(h);
+            await flush();
+            const [message] = prompts(h);
+            h.instances[0].emit(frames.assistantText('hel', frames.echoOf(message)));
+            await flush();
+            // Both hook calls overtake the last text of the person's turn.
+            announce(h, 'a');
+            announce(h, 'b');
+            h.instances[0].emit(frames.assistantText('hello'));
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
+            await reply;
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') }));
+            h.instances[0].emit(frames.resultSuccess({ result: 'Both are indexed.', ...frames.taskOrigin('run-b') }));
+            await flush();
+            await flush();
+            expect(sent).toEqual([[channelOf.b, 'Both are indexed.']]);
+
+            await waitOut(h);
+            await answer(h, 'The photos of a are indexed.');
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            expect(sent.slice(1)).toEqual([[channelOf.a, 'The photos of a are indexed.']]);
+        });
+
+        /** Interrupts the running turn of a task for a person who has waited long enough. */
+        async function interruptForPerson(h: Harness): Promise<void> {
+            void say(h);
+            await flush();
+            h.clock.advance(DEFAULT_CONFIG.humanWaitTargetMs);
+            h.instances[0].resolveInterrupt();
+            h.instances[0].emit(frames.resultInterrupted());
+            await flush();
+            await flush();
+        }
+
+        it('asks again after a task\'s turn that was interrupted for a person who waited, and after that person', async () => {
+            const { h, sent } = await openWithTasks();
+            endTask(h, 'a');
+            announce(h, 'a');
+            h.instances[0].emit(frames.assistantText('I have looked at half'));
+            await flush();
+            await interruptForPerson(h);
+            expect(prompts(h)).toHaveLength(1);
+            expect(questions(h)).toEqual([]);
+            await answer(h, 'hello');
+
+            await waitOut(h);
+            const [question] = questions(h);
+            expect(question).toContain('has ended, but your turn about it was interrupted because a person was waiting, so the host has delivered no report of it here.');
+            expect(question).toContain('\n\n[RESUME NOTE]\n\n[You were composing this response:]\nI have looked at half\n\nYour reply');
+            const message = prompts(h).at(-1)!;
+            h.instances[0].emit(frames.assistantText('now three quarters', frames.echoOf(message)));
+            await flush();
+            await interruptForPerson(h);
+            await answer(h, 'hello again');
+            await waitOut(h);
+            expect(questions(h)).toHaveLength(2);
+            await answer(h, 'The photos are indexed.');
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
         });
     });
 
