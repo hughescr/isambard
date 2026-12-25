@@ -854,6 +854,30 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         }));
     });
 
+    test.each([
+        ['with a user name and password, for one user', null, 'https://alice:marker-secret@caldav.example.com/'],
+        ['with a user name and password, for everyone', 'shared', 'https://alice:marker-secret@caldav.example.com/'],
+        ['that is not a URL', null, 'https://alice:marker-secret'],
+        ['of another protocol', null, 'alice:marker-secret@caldav.example.com/'],
+    ])('refuses a server URL %s, and neither repeats, logs nor uses it', async (_name, group, serverUrl) => {
+        const logMethods = Object.values(mockLogger);
+        for(const method of logMethods) {
+            method.mockClear();
+        }
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, group, 'add-server', {
+            server_url: serverUrl, username: 'alice', password: 'typed-password', description: 'Work',
+        });
+
+        await expectHandlerToWaitForReply(() => handler.handle(asChatInput), editReply, {
+            content: 'The server URL must be an http or https address without a user name or password in it. Use the username and password options for those.',
+        });
+
+        expect(editReply).toHaveBeenCalledTimes(1);
+        // Nothing at any level, so the URL is in no log line.
+        expect(logMethods.flatMap(method => method.mock.calls)).toEqual([]);
+        expect(mockCaldav.discoverCalendars).not.toHaveBeenCalled();
+    });
+
     test('auto-adds single calendar without showing select menu', async () => {
         mockCaldav.discoverCalendars.mockResolvedValue([
             { path: '/cal/only', displayName: 'Only Calendar' },
@@ -2483,7 +2507,7 @@ describe('CalendarCommandHandler - /calendar shared remove-calendar', () => {
         await expectHandlerToWaitForReply(
             () => handler.handle(removed.asChatInput),
             removed.editReply,
-            { content: 'Removed shared calendar "Holidays" (/shared/holidays).' }
+            { content: 'Removed shared calendar "Holidays" (/shared/holidays) from server "Holidays".' }
         );
 
         mockRegistry.getSharedRecord.mockRejectedValue(new Error('read failed'));

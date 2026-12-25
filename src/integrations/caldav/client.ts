@@ -11,6 +11,7 @@ import type { ServiceHealthRegistry } from '@/services';
 
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** What node-ical decoded for one VEVENT's (or one recurrence instance's) time. */
 interface IcalTimeSource {
@@ -56,12 +57,7 @@ function buildTimeRange({ start, end, isAllDay, seriesStart }: IcalTimeSource): 
     if(!(seriesStart instanceof Date)) {
         return createCalendarTimeRange({ kind: 'floating', start: hostLocal(start, HOST_WALL_CLOCK_FORMAT), end: hostLocal(end, HOST_WALL_CLOCK_FORMAT) });
     }
-    // node-ical gives every instance the series' elapsed (DTEND - DTSTART) duration, which differs from its
-    // wall-clock span when that first interval crosses a host DST change; map it back onto the series wall clock.
-    const seriesWallEnd = wallClock(new Date(seriesStart.getTime() + end.getTime() - start.getTime()));
-    const nominalStart = nominalOccurrenceStart(start, seriesStart);
-    const nominalEnd = nominalStart.plus(seriesWallEnd.diff(wallClock(seriesStart)));
-    return createCalendarTimeRange({ kind: 'floating', start: nominalStart.toFormat(HOST_WALL_CLOCK_FORMAT), end: nominalEnd.toFormat(HOST_WALL_CLOCK_FORMAT) });
+    return createCalendarTimeRange({ kind: 'floating', ...nominalOccurrence(start, end, seriesStart) });
 }
 
 /** The host-local wall-clock time of `date`, held in UTC so that arithmetic on it meets no clock change. */
@@ -69,17 +65,35 @@ function wallClock(date: Date): DateTime {
     return DateTime.fromISO(hostLocal(date, HOST_WALL_CLOCK_FORMAT), { zone: 'utc' });
 }
 
-/** The wall-clock time (held in UTC) of an occurrence that node-ical generated at `start` for a floating series; see {@link buildTimeRange}. */
-function nominalOccurrenceStart(start: Date, seriesStart: Date): DateTime {
-    return wallClock(seriesStart).plus(start.getTime() - seriesStart.getTime());
+/** The wall-clock start and end of an occurrence that node-ical generated for a floating series; see {@link buildTimeRange}. */
+function nominalOccurrence(start: Date, end: Date, seriesStart: Date): { start: string, end: string } {
+    const nominalStart = wallClock(seriesStart).plus(start.getTime() - seriesStart.getTime());
+    // node-ical gives every instance the series' elapsed (DTEND - DTSTART) duration, which differs from its
+    // wall-clock span when that first interval crosses a host DST change; map it back onto the series wall clock.
+    const seriesWallEnd = wallClock(new Date(seriesStart.getTime() + end.getTime() - start.getTime()));
+    const nominalEnd = nominalStart.plus(seriesWallEnd.diff(wallClock(seriesStart)));
+    return { start: nominalStart.toFormat(HOST_WALL_CLOCK_FORMAT), end: nominalEnd.toFormat(HOST_WALL_CLOCK_FORMAT) };
 }
 
 /**
- * The instances of a repeating event in the window, each edited occurrence in place of its original.
+ * The zone that {@link markFloatingExceptions} gives a time without one: UTC, in which every
+ * wall-clock time exists once, under a name that differs from the `Etc/UTC` of a real instant.
+ */
+const FLOATING_ZONE = 'Etc/Zulu';
+
+/** The wall-clock time of an EXDATE or a RECURRENCE-ID: as written if {@link markFloatingExceptions} marked it, else on the host's clock. */
+function exceptionWallClock(date: Date & { tz?: string }): string {
+    return date.tz === FLOATING_ZONE ? date.toISOString().slice(0, 19) : hostLocal(date, HOST_WALL_CLOCK_FORMAT);
+}
+
+/**
+ * The instances of a repeating event in the window, without the cancelled ones (EXDATE) and with
+ * each edited occurrence in place of its original.
  *
- * node-ical finds the occurrence that an edit replaces by its instant. The instants of a floating
- * series drift from its wall-clock times across a host DST change, so node-ical would then replace
- * a neighbour, or nothing. Such a series is expanded without its edits, and they are applied here.
+ * node-ical finds an occurrence that is cancelled, edited or in the window by its instant. The
+ * instants of a floating series drift from its wall-clock times across a host DST change, so
+ * node-ical would then take a neighbour, or nothing. Such a series is expanded for a wider window
+ * and without its exceptions, and the window and the exceptions are applied here.
  */
 function expandInstances(vevent: ical.VEvent, from: Date, to: Date): ical.EventInstance[] {
     const options = { from, to, expandOngoing: true };
@@ -89,14 +103,25 @@ function expandInstances(vevent: ical.VEvent, from: Date, to: Date): ical.EventI
     if(!vevent.rrule || vevent.datetype !== 'date-time' || seriesStart.tz) {
         return ical.expandRecurringEvent(vevent, options);
     }
+    if(from > to) {
+        // node-ical refuses such a window, but the wider one can hide it.
+        throw new RangeError('options.from must be before or equal to options.to');
+    }
+    // boundary cast: node-ical sets `.dateOnly` at runtime; its .d.ts lacks it
+    const cancelled = Object.values(vevent.exdate ?? {}) as (Date & { dateOnly?: boolean })[];
+    const cancelledDays = new Set(cancelled.filter(date => date.dateOnly).map(date => hostLocal(date, HOST_DATE_FORMAT)));
     // boundary cast: node-ical keeps an edit only under its parsed RECURRENCE-ID; the Omit in its .d.ts loses all named fields
     const recurrences = vevent.recurrences as Record<string, ical.VEvent & { recurrenceid: Date }> | undefined;
     // node-ical holds one edit under several keys. An edit without a start cannot take the place of its original.
     const edits = [...new Set(Object.values(recurrences ?? {}))].filter(edit => 'start' in edit);
-    const replaced = new Set(edits.map(edit => edit.recurrenceid.getTime()));
-    const kept = ical.expandRecurringEvent(vevent, { ...options, includeOverrides: false })
-        // Read back as host-local time, as node-ical read the RECURRENCE-ID.
-        .filter(({ start }) => !replaced.has(new Date(nominalOccurrenceStart(start, seriesStart).toFormat(HOST_WALL_CLOCK_FORMAT)).getTime()));
+    const exceptions = new Set([...cancelled, ...edits.map(edit => edit.recurrenceid)].map(date => exceptionWallClock(date)));
+    const wider = { from: new Date(from.getTime() - DAY_MS), to: new Date(to.getTime() + DAY_MS) };
+    const kept = ical.expandRecurringEvent(vevent, { ...options, ...wider, includeOverrides: false, excludeExdates: false })
+        .filter((instance) => {
+            const { start, end } = nominalOccurrence(instance.start, instance.end, seriesStart);
+            return new Date(end).getTime() >= from.getTime() && new Date(start).getTime() <= to.getTime()
+              && !exceptions.has(start) && !cancelledDays.has(start.slice(0, 10));
+        });
     // An edit is a single event, even if it repeats the rule of its series.
     return [...kept, ...edits.flatMap(edit => ical.expandRecurringEvent({ ...edit, rrule: undefined }, options))];
 }
@@ -114,7 +139,7 @@ function overriddenOccurrence(recurrenceId: ical.DateWithTimeZone): string {
     if(dateOnly) {
         return hostLocal(recurrenceId, HOST_DATE_FORMAT);
     }
-    return tz ? recurrenceId.toISOString() : hostLocal(recurrenceId, HOST_WALL_CLOCK_FORMAT);
+    return tz && tz !== FLOATING_ZONE ? recurrenceId.toISOString() : exceptionWallClock(recurrenceId);
 }
 
 /** The identity of an RRULE-generated occurrence: when it starts, as an ISO instant, a date or a wall-clock time. */
@@ -135,6 +160,21 @@ function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
  */
 function markRepeatRules(data: string): string {
     return data.replaceAll(/\r?\n[ \t]/g, '').replaceAll(/\nRRULE(?=[:;])/gi, '\nX-ISAMBARD-RRULE:1$&');
+}
+
+/**
+ * The unfolded text of a calendar object in which each EXDATE and RECURRENCE-ID of a floating series
+ * has {@link FLOATING_ZONE}. node-ical reads a time without a zone on the host's clock, and there an
+ * hour that a DST change skips is the same as the next one, so the exceptions of two hourly
+ * occurrences would become one.
+ *
+ * Any other object is returned as it is. In one with a VTIMEZONE, node-ical gives the times without
+ * a zone that one. An object holds one event (RFC 4791, 4.1), so one series decides for its edits.
+ */
+function markFloatingExceptions(data: string): string {
+    const isFloatingSeries = !data.includes('\nBEGIN:VTIMEZONE') && data.split('\nBEGIN:VEVENT')
+        .some(component => component.includes('\nRRULE') && /\nDTSTART(?:;VALUE=DATE-TIME)?:\d{8}T\d{6}\s/.test(component));
+    return isFloatingSeries ? data.replaceAll(/\n(?:EXDATE|RECURRENCE-ID)(?![^\n]*TZID=)/g, `$&;TZID=${FLOATING_ZONE}`) : data;
 }
 
 /** Whether node-ical ignored this event's own repeat rule; see {@link markRepeatRules}. */
@@ -486,7 +526,7 @@ export class CalDAVClient {
     /** The events of one calendar object, or — when it cannot be read — one `failed[]` entry for all of it, so one bad object never costs the others on its server. */
     #readObject(data: string, path: string, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         try {
-            return this.#extractEvents(ical.sync.parseICS(markRepeatRules(data)), origin, rangeStart, rangeEnd);
+            return this.#extractEvents(ical.sync.parseICS(markFloatingExceptions(markRepeatRules(data))), origin, rangeStart, rangeEnd);
         } catch (error) {
             logger.warn({ error, path }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
             return { events: [], failed: [{ ...this.#identify(undefined, origin), reason: String(error) }] };

@@ -46,7 +46,7 @@
  *
  * Two role variants share one builder: `conversation` re-seeds the sections above; `perch`
  * re-seeds the task list and `ContextBuilder.buildPerchContext`'s own block verbatim
- * for `fresh`/`compact` (it already carries a time header, top state and recent events, so
+ * for `fresh`/`compact` (it already carries top state and recent events, so
  * those sections are not rendered separately for perch, and there is no channel list), plus lost
  * tasks/undelivered for `fresh` and active tasks for `compact`; and, for `restart_resume`, only
  * lost tasks/undelivered/active tasks — no task list or perch context fetch at all.
@@ -62,9 +62,7 @@
  * boot turn carries the same time / other-session / quota block every other envelope does. It is
  * rendered ahead of the body but is NOT one of the sections the empty-`restart_resume` test consults, so
  * a restart_resume with nothing to report still renders `''` rather than waking the session with a clock.
- * The perch `fresh`/`compact` bundle consequently carries the header twice — once ambient, once
- * as the bare `formatTimeHeader()` that leads `buildPerchContext`'s own block — exactly as the
- * perch SLOT envelope already does; `buildPerchContext` stays ledger-unaware by design.
+ * `buildPerchContext`'s own block has no clock, so a perch bundle carries the header once.
  *
  * Design decision (folded gap, "cross-platform history has no home"): the boot bundle does NOT
  * carry a cross-platform-history section. History is tool-only in the long-lived session —

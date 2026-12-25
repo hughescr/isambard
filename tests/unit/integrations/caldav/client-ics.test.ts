@@ -298,6 +298,99 @@ describe('CalDAVClient reading real calendar text', () => {
                 expect(events.map(event => event.summary)).toEqual(['Night', 'Moved', 'Night']);
             });
 
+            const ids = ({ events }: CalendarEventsResult) => events.map(event => event.recurrenceId);
+
+            test.each([
+                ['by its time', 'EXDATE:20260309T090000,20260310T090000', ['2026-03-07T09:00:00', '2026-03-08T09:00:00']],
+                ['before the change', 'EXDATE:20260307T090000', ['2026-03-08T09:00:00', '2026-03-09T09:00:00', '2026-03-10T09:00:00']],
+                ['by its day', 'EXDATE;VALUE=DATE:20260309', ['2026-03-07T09:00:00', '2026-03-08T09:00:00', '2026-03-10T09:00:00']],
+                ['at an hour without an occurrence', 'EXDATE:20260309T100000', ['2026-03-07T09:00:00', '2026-03-08T09:00:00', '2026-03-09T09:00:00', '2026-03-10T09:00:00']],
+            ])('leaves out an occurrence that is cancelled %s', async (_name, exdate, expected) => {
+                const result = await read(MARCH, vevent('UID:daily', 'DTSTART:20260307T090000', 'DTEND:20260307T100000', 'RRULE:FREQ=DAILY;COUNT=4', exdate));
+                expect(result.failed).toEqual([]);
+                expect(ids(result)).toEqual(expected);
+            });
+
+            test('cancels one occurrence of an hourly event, not its neighbours', async () => {
+                const { events } = await read(NIGHT, hourly.replace('RRULE', 'EXDATE:20260308T090000\r\nRRULE'));
+                expect(events.map(event => [event.summary, event.recurrenceId])).toEqual(nightHours.toSpliced(9, 1));
+            });
+
+            /** On the host's clock 02:00 does not exist on the night of the change: a `Date` made from it is 03:00. */
+            test.each([
+                ['02:00, which the host skips', 'EXDATE:20260308T020000', [2]],
+                ['03:00, to which the host skips', 'EXDATE:20260308T030000', [3]],
+                ['both', 'EXDATE;VALUE=DATE-TIME:20260308T020000,20260308T030000', [2, 3]],
+                ['an instant', 'EXDATE:20260308T160000Z', [9]],
+                ['a time in a named zone', 'EXDATE;VALUE=DATE-TIME;TZID=America/New_York:20260308T120000', [9]],
+            ])('cancels in an hourly event exactly %s', async (_name, exdate, hours) => {
+                const { events } = await read(NIGHT, hourly.replace('RRULE', `${exdate}\r\nRRULE`));
+                expect(events.map(event => [event.summary, event.recurrenceId])).toEqual(nightHours.filter((_, hour) => !hours.includes(hour)));
+            });
+
+            test('cancels exactly one hour also when its start names its type', async () => {
+                const { events } = await read(NIGHT, hourly.replace('DTSTART:', 'DTSTART;VALUE=DATE-TIME:').replace('RRULE', 'EXDATE:20260308T030000\r\nRRULE'));
+                expect(events.map(event => [event.summary, event.recurrenceId])).toEqual(nightHours.toSpliced(3, 1));
+            });
+
+            test.each([
+                ['02:00, which the host skips', ['02']],
+                ['03:00, to which the host skips', ['03']],
+                ['both', ['02', '03']],
+            ])('replaces in an hourly event exactly %s', async (_name, hours) => {
+                const { events } = await read(NIGHT, hourly, ...hours.map(hour => editedHour(`20260308T${hour}0000`, `DTSTART:20260308T11${hour}00`)));
+                expect(events.map(event => [event.summary, event.recurrenceId])).toEqual([
+                    ...nightHours.filter(([, id]) => !hours.includes(id.slice(11, 13))),
+                    ...hours.map(hour => ['Edited', `2026-03-08T${hour}:00:00`]),
+                ]);
+            });
+
+            /** The first two occurrences are at 09:00 in New York, which is 06:00 on the host. */
+            test('with a zone, but exceptions without one, has those read on the clock of the host', async () => {
+                const result = await read(
+                    MARCH,
+                    vevent('UID:daily', 'SUMMARY:Daily', 'DTSTART;TZID=America/New_York:20260310T090000', 'RRULE:FREQ=DAILY;COUNT=3', 'EXDATE:20260310T060000'),
+                    vevent('UID:daily', 'SUMMARY:Moved', 'RECURRENCE-ID:20260311T060000', 'DTSTART:20260311T080000')
+                );
+                expect(result.events.map(event => [event.summary, event.recurrenceId])).toEqual([['Moved', '2026-03-11T06:00:00'], ['Daily', '2026-03-12T13:00:00.000Z']]);
+            });
+
+            test('takes the zone of the calendar for its exceptions too, when the object describes one', async () => {
+                const zone = ['BEGIN:VTIMEZONE', 'TZID:America/New_York', 'BEGIN:STANDARD', 'DTSTART:20251102T020000', 'TZOFFSETFROM:-0400', 'TZOFFSETTO:-0500', 'END:STANDARD', 'END:VTIMEZONE'].join('\r\n');
+                const { events } = await read(MARCH, zone, vevent('UID:daily', 'DTSTART:20260302T090000', 'RRULE:FREQ=DAILY;COUNT=3', 'EXDATE:20260303T090000'));
+                expect(events.map(event => event.recurrenceId)).toEqual(['2026-03-02T14:00:00.000Z', '2026-03-04T14:00:00.000Z']);
+            });
+
+            test('leaves out a day by its local date, also late in the evening', async () => {
+                const result = await read(MARCH, vevent('UID:late', 'DTSTART:20260309T230000', 'RRULE:FREQ=DAILY;COUNT=3', 'EXDATE;VALUE=DATE:20260310'));
+                expect(ids(result)).toEqual(['2026-03-09T23:00:00', '2026-03-11T23:00:00']);
+            });
+
+            /** Daily from 09:00 to 09:30 on the host's clock, which is 16:00Z to 16:30Z after the change. */
+            test.each([
+                ['around the occurrence', '2026-03-11T15:55:00Z', '2026-03-11T16:35:00Z', ['2026-03-11T09:00:00']],
+                ['that opens at its end', '2026-03-11T16:30:00Z', '2026-03-11T17:35:00Z', ['2026-03-11T09:00:00']],
+                ['that opens just after its end', '2026-03-11T16:30:00.001Z', '2026-03-11T17:35:00Z', []],
+                ['that closes at its start', '2026-03-11T14:55:00Z', '2026-03-11T16:00:00Z', ['2026-03-11T09:00:00']],
+                ['that closes just before its start', '2026-03-11T14:55:00Z', '2026-03-11T15:59:59.999Z', []],
+                ['before the change', '2026-03-05T16:55:00Z', '2026-03-05T17:35:00Z', ['2026-03-05T09:00:00']],
+            ])('is found by its wall-clock time in a window %s', async (_name, from, to, expected) => {
+                const result = await read({ from, to }, vevent('UID:daily', 'DTSTART:20260304T090000', 'DTEND:20260304T093000', 'RRULE:FREQ=DAILY'));
+                expect(result.failed).toEqual([]);
+                expect(ids(result)).toEqual(expected);
+            });
+
+            test('is found by its wall-clock time after the clock went back', async () => {
+                const result = await read({ from: '2025-11-05T16:55:00Z', to: '2025-11-05T17:35:00Z' }, vevent('UID:daily', 'DTSTART:20251029T090000', 'DTEND:20251029T093000', 'RRULE:FREQ=DAILY'));
+                expect(ids(result)).toEqual(['2025-11-05T09:00:00']);
+            });
+
+            test('fails, as any other event, for a window that ends before it opens', async () => {
+                const { events, failed } = await read({ from: '2026-03-11T16:35:00Z', to: '2026-03-11T15:55:00Z' }, vevent('UID:daily', 'DTSTART:20260304T090000', 'RRULE:FREQ=DAILY'));
+                expect(events).toEqual([]);
+                expect(failed).toEqual([{ uid: 'daily', reason: 'RangeError: options.from must be before or equal to options.to' }]);
+            });
+
             test('is not needed for an edited occurrence, which is given once', async () => {
                 const { events } = await read(MARCH, vevent('UID:alone', 'RECURRENCE-ID:20260309T090000', 'DTSTART:20260309T140000'));
                 expect(events.map(event => [event.recurrenceId, event.time])).toEqual([['2026-03-09T09:00:00', floating('2026-03-09T14:00:00', '2026-03-09T14:00:00')]]);

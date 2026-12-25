@@ -6,7 +6,8 @@ import {
     type CalendarServerEntry,
     calendarRegistryRecordSchema,
     calendarRegistryScopeSchema,
-    calendarServerEntrySchema
+    calendarServerEntrySchema,
+    withoutUrlCredentials
 } from './types';
 import { InvariantViolationError, ValidationError } from '@/errors';
 import { immediateTransaction, type ColumnCipher } from '@/storage';
@@ -42,7 +43,8 @@ type JoinedServer = Pick<RegistrationRow, 'serverId' | 'description' | 'serverUr
  * Stores CalDAV credentials and ordered calendar registrations in SQLite. Passwords are encrypted
  * on write and decrypted on read (#218); every other column is plain text. A stored password that
  * does not decrypt makes the read or the edit throw ColumnDecryptionError, and an edit then changes
- * nothing. `openCalendarRegistry` builds the application's registry, after it checked the key.
+ * nothing. A user name or password that an older build stored inside a URL is left out of every
+ * read (#262), so the next edit of the registration removes it. `openCalendarRegistry` builds the application's registry, after it checked the key.
  */
 export class CalendarRegistryBackend {
     constructor(
@@ -125,16 +127,16 @@ export class CalendarRegistryBackend {
                 server = {
                     serverId:    row.serverId,
                     description: row.description,
-                    serverUrl:   row.serverUrl,
-                    username:    row.username,
                     // A joined server row has every one of its columns: they are all NOT NULL.
+                    serverUrl:   withoutUrlCredentials(row.serverUrl!),
+                    username:    row.username,
                     password:    this.cipher.decrypt(row.password!, passwordCell(scope, row.serverId!)),
                     calendars:   [],
                 };
                 servers.set(row.serverPosition, server);
             }
             if(row.calendarPath !== null) {
-                server.calendars.push({ calendarPath: row.calendarPath, label: row.label });
+                server.calendars.push({ calendarPath: withoutUrlCredentials(row.calendarPath), label: row.label });
             }
         }
 

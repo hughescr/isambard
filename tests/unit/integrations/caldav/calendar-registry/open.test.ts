@@ -194,6 +194,23 @@ describe('openCalendarRegistry', () => {
         expect(progress()).toEqual([]);
     });
 
+    test('a stored URL with a password in it gives a warning that names the server and not the URL, and changes nothing (#262)', () => {
+        insertPlain('alice', 0, SERVER_A, 'first-password');
+        insertPlain('SHARED', 0, SERVER_B, 'second-password');
+        openCalendarRegistry(db, KEY);
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+        const url = 'https://alice:marker-secret@cal.example.com/';
+        db.query("UPDATE calendar_servers SET server_url = $url WHERE scope = 'SHARED'").run({ url });
+
+        expect(reason(openCalendarRegistry(db, KEY))).toBe('available');
+
+        expect(mockLogger.warn.mock.calls).toEqual([[{
+            servers: [{ scope: 'SHARED', description: 'Home' }],
+            msg:     'The stored URL of these calendar servers holds a user name or password in plain text; remove each server with /calendar and add it again without them',
+        }]]);
+        expect(db.query("SELECT server_url FROM calendar_servers WHERE scope = 'SHARED'").get()).toEqual({ server_url: url });
+    });
+
     test('no reason and no log line holds a password or a key', () => {
         insertPlain('alice', 0, SERVER_A, 'first-password');
         const outcomes = [undefined, 'malformed-key', KEY, OTHER_KEY].map(key => reason(openCalendarRegistry(db, key)));

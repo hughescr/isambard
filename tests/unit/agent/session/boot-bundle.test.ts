@@ -287,18 +287,18 @@ describe('formatBootBundle — perch fresh/compact', () => {
         expect(text).not.toContain('## Background tasks\n');
     });
 
-    test('renders the ambient time header ahead of the body, alongside the perch context\'s own bare header', () => {
+    test('renders the ambient time header ahead of the perch context', () => {
         const text = formatBootBundle({
             ...baseParts,
             timeHeader:   '## Current Time\n- UTC: now\n- Conversation: replying in #general',
-            perchContext: '## Current Time\n- 2026-09-04...',
+            perchContext: '## Recent Focus\nThe state',
         });
 
         expect(text).toBe([
             '[BOOT BUNDLE · perch · fresh]',
             'Working memory was reset (compaction or restart); this bundle re-seeds it.',
             '## Current Time\n- UTC: now\n- Conversation: replying in #general',
-            '## Current Time\n- 2026-09-04...',
+            '## Recent Focus\nThe state',
         ].join('\n\n'));
     });
 

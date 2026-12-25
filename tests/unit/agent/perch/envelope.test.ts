@@ -102,7 +102,7 @@ describe('buildPerchSlotEnvelope', () => {
         // The FULL block passed in comes through unchanged...
         expect(envelope.text).toContain(perchContext);
         // ...and there is no bracketed Discord-delta-style section this builder could even
-        // render one of: buildPerchSlotEnvelope/buildPerchEnvelope have no calendarChanged/
+        // render one of: buildPerchSlotEnvelope/buildPerchEnvelope have no calendarAgenda/
         // stateChanged/healthNote params to source one from (see BuildPerchSlotEnvelopeParams).
         expect(envelope.text).not.toContain('[Calendar]');
         expect(envelope.text).not.toContain('[State changed]');

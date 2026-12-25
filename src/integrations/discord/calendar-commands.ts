@@ -13,11 +13,14 @@ import {
 import { AmbiguousCalendarMatchError, InvariantViolationError } from '@/errors';
 import {
     createCalendarServerId,
+    isAcceptableServerUrl,
     resolveCalendar,
     resolveServer,
     type CalDAVClient,
     type CalendarInfo,
-    type CalendarRegistryBackend
+    type CalendarRegistryBackend,
+    type CalendarRegistryRecord,
+    type CalendarServerEntry
 } from '@/integrations/caldav';
 
 /**
@@ -98,6 +101,23 @@ export class UnavailableCalendarCommandHandler {
     }
 }
 
+/** Whose calendars a command works on: one user's, or the shared ones. */
+interface CalendarScope {
+    /** Goes before "server" and "calendar" in every message, and before the subcommand's name. */
+    readonly label:     '' | 'shared '
+    /** Names the user in the log line of a failed list. */
+    readonly logFields: { userId?: string }
+    getRecord:          () => Promise<CalendarRegistryRecord | null>
+    addServer:          (server: CalendarServerEntry) => Promise<void>
+    removeServer:       (serverId: string) => Promise<boolean>
+    removeCalendar:     (serverId: string, calendarPath: string) => Promise<boolean>
+}
+
+/** `text` with a capital first letter. */
+function startSentence(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /**
  * Handles /calendar slash command interactions.
  * Any user may manage their own calendars.
@@ -111,14 +131,74 @@ export class CalendarCommandHandler {
     ) {}
 
     async handle(interaction: ChatInputCommandInteraction): Promise<void> {
-        const subcommandGroup = interaction.options.getSubcommandGroup();
-        const subcommand      = interaction.options.getSubcommand();
+        const shared     = interaction.options.getSubcommandGroup() === 'shared';
+        const subcommand = interaction.options.getSubcommand();
+        const isAdmin    = interaction.user.id === this.adminDiscordUserId;
 
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-        await (subcommandGroup === 'shared'
-            ? this.handleShared(interaction, subcommand)
-            : this.handleUser(interaction, subcommand));
+        if(shared) {
+            // Everyone may see the shared calendars; only the admin may change them.
+            if(subcommand !== 'list' && !isAdmin) {
+                await interaction.editReply({ content: 'Only the admin can manage shared calendars.' });
+                return;
+            }
+            await this.handleSubcommand(interaction, subcommand, this.sharedScope());
+            return;
+        }
+
+        const userId = interaction.options.getUser('user')?.id ?? interaction.user.id;
+        if(userId !== interaction.user.id && !isAdmin) {
+            await interaction.editReply({ content: 'Only the admin can manage other users\' calendars.' });
+            return;
+        }
+        await this.handleSubcommand(interaction, subcommand, this.personalScope(userId));
+    }
+
+    private personalScope(userId: string): CalendarScope {
+        return {
+            label:          '',
+            logFields:      { userId },
+            getRecord:      () => this.registry.getUserRecord(userId),
+            addServer:      server => this.registry.addServer(userId, server),
+            removeServer:   serverId => this.registry.removeServer(userId, serverId),
+            removeCalendar: (serverId, calendarPath) => this.registry.removeCalendar(userId, serverId, calendarPath),
+        };
+    }
+
+    private sharedScope(): CalendarScope {
+        return {
+            label:          'shared ',
+            logFields:      {},
+            getRecord:      () => this.registry.getSharedRecord(),
+            addServer:      server => this.registry.addSharedServer(server),
+            removeServer:   serverId => this.registry.removeSharedServer(serverId),
+            removeCalendar: (serverId, calendarPath) => this.registry.removeSharedCalendar(serverId, calendarPath),
+        };
+    }
+
+    private async handleSubcommand(interaction: ChatInputCommandInteraction, subcommand: string, scope: CalendarScope): Promise<void> {
+        switch(subcommand) {
+            case 'add-server': {
+                await this.handleAddServer(interaction, scope);
+                break;
+            }
+            case 'list': {
+                await this.handleList(interaction, scope);
+                break;
+            }
+            case 'remove-server': {
+                await this.handleRemoveServer(interaction, scope);
+                break;
+            }
+            case 'remove-calendar': {
+                await this.handleRemoveCalendar(interaction, scope);
+                break;
+            }
+            default: {
+                await interaction.editReply({ content: `Unknown ${scope.label}subcommand: ${subcommand}` });
+            }
+        }
     }
 
     private requiredString(interaction: ChatInputCommandInteraction, option: string): string | null {
@@ -129,70 +209,6 @@ export class CalendarCommandHandler {
         const value = this.requiredString(interaction, option);
         // Stryker disable next-line llm: !value is identical here because the length check already covers the only other falsy string, the empty string
         return value === null || value.length === 0 ? null : value;
-    }
-
-    private async handleUser(interaction: ChatInputCommandInteraction, subcommand: string): Promise<void> {
-        const targetUser = interaction.options.getUser('user');
-
-        // Admin check: only admin can manage other users' calendars
-        if(targetUser && targetUser.id !== interaction.user.id && interaction.user.id !== this.adminDiscordUserId) {
-            await interaction.editReply({ content: 'Only the admin can manage other users\' calendars.' });
-            return;
-        }
-
-        const userId = targetUser?.id ?? interaction.user.id;
-
-        switch(subcommand) {
-            case 'add-server': {
-                await this.handleAddServer(interaction, userId);
-                break;
-            }
-            case 'list': {
-                await this.handleList(interaction, userId);
-                break;
-            }
-            case 'remove-server': {
-                await this.handleRemoveServer(interaction, userId);
-                break;
-            }
-            case 'remove-calendar': {
-                await this.handleRemoveCalendar(interaction, userId);
-                break;
-            }
-            default: {
-                await interaction.editReply({ content: `Unknown subcommand: ${subcommand}` });
-            }
-        }
-    }
-
-    private async handleShared(interaction: ChatInputCommandInteraction, subcommand: string): Promise<void> {
-        // Admin check for write operations
-        if(subcommand !== 'list' && interaction.user.id !== this.adminDiscordUserId) {
-            await interaction.editReply({ content: 'Only the admin can manage shared calendars.' });
-            return;
-        }
-
-        switch(subcommand) {
-            case 'add-server': {
-                await this.handleSharedAddServer(interaction);
-                break;
-            }
-            case 'list': {
-                await this.handleSharedList(interaction);
-                break;
-            }
-            case 'remove-server': {
-                await this.handleSharedRemoveServer(interaction);
-                break;
-            }
-            case 'remove-calendar': {
-                await this.handleSharedRemoveCalendar(interaction);
-                break;
-            }
-            default: {
-                await interaction.editReply({ content: `Unknown shared subcommand: ${subcommand}` });
-            }
-        }
     }
 
     private async selectCalendars(
@@ -267,14 +283,19 @@ export class CalendarCommandHandler {
         }
     }
 
-    private async handleAddServer(interaction: ChatInputCommandInteraction, userId: string): Promise<void> {
+    private async handleAddServer(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
         const serverUrl   = this.requiredNonEmptyString(interaction, 'server_url');
         const username    = this.requiredString(interaction, 'username');
         const password    = this.requiredString(interaction, 'password');
         const description = this.requiredNonEmptyString(interaction, 'description');
 
         if(serverUrl === null || username === null || password === null || description === null) {
-            await interaction.editReply({ content: 'Missing required calendar server details.' });
+            await interaction.editReply({ content: `Missing required ${scope.label}calendar server details.` });
+            return;
+        }
+        // Checked before anything can store, log or show the URL. The reply must not repeat it.
+        if(!isAcceptableServerUrl(serverUrl)) {
+            await interaction.editReply({ content: 'The server URL must be an http or https address without a user name or password in it. Use the username and password options for those.' });
             return;
         }
 
@@ -287,168 +308,14 @@ export class CalendarCommandHandler {
                 return;
             }
 
-            const selected = await this.selectCalendars(interaction, calendars, '/calendar add-server');
-            if(!selected) {
-                return;
-            }
-
-            const serverId = createCalendarServerId(randomUUID());
-            await this.registry.addServer(userId, {
-                serverId,
-                description,
-                serverUrl,
-                username,
-                password,
-                calendars: selected.map(c => ({
-                    calendarPath: c.path,
-                    label:        c.displayName,
-                })),
-            });
-
-            const calList = selected.map(c => `  - ${c.displayName}`).join('\n');
-            await interaction.editReply({
-                content:    `Added server "${description}" with ${selected.length} calendar(s):\n${calList}`,
-                components: [],
-            });
-        } catch (error: unknown) {
-            logger.error({ error, serverUrl }, 'Failed to add calendar server');
-            const message = error instanceof Error ? error.message : String(error);
-            await interaction.editReply({ content: `Failed to add server: ${message}`, components: [] });
-        }
-    }
-
-    private async handleList(interaction: ChatInputCommandInteraction, userId: string): Promise<void> {
-        try {
-            const record = await this.registry.getUserRecord(userId);
-
-            // Stryker disable next-line llm: strict equality treats 0 and -0 as equal, so === -0 is identical to === 0.
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No calendars configured.' });
-                return;
-            }
-
-            const lines = record.servers.map((s) => {
-                const calLines = s.calendars.map(c => `  - ${c.label} (${c.calendarPath})`).join('\n');
-                return `**${s.description}** (${s.serverId}):\n${calLines}`;
-            });
-
-            await interaction.editReply({ content: lines.join('\n\n') });
-        } catch (error: unknown) {
-            logger.error({ error, userId }, 'Failed to list calendars');
-            await interaction.editReply({ content: 'Failed to list calendars.' });
-        }
-    }
-
-    private async handleRemoveServer(interaction: ChatInputCommandInteraction, userId: string): Promise<void> {
-        const serverInput = this.requiredNonEmptyString(interaction, 'server_id');
-        if(serverInput === null) {
-            await interaction.editReply({ content: 'Missing required server ID.' });
-            return;
-        }
-
-        try {
-            const record = await this.registry.getUserRecord(userId);
-            // Stryker disable next-line llm: getUserRecord returns an object or null, so !record and record === null coincide
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No calendars configured.' });
-                return;
-            }
-            const server = resolveServer(record.servers, serverInput);
-            // Stryker disable next-line llm: resolveServer returns a CalendarServerEntry or null; objects are truthy, and its branded UUID serverId cannot be empty
-            if(!server) {
-                await interaction.editReply({ content: `Server "${serverInput}" not found.` });
-                return;
-            }
-            const removed = await this.registry.removeServer(userId, server.serverId);
-            // Stryker disable next-line llm: removeServer returns boolean, so !removed and removed === false coincide
-            if(!removed) {
-                await interaction.editReply({ content: 'Server was already removed.' });
-                return;
-            }
-            await interaction.editReply({
-                content: `Removed server "${server.description}" (${server.serverId}).`,
-            });
-        } catch (error: unknown) {
-            if(error instanceof AmbiguousCalendarMatchError) {
-                await interaction.editReply({ content: error.message });
-                return;
-            }
-            logger.error({ error, serverInput }, 'Failed to remove server');
-            await interaction.editReply({ content: 'Failed to remove server.' });
-        }
-    }
-
-    private async handleRemoveCalendar(interaction: ChatInputCommandInteraction, userId: string): Promise<void> {
-        const serverInput   = this.requiredNonEmptyString(interaction, 'server_id');
-        const calendarInput = this.requiredNonEmptyString(interaction, 'calendar_path');
-        if(serverInput === null || calendarInput === null) {
-            await interaction.editReply({ content: 'Missing required calendar details.' });
-            return;
-        }
-
-        try {
-            const record = await this.registry.getUserRecord(userId);
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No calendars configured.' });
-                return;
-            }
-            const server = resolveServer(record.servers, serverInput);
-            if(!server) {
-                await interaction.editReply({ content: `Server "${serverInput}" not found.` });
-                return;
-            }
-            const calendar = resolveCalendar(server, calendarInput);
-            if(!calendar) {
-                await interaction.editReply({ content: 'Calendar not found.' });
-                return;
-            }
-            const removed = await this.registry.removeCalendar(userId, server.serverId, calendar.calendarPath);
-            if(!removed) {
-                await interaction.editReply({ content: 'Calendar was already removed.' });
-                return;
-            }
-            await interaction.editReply({
-                content: `Removed calendar "${calendar.label}" (${calendar.calendarPath}) from server "${server.description}".`,
-            });
-        } catch (error: unknown) {
-            if(error instanceof AmbiguousCalendarMatchError) {
-                await interaction.editReply({ content: error.message });
-                return;
-            }
-            logger.error({ error, serverInput, calendarInput }, 'Failed to remove calendar');
-            await interaction.editReply({ content: 'Failed to remove calendar.' });
-        }
-    }
-
-    private async handleSharedAddServer(interaction: ChatInputCommandInteraction): Promise<void> {
-        const serverUrl   = this.requiredNonEmptyString(interaction, 'server_url');
-        const username    = this.requiredString(interaction, 'username');
-        const password    = this.requiredString(interaction, 'password');
-        const description = this.requiredNonEmptyString(interaction, 'description');
-
-        if(serverUrl === null || username === null || password === null || description === null) {
-            await interaction.editReply({ content: 'Missing required shared calendar server details.' });
-            return;
-        }
-
-        try {
-            const calendars = await this.caldavClient.discoverCalendars(serverUrl, username, password);
-
-            // Stryker disable next-line llm: an array length is a non-negative integer, so < 1 and <= 0 are identical to === 0
-            if(calendars.length === 0) {
-                await interaction.editReply({ content: 'No calendars found on this server.' });
-                return;
-            }
-
-            const selected = await this.selectCalendars(interaction, calendars, '/calendar shared add-server');
+            const selected = await this.selectCalendars(interaction, calendars, `/calendar ${scope.label}add-server`);
             // Stryker disable next-line llm: [] is truthy, so !selected is exactly selected === null for CalendarInfo[] | null
             if(!selected) {
                 return;
             }
 
-            const serverId = createCalendarServerId(randomUUID());
-            await this.registry.addSharedServer({
-                serverId,
+            await scope.addServer({
+                serverId:  createCalendarServerId(randomUUID()),
                 description,
                 serverUrl,
                 username,
@@ -461,26 +328,24 @@ export class CalendarCommandHandler {
 
             const calList = selected.map(c => `  - ${c.displayName}`).join('\n');
             await interaction.editReply({
-                content:    `Added shared server "${description}" with ${selected.length} calendar(s):\n${calList}`,
+                content:    `Added ${scope.label}server "${description}" with ${selected.length} calendar(s):\n${calList}`,
                 components: [],
             });
         } catch (error: unknown) {
-            logger.error({ error, serverUrl }, 'Failed to add shared calendar server');
+            logger.error({ error, serverUrl }, `Failed to add ${scope.label}calendar server`);
             const message = error instanceof Error ? error.message : String(error);
-            await interaction.editReply({ content: `Failed to add shared server: ${message}`, components: [] });
+            await interaction.editReply({ content: `Failed to add ${scope.label}server: ${message}`, components: [] });
         }
     }
 
-    private async handleSharedList(interaction: ChatInputCommandInteraction): Promise<void> {
+    private async handleList(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
         try {
-            const record = await this.registry.getSharedRecord();
-
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No shared calendars configured.' });
+            const servers = await this.configuredServers(interaction, scope);
+            if(servers === null) {
                 return;
             }
 
-            const lines = record.servers.map((s) => {
+            const lines = servers.map((s) => {
                 const calLines = s.calendars.map(c => `  - ${c.label} (${c.calendarPath})`).join('\n');
                 // Stryker disable next-line llm: an escaped and a literal newline inside a template literal produce the same string.
                 return `**${s.description}** (${s.serverId}):\n${calLines}`;
@@ -488,89 +353,100 @@ export class CalendarCommandHandler {
 
             await interaction.editReply({ content: lines.join('\n\n') });
         } catch (error: unknown) {
-            logger.error({ error }, 'Failed to list shared calendars');
-            await interaction.editReply({ content: 'Failed to list shared calendars.' });
+            logger.error({ error, ...scope.logFields }, `Failed to list ${scope.label}calendars`);
+            await interaction.editReply({ content: `Failed to list ${scope.label}calendars.` });
         }
     }
 
-    private async handleSharedRemoveServer(interaction: ChatInputCommandInteraction): Promise<void> {
+    private async handleRemoveServer(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
         const serverInput = this.requiredNonEmptyString(interaction, 'server_id');
         // Stryker disable next-line llm: requiredNonEmptyString maps '' to null, so the extra === '' clause can never fire
         if(serverInput === null) {
-            await interaction.editReply({ content: 'Missing required shared server ID.' });
+            await interaction.editReply({ content: `Missing required ${scope.label}server ID.` });
             return;
         }
 
         try {
-            const record = await this.registry.getSharedRecord();
-            // Stryker disable next-line llm: an array length is a non-negative integer, so <= 0 and !length are identical to === 0
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No shared calendars configured.' });
+            const server = await this.findServer(interaction, scope, serverInput);
+            if(server === null) {
                 return;
             }
-            const server = resolveServer(record.servers, serverInput);
-            if(!server) {
-                await interaction.editReply({ content: `Shared server "${serverInput}" not found.` });
-                return;
-            }
-            const removed = await this.registry.removeSharedServer(server.serverId);
+            const removed = await scope.removeServer(server.serverId);
+            // Stryker disable next-line llm: removeServer returns boolean, so !removed and removed === false coincide
             if(!removed) {
-                await interaction.editReply({ content: 'Shared server was already removed.' });
+                await interaction.editReply({ content: startSentence(`${scope.label}server was already removed.`) });
                 return;
             }
             await interaction.editReply({
-                content: `Removed shared server "${server.description}" (${server.serverId}).`,
+                content: `Removed ${scope.label}server "${server.description}" (${server.serverId}).`,
             });
         } catch (error: unknown) {
-            if(error instanceof AmbiguousCalendarMatchError) {
-                await interaction.editReply({ content: error.message });
-                return;
-            }
-            logger.error({ error, serverInput }, 'Failed to remove shared server');
-            await interaction.editReply({ content: 'Failed to remove shared server.' });
+            await this.replyRemovalFailed(interaction, error, { serverInput }, `Failed to remove ${scope.label}server`);
         }
     }
 
-    private async handleSharedRemoveCalendar(interaction: ChatInputCommandInteraction): Promise<void> {
+    private async handleRemoveCalendar(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<void> {
         const serverInput   = this.requiredNonEmptyString(interaction, 'server_id');
         const calendarInput = this.requiredNonEmptyString(interaction, 'calendar_path');
         // Stryker disable next-line llm: both operands are null or a non-empty string (requiredNonEmptyString maps '' to null), so !x is exactly x === null
         if(serverInput === null || calendarInput === null) {
-            await interaction.editReply({ content: 'Missing required shared calendar details.' });
+            await interaction.editReply({ content: `Missing required ${scope.label}calendar details.` });
             return;
         }
 
         try {
-            const record = await this.registry.getSharedRecord();
-            if(!record || record.servers.length === 0) {
-                await interaction.editReply({ content: 'No shared calendars configured.' });
-                return;
-            }
-            const server = resolveServer(record.servers, serverInput);
-            if(!server) {
-                await interaction.editReply({ content: `Shared server "${serverInput}" not found.` });
+            const server = await this.findServer(interaction, scope, serverInput);
+            if(server === null) {
                 return;
             }
             const calendar = resolveCalendar(server, calendarInput);
             if(!calendar) {
-                await interaction.editReply({ content: 'Shared calendar not found.' });
+                await interaction.editReply({ content: startSentence(`${scope.label}calendar not found.`) });
                 return;
             }
-            const removed = await this.registry.removeSharedCalendar(server.serverId, calendar.calendarPath);
+            const removed = await scope.removeCalendar(server.serverId, calendar.calendarPath);
             if(!removed) {
-                await interaction.editReply({ content: 'Shared calendar was already removed.' });
+                await interaction.editReply({ content: startSentence(`${scope.label}calendar was already removed.`) });
                 return;
             }
             await interaction.editReply({
-                content: `Removed shared calendar "${calendar.label}" (${calendar.calendarPath}).`,
+                content: `Removed ${scope.label}calendar "${calendar.label}" (${calendar.calendarPath}) from server "${server.description}".`,
             });
         } catch (error: unknown) {
-            if(error instanceof AmbiguousCalendarMatchError) {
-                await interaction.editReply({ content: error.message });
-                return;
-            }
-            logger.error({ error, serverInput, calendarInput }, 'Failed to remove shared calendar');
-            await interaction.editReply({ content: 'Failed to remove shared calendar.' });
+            await this.replyRemovalFailed(interaction, error, { serverInput, calendarInput }, `Failed to remove ${scope.label}calendar`);
         }
+    }
+
+    /** The servers of `scope`, or `null` after it told the user that there are none. */
+    private async configuredServers(interaction: ChatInputCommandInteraction, scope: CalendarScope): Promise<CalendarServerEntry[] | null> {
+        const record = await scope.getRecord();
+        // Stryker disable next-line llm: an array length is a non-negative integer, so <= 0, === -0 and !length are identical to === 0, and getRecord returns an object or null
+        if(!record || record.servers.length === 0) {
+            await interaction.editReply({ content: `No ${scope.label}calendars configured.` });
+            return null;
+        }
+        return record.servers;
+    }
+
+    /** The server that the user named by id or description, or `null` after it told the user that there is none. */
+    private async findServer(interaction: ChatInputCommandInteraction, scope: CalendarScope, serverInput: string): Promise<CalendarServerEntry | null> {
+        const servers = await this.configuredServers(interaction, scope);
+        if(servers === null) {
+            return null;
+        }
+        const server = resolveServer(servers, serverInput);
+        if(server === null) {
+            await interaction.editReply({ content: startSentence(`${scope.label}server "${serverInput}" not found.`) });
+        }
+        return server;
+    }
+
+    private async replyRemovalFailed(interaction: ChatInputCommandInteraction, error: unknown, input: Record<string, string>, failure: string): Promise<void> {
+        if(error instanceof AmbiguousCalendarMatchError) {
+            await interaction.editReply({ content: error.message });
+            return;
+        }
+        logger.error({ error, ...input }, failure);
+        await interaction.editReply({ content: `${failure}.` });
     }
 }

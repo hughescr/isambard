@@ -102,123 +102,6 @@ describe('buildDiscordEnvelope', () => {
         expect(envelope.text).not.toContain('[Channels]');
     });
 
-    test('omits [Calendar] when calendarChanged is explicitly undefined', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            calendarChanged: undefined,
-        });
-
-        expect(envelope.text).not.toContain('[Calendar]');
-    });
-
-    test('renders [Calendar] with only the full agenda text on isFirst, ignoring any populated added/removed/changed lists', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            // isFirst diffs are always empty in practice (see diffAgenda), but the builder is
-            // pinned to ignore the lists on isFirst regardless, so this catches a mutant that
-            // drops the isFirst branch entirely.
-            calendarChanged: { agenda: '09:00–10:00 Standup', added: ['14:00–15:00 Review'], removed: [], changed: [], isFirst: true },
-        });
-
-        expect(envelope.text).toContain('[Calendar]\n09:00–10:00 Standup');
-        expect(envelope.text).not.toContain('+14:00–15:00 Review');
-    });
-
-    test('renders [Calendar] with a +/-/~ change list followed by the full agenda text when not isFirst', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            calendarChanged: {
-                agenda:  '09:00–10:00 Standup\n14:00–15:00 Review',
-                added:   ['14:00–15:00 Review'],
-                removed: ['11:00–12:00 Old meeting'],
-                changed: ['09:00–10:00 Standup'],
-                isFirst: false,
-            },
-        });
-
-        expect(envelope.text).toContain(
-            '[Calendar]\n+14:00–15:00 Review\n-11:00–12:00 Old meeting\n~09:00–10:00 Standup\n09:00–10:00 Standup\n14:00–15:00 Review'
-        );
-    });
-
-    test('does not leave a dangling trailing newline when a change list is present but the agenda text is empty', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            calendarChanged: { agenda: '', added: [], removed: ['09:00–10:00 Standup'], changed: [], isFirst: false },
-        });
-
-        const header = '[DISCORD #general · 2026-09-04 14:07 PT · @craig · channelId=c · authorId=a · messageIds=[msg-1]]';
-        expect(envelope.text).toBe(`${header}\n\n${timeHeader}\n\n[Calendar]\n-09:00–10:00 Standup\n\nhello there`);
-    });
-
-    test('renders [Calendar] with just the full agenda text when not isFirst but nothing changed', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            calendarChanged: { agenda: '09:00–10:00 Standup', added: [], removed: [], changed: [], isFirst: false },
-        });
-
-        expect(envelope.text).toContain('[Calendar]\n09:00–10:00 Standup');
-    });
-
-    test('keeps a one-character agenda, the tightest non-empty part, instead of filtering it out with the empties', () => {
-        const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
-            now,
-            timezone,
-            timeHeader,
-            // The section body is `[change lines, agenda]` with the empty parts filtered out. The
-            // bound is `length > 0`: this single-character agenda is a non-empty part and must be
-            // kept, however short it is.
-            calendarChanged: { agenda: 'x', added: [], removed: [], changed: [], isFirst: false },
-        });
-
-        expect(envelope.text).toContain('[Calendar]\nx');
-    });
     test('omits [State changed] when stateChanged is explicitly undefined', () => {
         const envelope = buildDiscordEnvelope({
             messages:     [makeMessage()],
@@ -330,19 +213,20 @@ describe('buildDiscordEnvelope', () => {
 
     test('places [Calendar] after [State changed] and before [Channels]', () => {
         const envelope = buildDiscordEnvelope({
-            messages:        [makeMessage()],
-            authorId:        createUserId('a'),
-            authorName:      'craig',
-            channelId:       createChannelId('c'),
-            channelName:     'general',
-            isDM:            false,
+            messages:       [makeMessage()],
+            authorId:       createUserId('a'),
+            authorName:     'craig',
+            channelId:      createChannelId('c'),
+            channelName:    'general',
+            isDM:           false,
             now,
             timezone,
             timeHeader,
-            channelList:     '#general, #random',
-            stateChanged:    { added: ['state/one'], removed: [], changed: [] },
-            calendarChanged: { agenda: '09:00–10:00 Standup', added: [], removed: [], changed: [], isFirst: true },
+            channelList:    '#general, #random',
+            stateChanged:   { added: ['state/one'], removed: [], changed: [] },
+            calendarAgenda: '09:00–10:00 Standup',
         });
+        expect(envelope.text).toContain('\n\n[Calendar]\n09:00–10:00 Standup\n\n');
 
         const stateChangedIndex = envelope.text.indexOf('[State changed]');
         const calendarIndex = envelope.text.indexOf('[Calendar]');

@@ -279,7 +279,7 @@ The script copies the memory (content, content type, metadata, access counters, 
 
 ## The database encryption key
 
-The CalDAV passwords in `calendar_servers.password` are encrypted (AES-256-GCM). Everything else in the file is plain text, the CalDAV user names included. The key is 32 random bytes in base64, in the environment variable `DATABASE_ENCRYPTION_KEY`. `op run` fills it from the field `database-encryption-key` of the 1Password item `Isambard` in the vault `Agent Services`. No tool in this guide needs the key.
+The CalDAV passwords in `calendar_servers.password` are encrypted (AES-256-GCM). Everything else in the file is plain text, the CalDAV user names and server URLs included. `/calendar` refuses a URL with a user name or password in it; for one that is already stored, a warning at start, `The stored URL of these calendar servers holds a user name or password in plain text; …`, names the server. Remove that server and add it again, then change the password: the old one can remain in the file and in backups. The key is 32 random bytes in base64, in the environment variable `DATABASE_ENCRYPTION_KEY`. `op run` fills it from the field `database-encryption-key` of the 1Password item `Isambard` in the vault `Agent Services`. No tool in this guide needs the key.
 
 ### Create the key
 

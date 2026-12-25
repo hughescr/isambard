@@ -13,7 +13,7 @@
  * `ContextPolicy`, Q9/Q12). This is a structural fact, not an oversight to fix: perch has no
  * `ContextPolicy` of its own to source a delta from (`sessions.ts`'s `createPerchConductor` never
  * builds one — see its own doc comment), `buildPerchSlotEnvelope`/`buildPerchEnvelope` have no
- * `calendarChanged`/`stateChanged`/`healthNote` parameters to plumb one through even if one
+ * `calendarAgenda`/`stateChanged`/`healthNote` parameters to plumb one through even if one
  * existed, and perch runs only a handful of turns per day (one per slot), so each turn's context
  * must be self-contained rather than relying on a previous perch turn's baseline the way a
  * same-day run of Discord conductor turns can.
