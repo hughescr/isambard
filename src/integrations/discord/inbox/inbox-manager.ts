@@ -22,7 +22,6 @@ import type { ChannelPosition, DiscordChannelCheckpoint, UnreadMessage, UnreadOv
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { mapBounded } from '@/integrations/discord/map-bounded';
-import { mentionsUser } from '@/integrations/discord/mentions';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
 import { snowflakeToTimestamp } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
@@ -965,6 +964,6 @@ export class InboxManager {
         }
         const repliedTo = await this.messageSearchService.getMessagesById(channelId, messages.flatMap(msg => msg.replyTo ?? []));
         const ownIds = new Set<string | undefined>(repliedTo.filter(msg => msg.author.id === botUserId).map(msg => msg.id));
-        return messages.filter(msg => mentionsUser(msg.content, botUserId) || ownIds.has(msg.replyTo));
+        return messages.filter(msg => msg.mentionsBot ?? ownIds.has(msg.replyTo));
     }
 }

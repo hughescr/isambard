@@ -2,6 +2,7 @@ import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { Client, Message, TextBasedChannel } from 'discord.js';
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import { mapBounded } from '@/integrations/discord/map-bounded';
+import { mentionsUser } from '@/integrations/discord/mentions';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult, DiscordAttachment, DiscordEmbed, DiscordReaction } from '@/integrations/discord/message-history/types';
 import { withDiscordRetry } from '@/integrations/discord/retry';
@@ -52,9 +53,10 @@ export interface MessageFetcher {
  * Transforms a discord.js Message to our DiscordSearchResult format.
  *
  * @param message - The discord.js Message object
+ * @param botUserId - The bot's own user ID, once the client is logged in
  * @returns Transformed DiscordSearchResult
  */
-function transformMessage(message: Message): DiscordSearchResult {
+function transformMessage(message: Message, botUserId: string | undefined): DiscordSearchResult {
     // Transform attachments
     const attachments: DiscordAttachment[] = [];
     for(const attachment of message.attachments.values()) {
@@ -103,8 +105,8 @@ function transformMessage(message: Message): DiscordSearchResult {
             username:    message.author.username,
             displayName: message.author.displayName,
         },
-        // Stryker disable next-line llm: message.content is non-nullable; '' || '' is identical for every permitted string value.
-        content:   message.content,
+        // Stryker disable next-line llm: message.cleanContent is non-nullable; '' || '' is identical for every permitted string value.
+        content:   message.cleanContent,
         timestamp: message.createdAt.toISOString(),
         attachments,
         embeds,
@@ -114,6 +116,11 @@ function transformMessage(message: Message): DiscordSearchResult {
     // Add replyTo if this is a reply
     if(message.reference?.messageId) {
         result.replyTo = message.reference.messageId;
+    }
+
+    // Only the raw text has the ids; `cleanContent` has names in their place.
+    if(botUserId !== undefined && mentionsUser(message.content, botUserId)) {
+        result.mentionsBot = true;
     }
 
     return result;
@@ -286,7 +293,7 @@ export function createMessageFetcher(client: Client): MessageFetcher {
         }
 
         // Sort messages chronologically (oldest first) and transform
-        const sortedMessages = allMessages.toSorted((a, b) => Number(BigInt(a.id) - BigInt(b.id))).map(msg => transformMessage(msg));
+        const sortedMessages = allMessages.toSorted((a, b) => Number(BigInt(a.id) - BigInt(b.id))).map(msg => transformMessage(msg, client.user?.id));
 
         return {
             messages: sortedMessages,
@@ -305,7 +312,7 @@ export function createMessageFetcher(client: Client): MessageFetcher {
             const message = await withDiscordRetry(
                 () => channel.messages.fetch(messageId)
             );
-            return transformMessage(message);
+            return transformMessage(message, client.user?.id);
         } catch (error) {
             if((error as { code?: unknown } | null | undefined)?.code === RESTJSONErrorCodes.UnknownMessage) {
                 return null;
@@ -331,7 +338,7 @@ export function createMessageFetcher(client: Client): MessageFetcher {
                 const message = await withDiscordRetry(
                     () => channel.messages.fetch(messageId)
                 );
-                return transformMessage(message);
+                return transformMessage(message, client.user?.id);
             } catch{
                 // Skip messages that fail to fetch (not found or inaccessible)
                 return null;

@@ -45,6 +45,7 @@ function buildReactionsMap(reactions: { emoji: string, count: number }[]): Map<s
 function createMockMessage(overrides: {
     id:                 string
     content?:           string
+    cleanContent?:      string
     channelId?:         string
     guildId?:           string | null
     authorId?:          string
@@ -59,6 +60,7 @@ function createMockMessage(overrides: {
     const {
         id,
         content = 'Test message',
+        cleanContent = content,
         channelId = '123456789012345678',
         guildId = '987654321098765432',
         authorId = '111111111111111111',
@@ -81,6 +83,7 @@ function createMockMessage(overrides: {
     return {
         id,
         content,
+        cleanContent,
         channelId,
         guildId,
         author: {
@@ -211,6 +214,22 @@ describe('createMessageFetcher', () => {
                 expect(searchResult.author.displayName).toBe('Test User');
                 expect(searchResult.content).toBe('Test content');
                 expect(searchResult.timestamp).toBe('2025-01-15T12:00:00.000Z');
+            });
+
+            test.each([
+                ['of the bot', '<@999999999999999999> hi', { id: '999999999999999999' }, true],
+                ['of the bot, in the older form', '<@!999999999999999999> hi', { id: '999999999999999999' }, true],
+                ['of another user', '<@111111111111111111> hi', { id: '999999999999999999' }, undefined],
+                ['on a client that is not logged in', '<@999999999999999999> hi', null, undefined],
+            ] as const)('gives the text with names in place of ids, and marks only a mention of the bot: a mention %s', async (_name, content, user, mentionsBot) => {
+                const message = createMockMessage({ id: '100000000000000000', content, cleanContent: '@Someone hi' });
+                const client = Object.assign(createMockClient(new Map([['123456789012345678', createMockChannel('123456789012345678', [message])]])), { user });
+                const fetcher = createMessageFetcher(client);
+
+                const { messages } = await fetcher.fetchMessages({ channelId: '123456789012345678' });
+                const all = [...messages, await fetcher.fetchById('123456789012345678', message.id), ...await fetcher.fetchByIds('123456789012345678', [message.id])];
+
+                expect(all.map(found => [found?.content, found?.mentionsBot])).toEqual(Array.from({ length: 3 }, () => ['@Someone hi', mentionsBot]));
             });
 
             test('should handle DM messages with null guildId', async () => {

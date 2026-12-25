@@ -81,8 +81,10 @@ export const discordSearchResultSchema = z
         guildId:        guildIdSchema.nullable(),
         /** Author information */
         author:         discordAuthorSchema,
-        /** Message text content */
+        /** Message text as a reader sees it: mentions show names, not IDs */
         content:        z.string(),
+        /** True when the text mentions the bot, absent otherwise */
+        mentionsBot:    z.literal(true).optional(),
         /** ISO 8601 timestamp when the message was created */
         timestamp:      z.iso.datetime(),
         /** File attachments on the message */

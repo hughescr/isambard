@@ -40,20 +40,22 @@ interface PostedMessage {
 
 /** A message created `offsetMs` after {@link T0}; `sequence` orders messages within one millisecond. */
 function post(offsetMs: number, options: { sequence?: number, channelId?: ChannelId, authorId?: string, content?: string, replyTo?: string } = {}): PostedMessage {
-    const { sequence = 1, channelId = general, authorId = CRAIG, content, replyTo } = options;
     const createdAt = new Date(T0 + offsetMs);
+    const { sequence = 1, channelId = general, authorId = CRAIG, replyTo } = options;
     const id = (BigInt(timestampToSnowflake(createdAt)) + BigInt(sequence)).toString();
+    const { content = `text of ${id}` } = options;
     const message = {
         id,
         channelId,
         guildId,
         createdAt,
-        author:      { id: authorId, username: 'craig', displayName: 'Craig' },
-        content:     content ?? `text of ${id}`,
-        attachments: new Map(),
-        embeds:      [],
-        reactions:   { cache: new Map() },
-        reference:   replyTo === undefined ? null : { messageId: replyTo },
+        author:       { id: authorId, username: 'craig', displayName: 'Craig' },
+        content,
+        cleanContent: content.replace(/<@!?\d+>/, '@Izzy'),
+        attachments:  new Map(),
+        embeds:       [],
+        reactions:    { cache: new Map() },
+        reference:    replyTo === undefined ? null : { messageId: replyTo },
     } as unknown as Message;
     return { id, channelId, createdAt, message };
 }
