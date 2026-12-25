@@ -10,6 +10,7 @@ import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
 import { fakeQueryFn, type FakeQuery, type FakeQueryFnOptions } from '../../../helpers/fake-query';
 import { FakeResumeStore } from '../../../helpers/fake-resume-store';
+import { printedError, printedLine } from '../../../helpers/printed-log';
 import * as frames from '../../../helpers/sdk-frames';
 import { createConductor, type BootBundleRequest, type Conductor, type CreateConductorParams, type TurnResult } from '@/agent/session/conductor';
 import { createCostCeiling } from '@/agent/session/cost-ceiling';
@@ -20,7 +21,7 @@ import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, J
 import { createChannelId, createUserId } from '@/agent/types';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
-import { ResponseUnavailableError } from '@/errors';
+import { ResponseUnavailableError, SessionError } from '@/errors';
 import type { ErrorClassification, RetryPolicy } from '@/utils';
 
 /** Flushes enough microtask ticks for the conductor's promise chains (reader loop, guard.onTurnEnd, retry scheduling) to settle. */
@@ -461,7 +462,7 @@ describe('createConductor', () => {
             await flush();
             h.instances[0].fail('');
 
-            await expect(openPromise).rejects.toThrow(new Error('Session closed before it opened'));
+            await expect(openPromise).rejects.toThrow(new SessionError('Session closed before it opened'));
         });
 
         it('rejects with the fallback message when the query fails with a non-Error, non-string value before opening', async () => {
@@ -471,7 +472,7 @@ describe('createConductor', () => {
             await flush();
             h.instances[0].fail({ code: 'ESOMETHING' });
 
-            await expect(openPromise).rejects.toThrow(new Error('Session closed before it opened'));
+            await expect(openPromise).rejects.toThrow(new SessionError('Session closed before it opened'));
         });
 
         it('rejects a submit() after the resume and the fresh fallback have both failed', async () => {
@@ -484,7 +485,7 @@ describe('createConductor', () => {
             h.instances[1].fail(new Error('fresh fallback failed'));
             await expect(openPromise).rejects.toThrow('fresh fallback failed');
 
-            await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow(new Error('Conductor is not open'));
+            await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow(new SessionError('Conductor is not open'));
         });
 
         it('polls no usage when the frame that ends a turn has already replaced the session', async () => {
@@ -500,7 +501,7 @@ describe('createConductor', () => {
 
             expect(h.instances).toHaveLength(2);
             expect(h.logger.warn).toHaveBeenCalledWith(
-                { error: new Error('Conductor has no active session') },
+                { error: new SessionError('Conductor has no active session') },
                 'Compaction guard: getContextUsage rejected'
             );
         });
@@ -3010,8 +3011,8 @@ describe('createConductor', () => {
 
             await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
 
-            expect(await first.outcome).toEqual(new Error('Conductor is shutting down'));
-            expect(await second.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(await first.outcome).toEqual(new SessionError('Conductor is shutting down'));
+            expect(await second.outcome).toEqual(new SessionError('Conductor is shutting down'));
             expect(settled).toEqual(['first', 'second']);
             expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
             expect(h.clock.pending()).toBe(0);
@@ -3078,7 +3079,7 @@ describe('createConductor', () => {
             await shutdown;
 
             expect(await running.outcome).toMatchObject({ status: 'completed', response: 'recovered' });
-            expect(await waiting.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(await waiting.outcome).toEqual(new SessionError('Conductor is shutting down'));
             expect(h.clock.pending()).toBe(0);
         });
 
@@ -3135,7 +3136,7 @@ describe('createConductor', () => {
             h.clock.advance(1);
             await flush();
 
-            expect(opening.outcome).toEqual(new Error(TIMED_OUT));
+            expect(opening.outcome).toEqual(new SessionError(TIMED_OUT));
             expect(h.instances.map(instance => instance.closeCalls)).toEqual([1]);
             expect(h.conductor.status().lifecycle).toBe('failed');
             expect(h.clock.pending()).toBe(0);
@@ -3184,7 +3185,7 @@ describe('createConductor', () => {
             h.instances[0].end();
             await flush();
 
-            expect(opening.outcome).toEqual(new Error('Session closed before it opened'));
+            expect(opening.outcome).toEqual(new SessionError('Session closed before it opened'));
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.clock.pending()).toBe(0);
         });
@@ -3205,7 +3206,7 @@ describe('createConductor', () => {
             h.clock.advance(LIMIT_MS);
             await flush();
 
-            expect(waiting.outcome).toEqual(new Error(TIMED_OUT));
+            expect(waiting.outcome).toEqual(new SessionError(TIMED_OUT));
             expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1, 1]);
             expect(onSessionLost).toHaveBeenCalledTimes(1);
             expect(h.clock.pending()).toBe(0);
@@ -3223,7 +3224,7 @@ describe('createConductor', () => {
             h.clock.advance(LIMIT_MS);
             await flush();
 
-            expect(running.outcome).toEqual(new Error(TIMED_OUT));
+            expect(running.outcome).toEqual(new SessionError(TIMED_OUT));
         });
 
         it('starts no reopen after giving up, although one is requested', async () => {
@@ -3437,7 +3438,7 @@ describe('createConductor', () => {
 
             await h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
 
-            expect(running.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(running.outcome).toEqual(new SessionError('Conductor is shutting down'));
             expect(h.instances.map(instance => instance.closeCalls)).toEqual([1, 1]);
             expect(h.clock.pending()).toBe(0);
             h.instances[1].emit(frames.init('sess-1'));
@@ -3475,10 +3476,89 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.init('sess-1'));
             await flush();
 
-            expect(opening.outcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(opening.outcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.journal.entries().map(entry => entry.type)).toEqual(['shutdown']);
             expect(h.resumeStore.load('conversation')).toBeUndefined();
+        });
+    });
+
+    describe('what the log shows of the conductor\'s own failures (#276)', () => {
+        const shown = (...errors: unknown[]): unknown[] => errors.map(error => (printedError(error) as { message?: string }).message);
+
+        async function failureOf(promise: Promise<unknown>): Promise<unknown> {
+            try {
+                return await promise;
+            } catch (error) {
+                return error;
+            }
+        }
+
+        async function submitted(h: Harness): Promise<{ outcome: Promise<unknown> }> {
+            await openWith(h);
+            const outcome = failureOf(h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }));
+            await flush();
+            return { outcome };
+        }
+
+        it('shows why a message was refused before the open and during the shutdown', async () => {
+            const h = build();
+            const early = await failureOf(h.conductor.submit(discordEnvelope(), { priority: 'urgent' }));
+            const { outcome } = await submitted(h);
+            const queued = failureOf(h.conductor.submit(catchupEnvelope(), { priority: 'normal' }));
+            const shutdown = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 2000 });
+            const late = await failureOf(h.conductor.submit(discordEnvelope(), { priority: 'urgent' }));
+
+            expect(shown(early, await queued, late)).toEqual(['Conductor is not open', 'Conductor is shutting down', 'Conductor is shutting down']);
+            h.instances[0].emit(frames.resultSuccess());
+            await outcome;
+            await shutdown;
+        });
+
+        it('shows why an open failed: the shutdown, an end without a reason, or the time limit', async () => {
+            const [stopped, ended, slow] = [build(), build(), build()];
+            const failures = [stopped, ended, slow].map(h => failureOf(h.conductor.open()));
+            await flush();
+            const shutdown = stopped.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 2 });
+            ended.instances[0].fail(undefined);
+            slow.clock.advance(30_000);
+
+            expect(shown(...await Promise.all(failures))).toEqual([
+                'Conductor is shutting down; the session was not opened', 'Session closed before it opened', 'The session did not start within 30000 ms',
+            ]);
+            await shutdown;
+        });
+
+        it('shows that a boot bundle took too long', async () => {
+            const h = build({ buildBootBundle: jest.fn(() => deferred<string>().promise) });
+            const opening = h.conductor.open();
+            await flush();
+            h.clock.advance(10_000);
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await opening;
+
+            expect(h.logger.warn.mock.calls.map(args => printedLine('warn', ...args))).toEqual([expect.stringContaining('Boot bundle build did not finish within 10000 ms')]);
+        });
+
+        it('shows that a turn failed because its session sent nothing', async () => {
+            const h = build();
+            const { outcome } = await submitted(h);
+            h.clock.advance(30 * 60 * 1000);
+
+            const { error } = await outcome as { error: Error };
+            expect(shown(error)).toEqual(['The session sent nothing for this turn for 30 minutes']);
+        });
+
+        it('never shows a reason that the SDK gave as a string', async () => {
+            const h = build();
+            const failure = failureOf(h.conductor.open());
+            await flush();
+            h.instances[0].fail('PRIVATE');
+
+            const error = await failure;
+            expect(error).toEqual(new Error('PRIVATE'));
+            expect(JSON.stringify(printedError(error))).not.toContain('PRIVATE');
         });
     });
 
@@ -3690,11 +3770,11 @@ describe('createConductor', () => {
         });
 
         it.each([
-            ['undefined', undefined, 'Conductor failed to reopen the session'],
-            ['an empty string', '', 'Conductor failed to reopen the session'],
-            ['a whitespace-only string', '   ', '   '],
-            ['a non-empty string', 'store exploded', 'store exploded'],
-        ])('turns a non-Error final reopen failure of %s into a plain Error with the right message', async (_name, rejection, message) => {
+            ['undefined', undefined, new SessionError('Conductor failed to reopen the session')],
+            ['an empty string', '', new SessionError('Conductor failed to reopen the session')],
+            ['a whitespace-only string', '   ', new Error('   ')],
+            ['a non-empty string', 'store exploded', new Error('store exploded')],
+        ])('turns a non-Error final reopen failure of %s into the right Error: a plain one when the text is foreign', async (_name, rejection, expected) => {
             const h = buildWithFailingReopens(rejection);
             await openWith(h, 'sess-1');
             const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
@@ -3703,8 +3783,8 @@ describe('createConductor', () => {
             h.instances[0].fail(new Error('worker crashed'));
             const failure = await inFlight.catch((error: unknown) => error);
 
-            expect(Object.getPrototypeOf(failure)).toBe(Error.prototype);
-            expect(failure).toHaveProperty('message', message);
+            expect(Object.getPrototypeOf(failure)).toBe(Object.getPrototypeOf(expected));
+            expect(failure).toHaveProperty('message', expected.message);
         });
     });
 
@@ -5102,7 +5182,7 @@ describe('createConductor', () => {
             expect(h.instances).toHaveLength(1);
             expect(handshakeOf(h.instances[0])).toBe('[BOOT] Session opened at 1970-01-01T00:00:10.000Z. No boot context to report. Host handshake — nothing to do, no reply expected.');
             expect(h.logger.warn).toHaveBeenCalledWith(
-                { error: new Error('Boot bundle build did not finish within 10000 ms'), kind: 'fresh', cause: 'boot' },
+                { error: new SessionError('Boot bundle build did not finish within 10000 ms'), kind: 'fresh', cause: 'boot' },
                 'Boot bundle build failed or timed out; opening with the recovery-only fallback'
             );
 
@@ -7297,7 +7377,7 @@ describe('createConductor', () => {
             h.clock.advance(1);
 
             await expect(reply).resolves.toEqual({
-                status: 'failed', envelopeId: envelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new Error('The session sent nothing for this turn for 30 minutes'),
+                status: 'failed', envelopeId: envelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new SessionError('The session sent nothing for this turn for 30 minutes'),
             });
             expect(h.journal.byKind('turn_failed')).toEqual([
                 { type: 'turn_failed', at: new Date(LIMIT_MS), envelopeId: envelope.id, kind: 'discord', error: 'The session sent nothing for this turn for 30 minutes' },
@@ -7517,7 +7597,7 @@ describe('createConductor', () => {
             lose(h);
 
             await expect(compact).resolves.toEqual({
-                status: 'failed', envelopeId: envelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new Error(message),
+                status: 'failed', envelopeId: envelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new SessionError(message),
             });
             await flush();
             h.instances[1].emit(frames.init('sess-1'));
@@ -9620,7 +9700,7 @@ describe('createConductor', () => {
             await flush();
 
             expect(h.instances).toHaveLength(0);
-            expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(await openOutcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
         });
 
         it('shutdown while the restart_resume bundle is building: no query is spawned, and no fresh fallback is attempted', async () => {
@@ -9636,7 +9716,7 @@ describe('createConductor', () => {
 
             expect(h.instances).toHaveLength(0);
             expect(h.buildBootBundle).toHaveBeenCalledTimes(1);
-            expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(await openOutcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
             expect(h.logger.warn).not.toHaveBeenCalled();
         });
 
@@ -9659,7 +9739,7 @@ describe('createConductor', () => {
             await flush();
 
             expect(h.instances).toHaveLength(1);
-            expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(await openOutcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
         });
 
         it('shutdown ends a boot child that is still starting, ignores its late start, and open() rejects', async () => {
@@ -9677,7 +9757,7 @@ describe('createConductor', () => {
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'closed' });
             expect(h.journal.byKind('session_opened')).toEqual([]);
-            expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(await openOutcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
         });
 
         it('shutdown ends a resume that is still starting without falling back to a fresh open', async () => {
@@ -9692,7 +9772,7 @@ describe('createConductor', () => {
             expect(h.instances).toHaveLength(1);
             expect(h.logger.warn).not.toHaveBeenCalled();
             expect(h.instances[0].closeCalls).toBe(1);
-            expect(await openOutcome).toEqual(new Error('Conductor is shutting down; the session was not opened'));
+            expect(await openOutcome).toEqual(new SessionError('Conductor is shutting down; the session was not opened'));
         });
 
         it.each([
@@ -9743,7 +9823,7 @@ describe('createConductor', () => {
 
             const shutdownPromise = h.conductor.shutdown(SHUTDOWN_OPTIONS);
             // Before the build has ended: the deadline can come first.
-            expect(await inFlightOutcome).toEqual(new Error('Conductor is shutting down'));
+            expect(await inFlightOutcome).toEqual(new SessionError('Conductor is shutting down'));
             fallbackBundle.resolve('late bundle');
             await shutdownPromise;
             await flush();

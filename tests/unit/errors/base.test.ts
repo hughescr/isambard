@@ -114,6 +114,7 @@ describe('ErrorCode', () => {
             'MEMORY_VEC_ERROR', 'MODEL_FILE_NOT_FOUND', 'INCOMPATIBLE_LLAMA_CPP', 'EMBEDDER_CLOSED',
             'VECTOR_INDEX_ERROR',
             'CONFIG_VALIDATION_ERROR',
+            'SESSION_ERROR',
             'INVARIANT_VIOLATION',
         ];
         const byName = (a: string, b: string): number => a.localeCompare(b);

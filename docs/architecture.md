@@ -256,7 +256,7 @@ The files are in `src/agent/session/` unless the table says otherwise.
 
 | Part | File | Contract |
 |---|---|---|
-| Conductor | `conductor.ts` | The only writer to a session. One turn at a time. It holds the queue while the session is compacted or opened again. |
+| Conductor | `conductor.ts` | The only writer to a session. One turn at a time. It holds the queue while the session is compacted or opened again. It replaces a session that sends nothing for a running turn for 30 minutes. |
 | Envelope | `envelope.ts` | The form of everything that enters a session: what it is, who it comes from, and when. |
 | Ledger | `ledger.ts` | What is happening now, computed from the SDK's frames. Presence and task board read it. |
 | Journal, recovery | `journal.ts`, `recovery.ts` | What must be known after a crash. Never used for live state. |
@@ -265,7 +265,7 @@ The files are in `src/agent/session/` unless the table says otherwise.
 | Cost ceiling | `cost-ceiling.ts` | Pauses perch when the cost of the day passes the limit. The conversation goes on. |
 | Perch driver | `src/agent/perch/perch-driver.ts` | A slot is never suspended and resumed: it finishes, is interrupted at its time limit, or is withdrawn before its turn starts. The catch-up at start is an ordinary turn too. |
 
-The application does not start every turn. When a background task ends, or the other session writes, the SDK starts a turn itself. The conductor adopts it, so that its reply has a channel and its end is recorded.
+The application does not start every turn. When a background task ends, or the other session writes, the SDK starts a turn itself. The conductor adopts it, so that its reply has a channel and its end is recorded. Such a turn can run ahead of a message that the application has already sent. Its own result then ends it, and the message's turn stays open.
 
 The tool servers are built once per session, because the SDK connects each to one session. What they share, such as clients, locks and stores, is built once (`src/app/mcp-servers.ts`). Only the conversation has the browser.
 

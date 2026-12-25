@@ -10,6 +10,7 @@ export { IsambardError, InvariantViolationError } from './base';
 export { caughtForLog, showErrorTextsOnlyOf, type ErrorLog } from './error-log';
 export { readerString, readerText, withCause, withReaderText } from './reader-text';
 export { ConfigValidationError } from './config';
+export { SessionError } from './session';
 
 export {
     StorageError,

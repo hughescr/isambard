@@ -68,7 +68,7 @@ import type {
     TurnKind
 } from './types';
 import type { SessionConfig } from '@/config';
-import { InvariantViolationError } from '@/errors';
+import { InvariantViolationError, SessionError } from '@/errors';
 import type { ErrorClassification, RetryPolicy } from '@/utils';
 
 type ResultFrame = Extract<SDKMessage, { type: 'result' }>;
@@ -108,7 +108,7 @@ const OPEN_ATTEMPT_TIMEOUT_MS = 30_000;
 
 /** The error `Conductor.open()` rejects with when shutdown began before its session could be kept (#98). */
 function shutDownDuringOpenError(): Error {
-    return new Error('Conductor is shutting down; the session was not opened');
+    return new SessionError('Conductor is shutting down; the session was not opened');
 }
 
 /** Caps `turn_completed.responseText` (P8) so an unusually long assistant reply cannot bloat one journal row; `truncated: true` is set when the cap bit. */
@@ -538,8 +538,8 @@ export interface Conductor {
      * probe P3, 2026-09-09), so no new turn exists for the host to adopt and nothing is recorded
      * — deliberately, rather than reconstructing one from the undeclared `command_lifecycle`
      * frame, which carries neither the sender nor the text and is also emitted for the host's own
-     * {@link Conductor.appendWithoutTurn} pushes. A second call before the first pending peer
-     * message is consumed overwrites it and logs a warning.
+     * {@link Conductor.appendWithoutTurn} pushes. Messages whose turns have not started yet wait
+     * in a queue, oldest first and at most 8: a ninth drops the oldest and logs a warning.
      */
     adoptPeerTurn:       (envelope: AdoptedPeerEnvelope) => void
     /**
@@ -748,9 +748,10 @@ function toError(error: unknown, fallbackMessage: string): Error {
         return error;
     }
     if(typeof error === 'string' && error !== '') {
+        // Foreign text: a plain Error keeps it out of the log.
         return new Error(error);
     }
-    return new Error(fallbackMessage);
+    return new SessionError(fallbackMessage);
 }
 
 /** `baseDelayMs * backoffMultiplier ^ (attemptNumber - 1)`, capped at `maxDelayMs`. No jitter — determinism for the injected clock beats a few percent of thundering-herd protection here. */
@@ -1081,11 +1082,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function submitCompact(): Promise<void> {
         if(shuttingDown) {
-            return Promise.reject(new Error('Conductor is shutting down'));
+            return Promise.reject(new SessionError('Conductor is shutting down'));
         }
         // A ledger subscriber that hears the compaction start can start a requested reopen.
         if(currentQueue === undefined) {
-            return Promise.reject(new Error('Conductor has no active session'));
+            return Promise.reject(new SessionError('Conductor has no active session'));
         }
         try {
             const at = now();
@@ -1115,7 +1116,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function getContextUsage(opts?: { detail?: 'summary' | 'full' }): ReturnType<SessionHandle['getContextUsage']> {
         // A ledger subscriber that hears of a turn's end can start a requested reopen at once.
         if(currentHandleRef === undefined) {
-            return Promise.reject(new Error('Conductor has no active session'));
+            return Promise.reject(new SessionError('Conductor has no active session'));
         }
         return currentHandleRef.getContextUsage(opts);
     }
@@ -1937,7 +1938,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 },
             });
             const timer = clock.setTimer(() => {
-                fail(new Error(`The session did not start within ${OPEN_ATTEMPT_TIMEOUT_MS} ms`));
+                fail(new SessionError(`The session did not start within ${OPEN_ATTEMPT_TIMEOUT_MS} ms`));
             }, OPEN_ATTEMPT_TIMEOUT_MS);
             cancelAttempt = () => {
                 fail(shutDownDuringOpenError());
@@ -2248,7 +2249,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const timedOut = new Promise<never>((_resolve, reject) => {
             // Promise executors run synchronously, so this is assigned before the race below.
             timer = clock.setTimer(() => {
-                reject(new Error(`Boot bundle build did not finish within ${BOOT_BUNDLE_BUILD_TIMEOUT_MS} ms`));
+                reject(new SessionError(`Boot bundle build did not finish within ${BOOT_BUNDLE_BUILD_TIMEOUT_MS} ms`));
             }, BOOT_BUNDLE_BUILD_TIMEOUT_MS);
         });
         try {
@@ -2408,7 +2409,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const { item } = turn;
         logger.warn({ envelopeId: item.envelope.id, kind: turn.kind }, 'A session crash cut off an SDK-started turn; settling it as failed and naming it in the reopen handshake instead of re-sending it');
-        failTurn(turn, item, new Error(ADOPTED_TURN_CUT_OFF_ERROR), ledgerStore.get().context.percentage);
+        failTurn(turn, item, new SessionError(ADOPTED_TURN_CUT_OFF_ERROR), ledgerStore.get().context.percentage);
         return { description: describeAdoptedTurn(item.envelope), text: item.envelope.text };
     }
 
@@ -2455,7 +2456,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         let item = itemToResend(interrupted);
         if(item !== undefined && error !== undefined) {
             // Set: the item is that of the interrupted turn.
-            failTurn(interrupted!, item, new Error(error), ledgerStore.get().context.percentage);
+            failTurn(interrupted!, item, new SessionError(error), ledgerStore.get().context.percentage);
             item = undefined;
         }
         reopenInFlight = replaceSession(handshake, item, 'crash_reopen');
@@ -2693,10 +2694,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function submit(envelope: QueryEnvelope, options: SubmitOptions): Promise<TurnResult> {
         if(shuttingDown) {
-            return Promise.reject(new Error('Conductor is shutting down'));
+            return Promise.reject(new SessionError('Conductor is shutting down'));
         }
         if(!lifecycleAcceptsWork(currentLifecycle())) {
-            return Promise.reject(new Error('Conductor is not open'));
+            return Promise.reject(new SessionError('Conductor is not open'));
         }
         return new Promise<TurnResult>((resolve, reject) => {
             const item: QueuedItem = {
@@ -2852,7 +2853,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // Nothing still waiting in pendingQueue, for a retry or for a reopen will ever run —
         // processQueue() now early-returns on shuttingDown forever — so settle those submit()
         // promises now rather than leaving them pending for the life of the process.
-        rejectAllHeld(new Error('Conductor is shutting down'));
+        rejectAllHeld(new SessionError('Conductor is shutting down'));
         // Nothing can use a session that is still opening either. Its child ends here, because it
         // may never answer, and the host can exit as soon as this shutdown resolves.
         cancelAttempt?.();
